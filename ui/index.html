@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Handoff</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="loading-view" class="center-view"><div class="loading"><span class="spinner" data-icon="loader"></span>Connecting to Jira…</div></div>
+
+  <!-- First run: connect Jira -->
+  <div id="connect-view" class="center-view hidden">
+    <form class="connect" id="connect-form" autocomplete="off">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">H</span><span>Handoff</span></div>
+      <h1>Connect to Jira</h1>
+      <p class="lead">Handoff shows the tickets assigned to you and hands them to agents in T3 Code.</p>
+      <div class="stack">
+        <div class="field">
+          <label for="c-site">Jira site</label>
+          <input class="input" id="c-site" placeholder="https://your-team.atlassian.net" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="c-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label>
+          <input class="input" id="c-email" placeholder="you@company.com" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="c-token">API token <span class="hint" id="c-token-hint"></span></label>
+          <input class="input" id="c-token" type="password" placeholder="Paste the token" spellcheck="false">
+          <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Handoff keeps the token in the system keyring.</p>
+        </div>
+        <div id="c-error" class="alert error hidden"></div>
+        <div class="connect-actions">
+          <button type="submit" class="btn primary" id="c-submit">Connect</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- Main: T3-style shell -->
+  <div id="board-view" class="shell hidden">
+    <aside class="sidebar" id="sidebar" aria-label="Navigation">
+      <div class="sb-head">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">H</span><span>Handoff</span></div>
+        <span class="spacer"></span>
+        <button class="btn ghost-muted icon-sm" id="btn-settings" title="Settings" aria-label="Settings" data-icon="settings"></button>
+      </div>
+      <label class="sb-search">
+        <span data-icon="search"></span>
+        <input id="search" placeholder="Search tickets" spellcheck="false" aria-label="Search tickets">
+        <kbd>/</kbd>
+      </label>
+      <nav class="sb-scroll" id="sb-nav"></nav>
+      <div class="sb-foot">
+        <div id="sb-status"></div>
+        <div class="sb-me" id="me"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="btn ghost-muted icon-sm sb-toggle" id="btn-sidebar" aria-controls="sidebar" data-icon="panelLeft"></button>
+        <div class="tb-info" id="topbar"></div>
+        <!-- Narrow windows hide the sidebar; these replace its search and settings. -->
+        <div class="tb-tools">
+          <label class="sb-search tb-search">
+            <span data-icon="search"></span>
+            <input id="search-compact" placeholder="Search" spellcheck="false" aria-label="Search tickets">
+          </label>
+          <button class="btn ghost-muted icon-sm" id="btn-settings-compact" title="Settings" aria-label="Settings" data-icon="settings"></button>
+        </div>
+      </header>
+      <div class="filterbar" id="filterbar" role="toolbar" aria-label="Filter tickets"></div>
+      <div id="banner"></div>
+      <div class="work">
+        <div class="board-scroll"><div class="board" id="board" aria-label="Board. Arrow keys or J and K move between cards. Enter opens a card. S starts an agent."></div></div>
+
+        <aside class="drawer hidden" id="drawer" aria-labelledby="drawer-title">
+          <div class="drawer-resize" id="drawer-resize" role="separator" aria-orientation="vertical" aria-label="Panel width. Left and right arrow keys change it." tabindex="0" title="Drag to resize. Double-click for the default width."></div>
+          <div class="dh" id="drawer-head"></div>
+          <div class="tabs" id="drawer-tabs" role="tablist" aria-label="Ticket panel">
+            <button data-tab="agent" class="on" role="tab" id="tab-agent" aria-controls="drawer-body" aria-selected="true">Agent</button>
+            <button data-tab="ticket" role="tab" id="tab-ticket" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Ticket</button>
+            <button data-tab="comments" role="tab" id="tab-comments" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Comments<span class="tab-count" id="tab-comments-count"></span></button>
+          </div>
+          <div class="db" id="drawer-body" role="tabpanel" tabindex="-1"></div>
+          <div class="composer-wrap hidden" id="composer">
+            <button class="composer-quiet" id="composer-quiet"><span data-icon="message"></span>Message the agent…</button>
+            <div class="composer">
+              <textarea id="composer-text" rows="1" placeholder="Answer the agent…" aria-label="Answer the agent"></textarea>
+              <div class="composer-bar">
+                <span class="composer-hint" id="composer-hint"></span>
+                <button class="send" id="composer-send" title="Send (Enter)" aria-label="Send" data-icon="arrowUp"></button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-wrap hidden" id="jcomposer">
+            <div class="composer">
+              <div class="reply-to hidden" id="jc-reply"></div>
+              <textarea id="jc-text" rows="1" placeholder="Comment in Jira…" aria-label="Comment in Jira"></textarea>
+              <div class="composer-bar">
+                <span class="composer-hint" id="jc-hint">Posts to Jira as you. Ctrl+Enter sends.</span>
+                <button class="send" id="jc-send" title="Post to Jira (Ctrl+Enter)" aria-label="Post to Jira" data-icon="arrowUp" disabled></button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toasts" aria-live="polite" aria-label="Notifications"></div>
+  <script src="theme.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

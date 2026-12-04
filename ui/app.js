@@ -1,0 +1,3074 @@
+"use strict";
+
+const T = window.__TAURI__;
+const invoke = (cmd, args) => T.core.invoke(cmd, args);
+
+const COLUMNS = [
+  { id: "todo", name: "To Do" },
+  { id: "inProgress", name: "In Progress" },
+  { id: "qa", name: "QA" },
+  { id: "done", name: "Done" },
+];
+const ACTIVE = new Set(["implementing", "qa"]);
+
+let snap = null; // latest Snapshot from the backend
+const ui = {
+  project: "all",
+  search: "",
+  drawerKey: null,
+  drawerTab: "agent",
+  drag: null,
+  modalOpen: false,
+  harnesses: null,
+  /** Harness lists of linked environments, by id: { fetchedAt, harnesses }. */
+  envHarnesses: {},
+  filterOpen: null, // name of the open filter menu
+  filterLoading: false, // Jira reloads after an Updated or Open sprints change
+  composerOpen: null, // ticket key whose quiet "Message the agent" row is open
+  moreOpen: false, // start dialog: the "More" section
+  lastAttention: -1,
+  busy: new Set(), // "KEY:act" while a panel action runs
+  drawerReturn: null, // the card to focus when the panel closes
+  /** Comments, attachments and the marked-up description, by ticket: { at, data, error, loading }. */
+  details: {},
+  replyTo: null, // { key, id, author, authorId } while the Jira comment box answers a comment
+};
+
+// Per-viewer layout choices. Storage can be missing (private mode), so every access is guarded.
+const store = {
+  get(k, d = null) {
+    try {
+      return localStorage.getItem(`handoff.${k}`) ?? d;
+    } catch (_) {
+      return d;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(`handoff.${k}`, String(v));
+    } catch (_) {}
+  },
+};
+
+// ------------------------------------------------------------ icons
+// Lucide icons (ISC licence), the set T3 Code uses. Inline SVG, so no assets to load.
+
+const ICONS = {
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  xCircle: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  bug: '<path d="M12 20v-9"/><path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"/><path d="M14.12 3.88 16 2"/><path d="M21 21a4 4 0 0 0-3.81-4"/><path d="M21 5a4 4 0 0 1-3.55 3.97"/><path d="M22 13h-4"/><path d="M3 21a4 4 0 0 1 3.81-4"/><path d="M3 5a4 4 0 0 0 3.55 3.97"/><path d="M6 13H2"/><path d="m8 2 1.88 1.88"/><path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"/>',
+  bookmark: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>',
+  zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+  chevronsUp: '<path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/>',
+  chevronUp: '<path d="m18 15-6-6-6 6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  equal: '<path d="M5 9h14"/><path d="M5 15h14"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  kanban: '<path d="M6 5v11"/><path d="M12 5v6"/><path d="M18 5v14"/>',
+  reply: '<polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
+  rotate: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  circle: '<circle cx="12" cy="12" r="10"/>',
+  circleDashed:
+    '<path d="M10.1 2.18a10 10 0 0 1 3.8 0"/><path d="M13.9 21.82a10 10 0 0 1-3.8 0"/><path d="M17.61 3.72a10 10 0 0 1 2.69 2.7"/><path d="M2.18 13.9a10 10 0 0 1 0-3.8"/><path d="M20.28 17.61a10 10 0 0 1-2.7 2.69"/><path d="M21.82 10.1a10 10 0 0 1 0 3.8"/><path d="M3.72 6.39a10 10 0 0 1 2.7-2.69"/><path d="M6.39 20.28a10 10 0 0 1-2.69-2.7"/>',
+  circleHalf: '<circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" stroke="none"/>',
+  ticket: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
+  thread: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+  sliders: '<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>',
+  columns: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
+  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+  filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54z"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  sprint: '<path d="M20 10c0-4.4-3.6-8-8-8s-8 3.6-8 8 3.6 8 8 8h8"/><path d="m16 14 4 4-4 4"/>',
+  tag: '<path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  stop: '<rect width="14" height="14" x="5" y="5" rx="2"/>',
+  panelLeft: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+  paperclip: '<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  chevronLeft: '<path d="m15 18-6-6 6-6"/>',
+  chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+};
+
+/** An inline Lucide icon. `cls` adds classes such as "spin". */
+function ic(name, cls = "") {
+  return `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+const spinner = () => `<span class="st spinner">${ic("loader")}</span>`;
+// Static markup marks icon slots with data-icon.
+document.querySelectorAll("[data-icon]").forEach((el) => (el.innerHTML = ic(el.dataset.icon)));
+
+// ------------------------------------------------------------ helpers
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const clip = (s, n) => {
+  s = String(s ?? "").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+};
+function ago(ts) {
+  if (!ts) return "";
+  const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d`;
+}
+function clock(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return sameDay ? t : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
+}
+function initials(name) {
+  return String(name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+}
+function typeClass(t) {
+  t = (t || "").toLowerCase();
+  if (t.includes("bug")) return "bug";
+  if (t.includes("story")) return "story";
+  if (t.includes("epic")) return "epic";
+  return "task";
+}
+const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "check" };
+function typeIcon(t) {
+  const c = typeClass(t);
+  return `<span class="type-ic ${c}" title="${esc(t)}">${ic(TYPE_ICON[c])}</span>`;
+}
+function prioHigh(p) {
+  return /highest|high|critical|blocker|urgent/i.test(p || "");
+}
+/** Jira priority as an icon: red double chevron, amber chevron, blue chevron, or equal bars. */
+function prioIcon(p) {
+  if (!p) return "";
+  const s = p.toLowerCase();
+  const [cls, name] = /highest|critical|blocker|urgent/.test(s)
+    ? ["top", "chevronsUp"]
+    : /high/.test(s)
+      ? ["hi", "chevronUp"]
+      : /low/.test(s)
+        ? ["lo", "chevronDown"]
+        : ["", "equal"];
+  return `<span class="prio ${cls}" title="${esc(p)} priority">${ic(name)}</span>`;
+}
+/** A stable hue for a Jira project tile. */
+function tileColor(key) {
+  let h = 0;
+  for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `oklch(0.72 0.12 ${h})`;
+}
+const NEEDS_YOU = new Set(["needsInput", "needsYou", "failed", "implDone"]);
+/** `env`: a linked environment id; its harness list gives the names there. */
+function harnessLabel(h, env = "") {
+  if (!h) return "";
+  if (!h.provider) return env ? "Default harness" : "";
+  const list = env ? ui.envHarnesses[env]?.harnesses : null;
+  const prov = providerName(h.provider, list);
+  const model = modelName(h.provider, h.model, list);
+  const effort = (h.options || []).find((o) => o.value)?.value;
+  return [prov, model, effort ? cap(effort) : ""].filter(Boolean).join(" · ");
+}
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+function providerName(id, list) {
+  const h = (list || ui.harnesses || []).find((x) => x.id === id);
+  return h ? h.name : { claudeAgent: "Claude", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", antigravity: "Antigravity" }[id] || id;
+}
+function modelName(provider, slug, list) {
+  const h = (list || ui.harnesses || []).find((x) => x.id === provider);
+  const m = h && h.models.find((m) => m.slug === slug);
+  return m ? m.name.replace(/^Claude\s+/, "") : slug;
+}
+async function openUrl(url) {
+  if (!url) return;
+  try {
+    await invoke("open_url", { url });
+  } catch (e) {
+    toast("Could not open the link", e, "error");
+  }
+}
+/** Replaces an element's HTML only when it changed, so text selection and scroll stay. */
+function setHtml(el, html) {
+  if (el._html === html) return;
+  el._html = html;
+  el.innerHTML = html;
+}
+const TOAST_ICON = { error: "xCircle", good: "checkCircle", warn: "alert", "": "bot" };
+const MAX_TOASTS = 3;
+/**
+ * A toast. `key`: a ticket that waits for the user. Such a toast stays until
+ * a click, and the click opens the ticket.
+ */
+function toast(title, body = "", kind = "", { key = null } = {}) {
+  const el = document.createElement("div");
+  el.className = `toast ${kind} ${key ? "sticky" : ""}`;
+  el.setAttribute("role", kind === "error" || key ? "alert" : "status");
+  el.innerHTML = `<span class="st">${ic(TOAST_ICON[kind] || "bot")}</span><div class="tx"><b>${esc(title)}</b>${
+    body ? `<span class="body">${esc(String(body))}</span>` : ""
+  }${key ? `<span class="act">Open ${esc(key)} ${ic("arrowRight")}</span>` : ""}</div><button class="x" aria-label="Close">${ic("x")}</button>`;
+  el.onclick = (e) => {
+    el.remove();
+    if (key && !e.target.closest(".x")) openDrawer(key);
+  };
+  const box = $("#toasts");
+  // A ticket toast replaces the old toast of the same ticket.
+  if (key) box.querySelectorAll(`.toast[data-key="${CSS.escape(key)}"]`).forEach((t) => t.remove());
+  if (key) el.dataset.key = key;
+  box.appendChild(el);
+  // Keep at most a few: drop the oldest that can go first.
+  const all = [...box.children];
+  for (const t of all) {
+    if (box.children.length <= MAX_TOASTS) break;
+    if (!t.classList.contains("sticky") || all.filter((x) => x.classList.contains("sticky")).length > MAX_TOASTS) t.remove();
+  }
+  if (!key) setTimeout(() => el.remove(), kind === "error" ? 10000 : 6000);
+}
+/** Copies text. The Clipboard API can be missing in the webview; then a hidden text area does it. */
+async function copyText(text, what = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  toast(what, text, "good");
+}
+
+// ---- focus helpers for dialogs, the panel and menus
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+function focusables(root) {
+  return [...root.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+/** Tab and Shift+Tab stay inside `root`. */
+function trapFocus(root, e) {
+  if (e.key !== "Tab") return;
+  const f = focusables(root);
+  if (!f.length) return;
+  const first = f[0];
+  const last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+/** Arrow keys, Home and End move between the items of an open menu. */
+document.addEventListener("keydown", (e) => {
+  const menu = e.target.closest?.('[role="menu"]');
+  if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  const items = [...menu.querySelectorAll('[role^="menuitem"]:not([disabled])')];
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+  items[next].focus();
+});
+/** Each label in a field names its control, so a click on it works and screen readers read it. */
+let labelSeq = 0;
+function linkLabels(root) {
+  root.querySelectorAll(".field").forEach((f) => {
+    const label = f.querySelector(":scope > label");
+    const ctl = f.querySelector(":scope > input, :scope > select, :scope > textarea, :scope > .seg");
+    if (!label || !ctl) return;
+    if (ctl.classList.contains("seg")) {
+      if (!label.id) label.id = `lbl-${++labelSeq}`;
+      ctl.setAttribute("role", "group");
+      ctl.setAttribute("aria-labelledby", label.id);
+      return;
+    }
+    if (!ctl.id) ctl.id = `fld-${++labelSeq}`;
+    label.htmlFor = ctl.id;
+  });
+}
+
+/**
+ * The app's own confirm dialog, over any other dialog.
+ * Resolves true when the user confirms.
+ */
+function confirmDialog({ title, text = "", ok = "OK", danger = false }) {
+  return new Promise((resolve) => {
+    const back = document.activeElement;
+    const layer = document.createElement("div");
+    layer.className = "scrim confirm-layer";
+    layer.innerHTML = `<div class="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="cf-t" aria-describedby="cf-p">
+      <div class="mh"><div><h2 id="cf-t">${esc(title)}</h2>${text ? `<p id="cf-p">${esc(text)}</p>` : ""}</div></div>
+      <div class="mf"><span class="spacer"></span><button class="btn ghost" data-cf="no">Cancel</button><button class="btn ${danger ? "danger-outline" : "primary"}" data-cf="yes">${esc(ok)}</button></div></div>`;
+    const done = (v) => {
+      layer.remove();
+      back?.focus?.();
+      resolve(v);
+    };
+    layer.addEventListener("pointerdown", (e) => e.target === layer && done(false));
+    layer.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-cf]");
+      if (b) done(b.dataset.cf === "yes");
+    });
+    layer.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") done(false);
+      trapFocus(layer, e);
+    });
+    document.body.appendChild(layer);
+    layer.querySelector('[data-cf="yes"]').focus();
+  });
+}
+function run(key) {
+  return snap?.runs?.[key] || null;
+}
+function ticket(key) {
+  return snap?.tickets?.find((t) => t.key === key) || null;
+}
+function isBusy(r) {
+  return !!r && (r.live || ACTIVE.has(r.phase));
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-url]");
+  if (a) {
+    e.preventDefault();
+    openUrl(a.dataset.url);
+  }
+});
+
+// ------------------------------------------------------------ state flow
+
+function applySnapshot(next) {
+  const prev = snap;
+  snap = next;
+  notifyChanges(prev, next);
+  render();
+}
+
+/**
+ * Tells the user what changed. A ticket that now waits for the user gets a
+ * toast that stays, and a desktop notification when the window is not in focus.
+ */
+function notifyChanges(prev, next) {
+  if (!prev) return;
+  const away = !document.hasFocus();
+  const say = (key, title, body, kind, needsYou = false) => {
+    toast(title, body, kind, needsYou ? { key } : {});
+    if (needsYou && away) invoke("notify", { key, title, body: String(body || "") }).catch(() => {});
+  };
+  for (const [key, r] of Object.entries(next.runs || {})) {
+    const pm = prev.runs?.[key]?.mr;
+    if (r.mr && !pm) say(key, `${key}: merge request !${r.mr.iid}`, mrLine(r.mr), "good");
+    else if (r.mr && pm && r.mr.pipelineStatus !== pm.pipelineStatus && r.mr.pipelineStatus === "failed") say(key, `${key}: pipeline failed`, `Merge request !${r.mr.iid}`, "error", true);
+    else if (r.mr && pm && r.mr.state === "merged" && pm.state !== "merged") say(key, `${key}: merge request !${r.mr.iid} merged`, "", "good");
+    if (r.mrStep === "error" && prev.runs?.[key]?.mrStep !== "error") say(key, `${key}: could not open the merge request`, clip(r.mrError, 160), "error", true);
+  }
+  for (const [key, r] of Object.entries(next.runs || {})) {
+    const p = prev.runs?.[key];
+    if (!p || (p.phase === r.phase && p.pendingRequests === r.pendingRequests)) continue;
+    const title = `${key}: ${runLine(r)}`;
+    if (r.phase === "needsInput") say(key, title, r.pendingRequests > 0 ? "Answer the approval in T3 Code." : clip(r.question, 140), "warn", true);
+    else if (r.phase === "implDone") say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
+    else if (r.phase === "qa" && p.phase !== "qa") say(key, title, `QA agent: ${harnessLabel(r.qa, r.environmentId)}`);
+    else if (r.phase === "passed" && p.phase !== "passed") say(key, title, clip(r.qaSummary, 140), "good");
+    else if (r.phase === "needsYou") say(key, title, "Send the findings back, or run QA again.", "error", true);
+    else if (r.phase === "failed") {
+      const ev = [...r.events].reverse().find((e) => e.kind === "error");
+      say(key, title, ev ? ev.text : "", "error", true);
+    } else if (r.phase === "implementing" && p.phase === "qa")
+      say(key, `${key}: QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`, `Sent back to ${harnessLabel(r.implement, r.environmentId)}.`, "warn");
+  }
+}
+
+/** Tickets that wait for the user, the oldest wait first. */
+function needsYouList() {
+  return (snap?.tickets || [])
+    .map((t) => [t, run(t.key)])
+    .filter(([, r]) => r && NEEDS_YOU.has(r.phase))
+    .sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
+}
+/** The window title shows the count: "(2) Handoff". */
+function syncAttention() {
+  const n = snap?.connected ? needsYouList().length : 0;
+  if (n === ui.lastAttention) return;
+  const urgent = n > ui.lastAttention && ui.lastAttention >= 0;
+  ui.lastAttention = n;
+  invoke("set_attention", { count: n, urgent }).catch(() => {});
+}
+
+function render() {
+  if (!snap) return;
+  const connected = snap.connected;
+  const loading = snap.starting && !connected;
+  $("#loading-view").classList.toggle("hidden", !loading);
+  $("#connect-view").classList.toggle("hidden", connected || loading);
+  $("#board-view").classList.toggle("hidden", !connected);
+  if (loading) return;
+  syncAttention();
+  if (!connected) return renderConnect();
+  renderShell();
+  if (!ui.drag) renderBoard();
+  renderDrawer();
+}
+
+// ------------------------------------------------------------ connect
+
+let connectFilled = false;
+function renderConnect() {
+  if (!connectFilled) {
+    $("#c-site").value = snap.config.jira.site || "";
+    $("#c-email").value = snap.config.jira.email || "";
+    $("#c-token-hint").textContent = snap.config.jira.site ? "· leave empty to use the saved token" : "";
+    connectFilled = true;
+  }
+  const errBox = $("#c-error");
+  if (snap.syncError && snap.config.jira.site) {
+    errBox.textContent = snap.syncError;
+    errBox.classList.remove("hidden");
+  }
+}
+
+$("#connect-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#c-submit");
+  const errBox = $("#c-error");
+  errBox.classList.add("hidden");
+  btn.disabled = true;
+  btn.innerHTML = `${spinner()}Connecting…`;
+  try {
+    const s = await invoke("connect_jira", {
+      site: $("#c-site").value,
+      email: $("#c-email").value,
+      token: $("#c-token").value,
+    });
+    $("#c-token").value = "";
+    applySnapshot(s);
+    if (s.me) toast(`Connected as ${s.me.displayName}`, `${s.tickets.length} tickets on the board.`, "good");
+  } catch (err) {
+    errBox.textContent = String(err);
+    errBox.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Connect";
+  }
+});
+
+// ------------------------------------------------------------ shell: sidebar and top bar
+
+/**
+ * The icon and tone of a run's state, shared by cards, sidebar rows and the panel.
+ * Amber means "your turn" for every state that waits for the user; a failure
+ * shows red only on its icon (`iconTone`).
+ */
+function runLook(r) {
+  const st = (name) => `<span class="st">${ic(name)}</span>`;
+  switch (r.phase) {
+    case "implementing":
+      return { tone: "run", iconTone: "run", icon: spinner() };
+    case "qa":
+      return { tone: "qa", iconTone: "qa", icon: spinner() };
+    case "needsInput":
+      return { tone: "wait", iconTone: "wait", icon: st(r.pendingRequests > 0 ? "alert" : "help") };
+    case "implDone":
+      return { tone: "wait", iconTone: "wait", icon: st("shield") };
+    case "passed":
+      return { tone: "pass", iconTone: "pass", icon: st("checkCircle") };
+    case "needsYou":
+      return { tone: "wait", iconTone: "fail", icon: st("xCircle") };
+    case "failed":
+      return { tone: "wait", iconTone: "fail", icon: st("alert") };
+  }
+  return { tone: "idle", iconTone: "idle", icon: st("circle") };
+}
+/**
+ * The name of a run's state. One name per state, used on cards, in the
+ * sidebar, the panel, toasts and notifications (DESIGN.md → State names).
+ */
+function runLine(r) {
+  switch (r.phase) {
+    case "implementing":
+      return r.round > 1 ? `Fixing QA findings · round ${r.round}` : "Implementing";
+    case "qa":
+      return `QA checking${r.round > 1 ? ` · round ${r.round}` : ""}`;
+    case "needsInput":
+      return r.pendingRequests > 0 ? "Waits for approval in T3 Code" : r.waitingOn === "qa" ? "QA agent waits for your answer" : "Waits for your answer";
+    case "implDone":
+      return "Ready for QA";
+    case "passed":
+      return "QA passed";
+    case "needsYou":
+      return `QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`;
+    case "failed":
+      return "Agent run failed";
+  }
+  return r.phase;
+}
+
+/** One line about a merge request: "!12 · Pipeline passed · 1 of 2 approvals". */
+function mrLine(mr) {
+  const parts = [`!${mr.iid}`];
+  if (mr.state === "merged") parts.push("Merged");
+  else if (mr.state === "closed") parts.push("Closed");
+  else {
+    if (mr.draft) parts.push("Draft");
+    const p = mr.pipelineStatus;
+    if (p === "success") parts.push("Pipeline passed");
+    else if (p === "failed") parts.push("Pipeline failed");
+    else if (["running", "pending", "created", "preparing", "waiting_for_resource"].includes(p)) parts.push("Pipeline running");
+    else if (p) parts.push(`Pipeline ${p.replace(/_/g, " ")}`);
+    if (mr.approvalsRequired > 0) parts.push(`${mr.approvedBy} of ${mr.approvalsRequired} approvals`);
+    else if (mr.approvedBy > 0) parts.push(`${mr.approvedBy} approval${mr.approvedBy === 1 ? "" : "s"}`);
+    if (mr.hasConflicts) parts.push("Conflicts");
+  }
+  return parts.join(" · ");
+}
+function mrTone(mr) {
+  if (mr.state === "merged") return "pass";
+  if (mr.state === "closed") return "idle";
+  if (mr.pipelineStatus === "failed" || mr.hasConflicts) return "fail";
+  if (mr.pipelineStatus === "success") return "pass";
+  return "run";
+}
+/** "on work-box" for runs in a linked environment. */
+const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another machine"}` : "");
+
+function sidebarTicketRow(t, r) {
+  const look = runLook(r);
+  return `<button class="sb-row sb-ticket ${ui.drawerKey === t.key ? "on" : ""}" data-key="${esc(t.key)}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}">
+    <span class="tone-${look.iconTone}">${look.icon}</span>
+    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta tone-${look.tone}">${esc(runLine(r))}</span></span>
+  </button>`;
+}
+
+function renderShell() {
+  const all = snap.tickets;
+  const projects = [...new Map(all.map((t) => [t.projectKey, t.projectName || t.projectKey])).entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  if (ui.project !== "all" && !projects.some(([k]) => k === ui.project)) ui.project = "all";
+
+  const withRun = all.map((t) => [t, run(t.key)]).filter(([, r]) => r);
+  const needs = needsYouList();
+  const working = withRun.filter(([, r]) => isBusy(r) && !NEEDS_YOU.has(r.phase));
+
+  const group = (label, count, rows, empty, hot) =>
+    `<section class="sb-group"><div class="sb-label">${label}${count ? `<span class="n ${hot ? "tone-wait" : ""}">${count}</span>` : ""}</div>${rows || `<div class="sb-empty">${empty}</div>`}</section>`;
+  const count = (key) => all.filter((t) => key === "all" || t.projectKey === key).length;
+
+  setHtml(
+    $("#sb-nav"),
+    group("Needs you", needs.length, needs.map(([t, r]) => sidebarTicketRow(t, r)).join(""), "Nothing waits for you.", needs.length > 0) +
+      group("Agents at work", working.length, working.map(([t, r]) => sidebarTicketRow(t, r)).join(""), "No agent is running.") +
+      // One project needs no project list.
+      (projects.length < 2 ? "" : group(
+        "Projects",
+        0,
+        `<button class="sb-row ${ui.project === "all" ? "on" : ""}" data-project="all">${ic("kanban")}<span class="lbl">All tickets</span><span class="n">${count("all")}</span></button>` +
+          projects
+            .map(
+              ([k, name]) =>
+                `<button class="sb-row ${ui.project === k ? "on" : ""}" data-project="${esc(k)}" title="${esc(name)}"><span class="mono-tile" style="--tile:${tileColor(k)}">${esc(
+                  k.slice(0, 2)
+                )}</span><span class="lbl">${esc(name)}</span><span class="n">${count(k)}</span></button>`
+            )
+            .join(""),
+        ""
+      ))
+  );
+
+  const t3 = snap.t3Online
+    ? `<div class="sb-row sb-status-row static"><span class="dot ok"></span><span class="lbl">T3 Code is running</span></div>`
+    : `<div class="sb-row sb-status-row static"><span class="dot bad"></span><span class="lbl">T3 Code is not running</span></div>`;
+  let jira;
+  if (snap.syncing) jira = `<button class="sb-row sb-status-row" id="btn-sync">${spinner()}<span class="lbl">Syncing Jira…</span></button>`;
+  else if (snap.syncError)
+    jira = `<button class="sb-row sb-status-row" id="btn-sync" title="${esc(snap.syncError)}"><span class="dot bad"></span><span class="lbl">Jira sync failed</span>${ic("refresh")}</button>`;
+  else
+    jira = `<button class="sb-row sb-status-row" id="btn-sync" title="Sync now"><span class="dot ok"></span><span class="lbl">Jira synced ${ago(snap.lastSync)} ago</span>${ic("refresh")}</button>`;
+  setHtml($("#sb-status"), t3 + jira);
+
+  const me = snap.me;
+  let site = snap.config.jira.site || "";
+  try {
+    site = new URL(site).host;
+  } catch (_) {}
+  setHtml(
+    $("#me"),
+    me
+      ? `<div class="avatar">${esc(initials(me.displayName))}</div><div class="who"><b>${esc(me.displayName)}</b><span>${esc(site)}</span></div>`
+      : ""
+  );
+
+  // Top bar: where you are and what runs.
+  const name = ui.project === "all" ? "All tickets" : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
+  const shown = visibleTickets().length;
+  const inScope = count(ui.project);
+  const narrowed = shown !== inScope;
+  const busy = withRun.filter(([t, r]) => isBusy(r) && (ui.project === "all" || t.projectKey === ui.project)).length;
+  // The number that matters most comes first: tickets that wait for you.
+  setHtml(
+    $("#topbar"),
+    `<h1>${esc(name)}</h1>${
+      needs.length
+        ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="Open the ticket that waits longest">${ic("help")}${needs.length} need${needs.length === 1 ? "s" : ""} you</button></span>`
+        : ""
+    }<span class="tb-part tb-count"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : `${shown} ticket${shown === 1 ? "" : "s"} assigned to you`}</span></span>${
+      busy ? `<span class="tb-part"><span class="sep"></span><span class="meta live">${spinner()}${busy} agent${busy === 1 ? "" : "s"} at work</span></span>` : ""
+    }`
+  );
+
+  setHtml(
+    $("#banner"),
+    snap.syncError
+      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div></div>`
+      : !snap.t3Online
+        ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>Open T3 Code to start agents. Runs that already started continue on the T3 Code server.</div></div>`
+        : ""
+  );
+  renderFilters();
+}
+
+// ------------------------------------------------------------ filter bar
+
+// `jira`: the filter changes the Jira query, so the board loads again.
+const FILTERS = [
+  { id: "updatedDays", jira: true, label: "Updated", icon: "calendar", single: [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]] },
+  { id: "sprint", jira: true, label: "Open sprints", icon: "sprint", toggle: true, title: "Load only tickets in an open sprint (Jira query)" },
+  { id: "statuses", label: "Status", icon: "circleHalf", values: (t) => [t.status] },
+  { id: "types", label: "Type", icon: "bookmark", values: (t) => [t.issueType] },
+  { id: "priorities", label: "Priority", icon: "chevronsUp", values: (t) => [t.priority] },
+  { id: "labels", label: "Label", icon: "tag", values: (t) => t.labels, optional: true },
+  { id: "components", label: "Component", icon: "box", values: (t) => t.components || [], optional: true },
+];
+
+/** The values a list filter can take, with how many tickets have each. */
+function filterValues(def, f) {
+  const counts = new Map();
+  for (const t of snap.tickets) {
+    if (ui.project !== "all" && t.projectKey !== ui.project) continue;
+    for (const v of def.values(t)) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  for (const v of f[def.id]) if (!counts.has(v)) counts.set(v, 0);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+function renderFilters() {
+  const f = boardFilter();
+  // The bar is drawn again on each change; keep the focus on the same control.
+  const bar = $("#filterbar");
+  const had = bar.contains(document.activeElement) ? document.activeElement : null;
+  const keep = had && (had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
+  const chips = FILTERS.map((def, i) => {
+    const open = ui.filterOpen === def.id;
+    // A thin rule between the Jira query filters and the board filters.
+    const div = i > 0 && FILTERS[i - 1].jira && !def.jira ? `<span class="fb-div" aria-hidden="true"></span>` : "";
+    return div + chipHtml(def, f, open);
+  }).join("");
+  const n = filterCount(f) + (ui.search ? 1 : 0);
+  const label = ui.filterLoading ? `<span class="fb-label">${spinner()}Loading from Jira…</span>` : `<span class="fb-label">${ic("filter")}Filter</span>`;
+  setHtml(bar, `${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}`);
+  const menu = ui.filterOpen && bar.querySelector(".fmenu");
+  if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
+  else if (menu && had?.dataset.filter) menu.querySelector('[role^="menuitem"]')?.focus();
+  else if (had && !bar.contains(document.activeElement)) bar.querySelector("[data-filter]")?.focus();
+}
+
+function chipHtml(def, f, open) {
+    const jiraTip = def.jira ? ' title="Changes the Jira query, so the board loads again"' : "";
+    if (def.toggle) {
+      return `<button class="chip ${f[def.id] ? "on" : ""}" data-filter="${def.id}" aria-pressed="${f[def.id]}" title="${esc(def.title)}">${ic(def.icon)}${esc(def.label)}</button>`;
+    }
+    let active = false;
+    let text = def.label;
+    let menu = "";
+    if (def.single) {
+      const cur = def.single.find(([v]) => v === f[def.id]) || def.single[0];
+      active = f[def.id] !== 0;
+      if (active) text = `${def.label}: ${cur[1].replace("Last ", "")}`;
+      if (open)
+        menu = def.single
+          .map(([v, l]) => `<button role="menuitemradio" aria-checked="${v === f[def.id]}" data-opt="${v}"><span class="box">${v === f[def.id] ? ic("check") : ""}</span><span class="lbl">${l}</span></button>`)
+          .join("");
+    } else {
+      const vals = filterValues(def, f);
+      if (def.optional && !vals.length) return "";
+      const sel = f[def.id];
+      active = sel.length > 0;
+      if (active) text = `${def.label}: ${sel.length === 1 ? sel[0] : `${sel.length} selected`}`;
+      if (open)
+        menu =
+          vals
+            .map(([v, n]) => {
+              const on = sel.includes(v);
+              return `<button role="menuitemcheckbox" aria-checked="${on}" data-opt="${esc(v)}"><span class="box">${on ? ic("check") : ""}</span><span class="lbl">${esc(v)}</span><span class="n">${n}</span></button>`;
+            })
+            .join("") + (active ? `<div class="sep"></div><button data-opt-clear="1"><span class="box"></span><span class="lbl">Clear ${esc(def.label.toLowerCase())}</span></button>` : "");
+    }
+    return `<div class="chip-wrap"><button class="chip ${active ? "on" : ""}" data-filter="${def.id}" aria-haspopup="menu" aria-expanded="${open}"${jiraTip}>${ic(def.icon)}<span class="tx">${esc(text)}</span>${ic("chevronDown", "chev")}</button>${
+      open ? `<div class="menu fmenu" role="menu" aria-label="${esc(def.label)}" data-for="${def.id}">${menu || '<div class="fempty">No values on this board.</div>'}</div>` : ""
+    }</div>`;
+}
+
+async function applyFilter(f) {
+  const prev = boardFilter();
+  snap.config.filter = f;
+  // Updated and Open sprints change the Jira query: show that the board loads.
+  ui.filterLoading = prev.updatedDays !== f.updatedDays || prev.sprint !== f.sprint;
+  render();
+  try {
+    applySnapshot(await invoke("set_filter", { filter: f }));
+  } catch (err) {
+    snap.config.filter = prev;
+    toast("Could not apply the filter", err, "error");
+  } finally {
+    ui.filterLoading = false;
+    render();
+  }
+}
+const NO_FILTER = { updatedDays: 0, sprint: false, statuses: [], types: [], priorities: [], labels: [], components: [] };
+/** Clear all: the filters and the search. */
+function clearAll() {
+  ui.filterOpen = null;
+  if (ui.search) setSearch("");
+  if (filterCount()) applyFilter({ ...NO_FILTER });
+}
+
+$("#filterbar").addEventListener("click", (e) => {
+  const f = boardFilter();
+  if (e.target.closest("[data-filter-clear]")) return clearAll();
+  const menu = e.target.closest(".fmenu");
+  if (menu) {
+    const def = FILTERS.find((d) => d.id === menu.dataset.for);
+    const opt = e.target.closest("[data-opt]");
+    if (e.target.closest("[data-opt-clear]")) {
+      ui.filterOpen = null;
+      return applyFilter({ ...f, [def.id]: [] });
+    }
+    if (!opt) return;
+    if (def.single) {
+      ui.filterOpen = null;
+      return applyFilter({ ...f, [def.id]: Number(opt.dataset.opt) });
+    }
+    const v = opt.dataset.opt;
+    const sel = f[def.id].includes(v) ? f[def.id].filter((x) => x !== v) : [...f[def.id], v];
+    return applyFilter({ ...f, [def.id]: sel });
+  }
+  const chip = e.target.closest("[data-filter]");
+  if (!chip) return;
+  const def = FILTERS.find((d) => d.id === chip.dataset.filter);
+  if (def.toggle) return applyFilter({ ...f, [def.id]: !f[def.id] });
+  ui.filterOpen = ui.filterOpen === def.id ? null : def.id;
+  renderFilters();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (ui.filterOpen && !e.target.closest(".chip-wrap")) {
+    ui.filterOpen = null;
+    renderFilters();
+  }
+});
+
+$("#sb-nav").addEventListener("click", (e) => {
+  const p = e.target.closest("[data-project]");
+  if (p) {
+    ui.project = p.dataset.project;
+    return render();
+  }
+  const k = e.target.closest("[data-key]");
+  if (k) openDrawer(k.dataset.key);
+});
+/** The sidebar search and the narrow-window search are one search. */
+function setSearch(text) {
+  ui.search = text.trim().toLowerCase();
+  for (const id of ["#search", "#search-compact"]) if ($(id).value !== text) $(id).value = text;
+  renderShell();
+  renderBoard();
+}
+for (const id of ["#search", "#search-compact"]) {
+  $(id).addEventListener("input", (e) => setSearch(e.target.value));
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    if (e.target.value) setSearch("");
+    else e.target.blur();
+  });
+}
+const searchBox = () => ($("#search").offsetParent ? $("#search") : $("#search-compact"));
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || ui.modalOpen || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if ($("#board-view").classList.contains("hidden")) return;
+  e.preventDefault();
+  searchBox().focus();
+});
+$("#sb-status").addEventListener("click", async (e) => {
+  if (!e.target.closest("#btn-sync")) return;
+  try {
+    applySnapshot(await invoke("refresh"));
+  } catch (err) {
+    toast("Jira sync failed", err, "error");
+  }
+});
+$("#btn-settings").addEventListener("click", () => openSettings());
+$("#btn-settings-compact").addEventListener("click", () => openSettings());
+$("#topbar").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-needs]");
+  if (b) openDrawer(b.dataset.needs);
+});
+
+// ------------------------------------------------------------ layout
+
+/** The sidebar can hide (button or Ctrl+B). The choice stays for the next start. */
+function applySidebar() {
+  const hidden = store.get("sidebar") === "hidden";
+  document.body.classList.toggle("sb-hidden", hidden);
+  const b = $("#btn-sidebar");
+  const label = hidden ? "Show the sidebar" : "Hide the sidebar";
+  b.title = `${label} (Ctrl+B)`;
+  b.setAttribute("aria-label", label);
+  syncDock();
+}
+function toggleSidebar() {
+  store.set("sidebar", document.body.classList.contains("sb-hidden") ? "shown" : "hidden");
+  applySidebar();
+}
+$("#btn-sidebar").addEventListener("click", toggleSidebar);
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "b" || ui.modalOpen) return;
+  if ($("#board-view").classList.contains("hidden")) return;
+  e.preventDefault();
+  toggleSidebar();
+});
+
+/*
+ * The ticket panel's width: drag its left edge, or use the arrow keys on it.
+ * It docks beside the board when the board keeps four usable columns, else it
+ * overlays the board. The width stays for the next start.
+ */
+const DRAWER_DEFAULT = 520;
+const DRAWER_MIN = 380;
+const DOCK_BOARD_MIN = 660; // four 150px columns with their gaps
+let drawerWidth = Number(store.get("drawerWidth")) || DRAWER_DEFAULT;
+const workWidth = () => $(".work").clientWidth || window.innerWidth;
+const drawerMax = () => Math.max(DRAWER_MIN, Math.min(1100, workWidth() - 240));
+const clampDrawer = (w) => Math.round(Math.max(DRAWER_MIN, Math.min(drawerMax(), w)));
+function syncDock() {
+  const w = clampDrawer(drawerWidth);
+  document.documentElement.style.setProperty("--drawer-w", `${w}px`);
+  document.body.classList.toggle("drawer-docked", workWidth() - w >= DOCK_BOARD_MIN);
+  const h = $("#drawer-resize");
+  h.setAttribute("aria-valuenow", String(w));
+  h.setAttribute("aria-valuemin", String(DRAWER_MIN));
+  h.setAttribute("aria-valuemax", String(drawerMax()));
+}
+function setDrawerWidth(w) {
+  drawerWidth = clampDrawer(w);
+  store.set("drawerWidth", drawerWidth);
+  syncDock();
+}
+window.addEventListener("resize", syncDock);
+{
+  const handle = $("#drawer-resize");
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const right = $("#drawer").getBoundingClientRect().right;
+    document.body.classList.add("resizing");
+    const move = (ev) => {
+      drawerWidth = clampDrawer(right - ev.clientX);
+      syncDock();
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing");
+      setDrawerWidth(drawerWidth);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
+  handle.addEventListener("dblclick", () => setDrawerWidth(DRAWER_DEFAULT));
+  handle.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 96 : 32;
+    const w = clampDrawer(drawerWidth);
+    const next = { ArrowLeft: w + step, ArrowRight: w - step, Home: drawerMax(), End: DRAWER_MIN, Enter: DRAWER_DEFAULT }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setDrawerWidth(next);
+  });
+}
+
+// ------------------------------------------------------------ board
+
+/** The board filter: `updatedDays` and `sprint` apply in Jira, the lists here. */
+function boardFilter() {
+  const f = snap.config.filter || {};
+  return {
+    updatedDays: f.updatedDays || 0,
+    sprint: !!f.sprint,
+    statuses: f.statuses || [],
+    types: f.types || [],
+    priorities: f.priorities || [],
+    labels: f.labels || [],
+    components: f.components || [],
+  };
+}
+function filterCount(f = boardFilter()) {
+  return (f.updatedDays ? 1 : 0) + (f.sprint ? 1 : 0) + ["statuses", "types", "priorities", "labels", "components"].filter((k) => f[k].length).length;
+}
+function passesFilter(t, f) {
+  const has = (list, v) => !list.length || list.includes(v);
+  const any = (list, vs) => !list.length || vs.some((v) => list.includes(v));
+  return has(f.statuses, t.status) && has(f.types, t.issueType) && has(f.priorities, t.priority) && any(f.labels, t.labels) && any(f.components, t.components || []);
+}
+function visibleTickets() {
+  const f = boardFilter();
+  return snap.tickets.filter((t) => {
+    if (ui.project !== "all" && t.projectKey !== ui.project) return false;
+    if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
+    return passesFilter(t, f);
+  });
+}
+
+const COLUMN_ICON = { todo: "circleDashed", inProgress: "circleHalf", qa: "shield", done: "checkCircle" };
+
+// What a drop on each column does, shown in the column head during a drag.
+const DROP_HINT = { todo: "Move to To Do", inProgress: "Start an agent", qa: "Start QA", done: "Move to Done" };
+const waits = (t) => NEEDS_YOU.has(run(t.key)?.phase);
+
+function renderBoard() {
+  const tickets = visibleTickets();
+  const board = $("#board");
+  // No match for the search or the filters: one message for the whole board.
+  if (!tickets.length && snap.tickets.length && (ui.search || filterCount() > 0)) {
+    const what = ui.search ? `No tickets match “${esc(clip(ui.search, 40))}”` : "No tickets match the filters";
+    const btn = ui.search && !filterCount() ? "Clear search" : ui.search ? "Clear search and filters" : "Clear filters";
+    board.classList.add("is-empty");
+    setHtml(board, `<div class="board-empty">${ic(ui.search ? "search" : "filter")}<b>${what}</b><span>${snap.tickets.length} tickets are loaded.</span><button class="btn outline sm" data-filter-clear-board="1">${btn}</button></div>`);
+    return;
+  }
+  board.classList.remove("is-empty");
+  const html = COLUMNS.map((c) => {
+    // Tickets that wait for you go to the top of their column, the oldest wait first.
+    const list = tickets.filter((t) => t.column === c.id);
+    const sorted = [...list.filter(waits).sort((a, b) => String(run(a.key).phaseSince).localeCompare(String(run(b.key).phaseSince))), ...list.filter((t) => !waits(t))];
+    const cards = sorted.map(cardHtml).join("");
+    let empty = "";
+    if (!list.length) {
+      const [icon, text] =
+        c.id === "inProgress"
+          ? ["play", "Drag a ticket here to start an agent"]
+          : c.id === "todo" && !snap.tickets.length
+            ? ["search", "No tickets match the board query"]
+            : c.id === "qa"
+              ? ["shield", "Tickets come here when an agent finishes"]
+              : [COLUMN_ICON[c.id], "No tickets"];
+      empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
+    }
+    return `<section class="col" data-col="${c.id}" aria-label="${c.name}">
+      <div class="col-h" data-drop="${DROP_HINT[c.id]}">${ic(COLUMN_ICON[c.id])}${c.name}<span class="count">${list.length}</span></div>
+      <div class="col-list">${cards}${empty}</div>
+    </section>`;
+  }).join("");
+  setHtml(board, html);
+}
+
+function cardHtml(t) {
+  const r = run(t.key);
+  const needs = r && NEEDS_YOU.has(r.phase);
+  const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
+  return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
+    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${prioIcon(t.priority)}</div>
+    <div class="title">${esc(t.summary)}</div>
+    ${r ? agentRow(r) : ""}
+  </article>`;
+}
+
+/** The agent's state on a card: an icon, one line, and a short detail. */
+function agentRow(r) {
+  const look = runLook(r);
+  let detail = "";
+  switch (r.phase) {
+    case "implementing":
+      detail = [harnessLabel(r.implement, r.environmentId), where(r)].filter(Boolean).join(" · ");
+      break;
+    case "qa":
+      detail = [harnessLabel(r.qa, r.environmentId), where(r)].filter(Boolean).join(" · ");
+      break;
+    case "needsInput":
+      detail = clip(r.question, 120) || "Open the ticket to answer.";
+      break;
+    case "implDone":
+      detail = "Automatic QA is off. Open the ticket to start QA.";
+      break;
+    case "passed":
+      if (r.mrStep === "pushing") detail = "Opening the merge request…";
+      else if (r.mr) return agentRowHtml(r, look, `<div class="l2 mr"><span class="tone-${mrTone(r.mr)}">${ic("gitMerge")}${esc(mrLine(r.mr))}</span></div>`);
+      else detail = r.implThread?.branch || r.branch;
+      break;
+    case "needsYou":
+      detail = `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back, or run QA again.`;
+      break;
+    case "failed": {
+      const ev = [...r.events].reverse().find((e) => e.kind === "error");
+      detail = clip(ev ? ev.text : "", 100);
+      break;
+    }
+  }
+  return agentRowHtml(r, look, detail ? `<div class="l2 ${r.phase === "passed" && !r.mrStep ? "mono" : ""}">${esc(detail)}</div>` : "");
+}
+function agentRowHtml(r, look, l2) {
+  // How long it works, or how long it waits for you.
+  const timed = (isBusy(r) && ACTIVE.has(r.phase)) || NEEDS_YOU.has(r.phase);
+  const since = timed ? `<span class="since" title="${NEEDS_YOU.has(r.phase) ? "Waits for you since" : "Works since"} ${esc(clock(r.phaseSince))}">${ago(r.phaseSince)}</span>` : "";
+  return `<div class="card-agent"><span class="tone-${look.iconTone}">${look.icon}</span><div class="tx"><div class="l1 tone-${look.tone}">${esc(runLine(r))}${since}</div>${l2}</div></div>`;
+}
+
+// ---- drag and drop (pointer events: works the same in every webview)
+
+$("#board").addEventListener("click", (e) => {
+  if (e.target.closest("[data-filter-clear-board]")) clearAll();
+});
+$("#board").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest("button")) return;
+  const card = e.target.closest(".card");
+  if (!card) return;
+  ui.drag = { key: card.dataset.key, from: card.dataset.col, x: e.clientX, y: e.clientY, el: card, active: false, over: null };
+  try {
+    card.setPointerCapture(e.pointerId);
+  } catch (_) {
+    // Synthetic or already-released pointers cannot be captured; the board still gets the events.
+  }
+});
+
+$("#board").addEventListener("pointermove", (e) => {
+  const d = ui.drag;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+    d.active = true;
+    const rect = d.el.getBoundingClientRect();
+    d.dx = d.x - rect.left;
+    d.dy = d.y - rect.top;
+    d.clone = d.el.cloneNode(true);
+    d.clone.classList.add("drag-clone");
+    d.clone.style.width = `${rect.width}px`;
+    document.body.appendChild(d.clone);
+    d.el.classList.add("ghosted");
+  }
+  d.clone.style.left = `${e.clientX - d.dx}px`;
+  d.clone.style.top = `${e.clientY - d.dy}px`;
+  const col = document.elementFromPoint(e.clientX, e.clientY)?.closest(".col");
+  const over = col ? col.dataset.col : null;
+  if (over !== d.over) {
+    document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
+    if (col && over !== d.from) col.classList.add("drop");
+    $("#board").classList.toggle("dragging", true);
+    d.over = over;
+  }
+});
+
+function endDrag(e, cancelled) {
+  const d = ui.drag;
+  if (!d) return;
+  ui.drag = null;
+  document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
+  $("#board").classList.remove("dragging");
+  if (d.clone) d.clone.remove();
+  d.el.classList.remove("ghosted");
+  if (!d.active) {
+    if (!cancelled) openDrawer(d.key);
+    return;
+  }
+  $("#board")._html = null; // the drag changed the DOM; force a redraw
+  if (!cancelled && d.over && d.over !== d.from) onDrop(d.key, d.from, d.over);
+  else renderBoard();
+}
+$("#board").addEventListener("pointerup", (e) => endDrag(e, false));
+$("#board").addEventListener("pointercancel", (e) => endDrag(e, true));
+
+// ---- keyboard: move between cards, open, start
+
+/** The cards as columns of elements, in screen order. */
+function cardGrid() {
+  return [...document.querySelectorAll("#board .col")].map((c) => [...c.querySelectorAll(".card")]);
+}
+function focusCard(key) {
+  const el = key && document.querySelector(`#board .card[data-key="${CSS.escape(key)}"]`);
+  if (el) {
+    el.focus();
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  return !!el;
+}
+$("#board").addEventListener("keydown", (e) => {
+  const card = e.target.closest(".card");
+  if (!card || e.altKey || e.ctrlKey || e.metaKey) return;
+  const key = card.dataset.key;
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    return openDrawer(key);
+  }
+  if (e.key === "s") {
+    e.preventDefault();
+    const r = run(key);
+    if (isBusy(r)) return toast(`An agent is at work on ${key}`, "Wait until it stops.", "warn");
+    return openDispatch(key);
+  }
+  const grid = cardGrid();
+  const ci = grid.findIndex((col) => col.includes(card));
+  const ri = grid[ci].indexOf(card);
+  let target = null;
+  if (e.key === "ArrowDown" || e.key === "j") target = grid[ci][ri + 1];
+  else if (e.key === "ArrowUp" || e.key === "k") target = grid[ci][ri - 1];
+  else if (e.key === "ArrowRight" || e.key === "l" || e.key === "ArrowLeft" || e.key === "h") {
+    const step = e.key === "ArrowRight" || e.key === "l" ? 1 : -1;
+    for (let c = ci + step; c >= 0 && c < grid.length; c += step)
+      if (grid[c].length) {
+        target = grid[c][Math.min(ri, grid[c].length - 1)];
+        break;
+      }
+  } else return;
+  e.preventDefault();
+  if (target) focusCard(target.dataset.key);
+});
+// j, k or an arrow key with no focus starts at the selected card, or the first one.
+document.addEventListener("keydown", (e) => {
+  if (ui.modalOpen || e.target !== document.body || !["j", "k", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+  if ($("#board-view").classList.contains("hidden")) return;
+  const first = document.querySelector("#board .card");
+  if (!first) return;
+  e.preventDefault();
+  if (!focusCard(ui.drawerKey)) focusCard(first.dataset.key);
+});
+
+async function onDrop(key, from, to) {
+  const r = run(key);
+  if (to === "inProgress" && !isBusy(r) && from !== "qa") {
+    renderBoard();
+    return openDispatch(key);
+  }
+  if (to === "qa" && r && !isBusy(r) && r.implThread?.id && r.phase !== "passed") {
+    renderBoard();
+    return act(() => invoke("start_qa", { key }), { ok: `${key}: QA checking`, err: `Could not start QA for ${key}` });
+  }
+  if (isBusy(r)) toast(`An agent is at work on ${key}`, "Moving the ticket in Jira does not stop the agent.", "warn");
+  // Move the card at once; the backend confirms or the next snapshot corrects it.
+  const t = ticket(key);
+  if (t) t.column = to;
+  renderBoard();
+  try {
+    applySnapshot(await invoke("move_ticket", { key, column: to }));
+  } catch (err) {
+    toast(`Could not move ${key}`, err, "error");
+    try {
+      applySnapshot(await invoke("get_state"));
+    } catch (_) {}
+  }
+}
+
+/**
+ * Runs a backend action. `btn`: the button that asked for it; it shows a
+ * spinner and cannot be clicked again until the action ends.
+ */
+async function act(fn, { ok = "", err: errTitle = "The action did not work", btn = null } = {}) {
+  let label = null;
+  if (btn) {
+    if (btn.dataset.busy) return false;
+    btn.dataset.busy = "1";
+    label = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `${spinner()}${esc(btn.textContent.trim())}`;
+  }
+  try {
+    applySnapshot(await fn());
+    if (ok) toast(ok);
+    return true;
+  } catch (err) {
+    toast(errTitle, err, "error");
+    return false;
+  } finally {
+    // The panel may have been drawn again; then the old button is gone.
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = label;
+    }
+    if (btn) delete btn.dataset.busy;
+  }
+}
+
+// ------------------------------------------------------------ drawer
+
+function openDrawer(key) {
+  ui.menuOpen = false;
+  if (ui.drawerKey !== key) {
+    $("#composer-text").value = "";
+    ui.composerOpen = null;
+  }
+  if (ui.drawerKey !== key) {
+    ui.replyTo = null;
+    $("#jc-text").value = "";
+  }
+  ui.drawerKey = key;
+  ui.drawerReturn = key;
+  ui.drawerTab = run(key) ? "agent" : "ticket";
+  loadDetails(key, { maxAge: 60_000 });
+  render();
+  // The focus goes into the panel, so the keyboard continues there.
+  $("#drawer-title")?.focus({ preventScroll: true });
+  // A docked panel leaves the board in view: show the selected card.
+  document.querySelector(`#board .card[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function closeDrawer() {
+  const back = ui.drawerReturn;
+  ui.drawerKey = null;
+  render();
+  focusCard(back);
+}
+
+const TABS = ["agent", "ticket", "comments"];
+function showTab(tab) {
+  ui.drawerTab = tab;
+  // Comments and attachments: read again when the copy is older than a minute.
+  if (tab !== "agent") loadDetails(ui.drawerKey, { maxAge: 60_000 });
+  renderDrawer();
+}
+$("#drawer-tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]");
+  if (b) showTab(b.dataset.tab);
+});
+$("#drawer-tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const i = TABS.indexOf(ui.drawerTab) + (e.key === "ArrowRight" ? 1 : -1);
+  showTab(TABS[(i + TABS.length) % TABS.length]);
+  $(`#drawer-tabs [data-tab="${ui.drawerTab}"]`).focus();
+});
+
+function renderDrawer() {
+  const drawer = $("#drawer");
+  const t = ui.drawerKey && ticket(ui.drawerKey);
+  syncDock();
+  document.body.classList.toggle("has-drawer", !!t);
+  if (!t) {
+    drawer.classList.add("hidden");
+    return;
+  }
+  drawer.classList.remove("hidden");
+  const r = run(t.key);
+  const card = stateCard(t, r);
+  const menu = menuItems(t, r);
+  if (!menu.length) ui.menuOpen = false;
+  const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
+  const links = [link(t.url, "ticket", "Jira")];
+  if (r?.environmentId) {
+    // Remote runs: the threads that do the work are there; the ones here coordinate.
+    if (r.remoteImplThread?.link) links.push(link(r.remoteImplThread.link, "thread", "Agent thread"));
+    if (r.remoteQaThread?.link) links.push(link(r.remoteQaThread.link, "shield", "QA thread"));
+    if (r.implThread?.link) links.push(link(r.implThread.link, "server", "Coordinator"));
+  } else {
+    if (r?.implThread?.link) links.push(link(r.implThread.link, "thread", r.qaThread ? "Implementation thread" : "Agent thread"));
+    if (r?.qaThread?.link) links.push(link(r.qaThread.link, "shield", "QA thread"));
+  }
+
+  const busyBtn = (act) => ui.busy.has(`${t.key}:${act}`);
+  const actionBtn = (a, i) => {
+    const kind = a.kind || (i === 0 ? "primary" : "outline");
+    const pending = a.act && busyBtn(a.act);
+    return `<button class="btn sm ${kind}" ${a.act ? `data-act="${a.act}"` : `data-url="${esc(a.url)}"`} ${pending ? "disabled" : ""}>${
+      pending ? spinner() : a.icon ? ic(a.icon) : ""
+    }${esc(a.label)}</button>`;
+  };
+  const menuHtml = menu
+    .map((m, i) => {
+      if (m.head) return `${i ? '<div class="sep"></div>' : ""}<div class="menu-head">${esc(m.head)}</div>`;
+      if (m.note) return `${i ? '<div class="sep"></div>' : ""}<div class="menu-note">${ic("help")}<span>${esc(m.note)}</span></div>`;
+      return `${m.danger && i > 0 ? '<div class="sep"></div>' : ""}<button role="menuitem" data-act="${m.act}" class="${m.danger ? "danger" : ""} ${m.compact ? "compact" : ""}">${ic(m.icon)}<div><b>${esc(m.label)}</b>${
+        m.hint ? `<span>${esc(m.hint)}</span>` : ""
+      }</div></button>`;
+    })
+    .join("");
+
+  setHtml($("#drawer-head"), `
+    <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button><span class="badge outline" title="Jira status">${esc(t.status)}</span>
+      <span class="spacer"></span>
+      ${
+        menu.length
+          ? `<div class="menu-wrap"><button class="btn ghost-muted icon-sm" data-act="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="${!!ui.menuOpen}">${ic("more")}</button>
+        <div class="menu ${ui.menuOpen ? "" : "hidden"}" role="menu" aria-label="More actions">${menuHtml}</div></div>`
+          : ""
+      }
+      <button class="btn ghost-muted icon-sm" data-act="close" title="Close (Esc)" aria-label="Close">${ic("x")}</button></div>
+    <h2 id="drawer-title" tabindex="-1">${esc(t.summary)}</h2>
+    <div class="dh-links">${links.join("")}</div>
+    <div class="state ${card.tone}" role="status">
+      <div class="state-h">${card.icon}<span>${esc(card.title)}</span></div>
+      ${card.text ? `<div class="state-p">${esc(card.text)}</div>` : ""}
+      ${card.html || ""}
+      ${card.actions.length ? `<div class="state-acts">${card.actions.map(actionBtn).join("")}</div>` : ""}
+    </div>`);
+
+  document.querySelectorAll("#drawer-tabs button").forEach((b) => {
+    const on = b.dataset.tab === ui.drawerTab;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+  const details = ui.details[t.key];
+  const nComments = details?.data?.comments.length;
+  $("#tab-comments-count").textContent = nComments ? String(nComments) : "";
+  const tabHtml = { agent: agentTab, ticket: ticketTab, comments: commentsTab }[ui.drawerTab] || agentTab;
+  setHtml($("#drawer-body"), tabHtml(t, r));
+  renderComposer(t, r);
+  renderJiraComposer(t);
+
+  // Scroll after the composers show, because they change the body's height.
+  const view = `${t.key}|${ui.drawerTab}|${r?.phase}|${r?.events.length}|${ui.drawerTab === "agent" ? "" : details?.at}`;
+  if (ui.drawerView !== view) {
+    ui.drawerView = view;
+    const body = $("#drawer-body");
+    // The newest step and the newest comment are at the bottom. The state card already shows what waits for you.
+    if ((r && ui.drawerTab === "agent" && isBusy(r)) || ui.drawerTab === "comments") body.scrollTop = body.scrollHeight;
+    else body.scrollTop = 0;
+  }
+}
+
+/** The thread the user talks to: the one that waits, else the implementation agent. */
+function talkThread(r) {
+  return r && (r.phase === "needsInput" && r.waitingOn === "qa" ? r.qaThread : r.implThread);
+}
+
+/**
+ * The composer shows in full only when the agent waits for an answer. In the
+ * other quiet states one row ("Message the agent…") opens it.
+ */
+function renderComposer(t, r) {
+  const wrap = $("#composer");
+  const thread = talkThread(r);
+  const approval = r?.phase === "needsInput" && r.pendingRequests > 0;
+  const can = r && thread?.id && !isBusy(r) && !approval && ui.drawerTab === "agent";
+  wrap.classList.toggle("hidden", !can);
+  if (!can) return;
+  const answer = r.phase === "needsInput";
+  const open = answer || ui.composerOpen === t.key;
+  $("#composer-quiet").classList.toggle("hidden", open);
+  $(".composer", wrap).classList.toggle("hidden", !open);
+  const box = $("#composer-text");
+  if (!box.dataset.sending) {
+    box.placeholder = answer ? "Answer the agent…" : "Message the implementation agent…";
+    box.setAttribute("aria-label", answer ? "Answer the agent" : "Message the implementation agent");
+  }
+  const qaAfter = r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
+  let hint = "";
+  if (answer) hint = "Enter sends. Shift+Enter adds a line.";
+  else if (r.phase === "passed") hint = `The agent continues on its branch. ${qaAfter}${r.mr ? " The merge request changes only when the agent pushes again." : ""}`;
+  else if (r.phase === "needsYou") hint = `The agent works on your message. ${qaAfter}`;
+  else if (r.phase === "implDone") hint = "The agent continues on its branch. QA does not start by itself.";
+  else if (r.phase === "failed") hint = "The agent gets your message and continues.";
+  $("#composer-hint").textContent = hint;
+  $("#composer-send").disabled = !box.value.trim() || !!box.dataset.sending;
+}
+
+/** What is happening now, and the next step, for the panel's status card. */
+function stateCard(t, r) {
+  const spin = spinner();
+  const st = (name) => `<span class="st">${ic(name)}</span>`;
+  const repo = r ? r.projectTitle || (r.autoRepo ? "finding the repository" : "") : "";
+  if (!r) {
+    if (t.column === "done") return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
+    return {
+      tone: "idle",
+      icon: st("bot"),
+      title: "No agent works on this ticket",
+      text: "An agent implements it on a new branch. Then a second agent checks the work.",
+      actions: [{ act: "dispatch", label: "Start agent", icon: "play" }],
+    };
+  }
+  const branch = r.implThread?.branch || r.branch;
+  // Where the user watches a working agent: the thread that does the work.
+  const workLink = (qa) =>
+    qa ? r.remoteQaThread?.link || r.qaThread?.link : r.remoteImplThread?.link || r.implThread?.link;
+  const branchActs = () => {
+    const acts = [];
+    if (branch) acts.push({ act: "copy-branch", label: "Copy branch", icon: "copy", kind: "ghost" });
+    if (r.implThread?.worktreePath && !r.environmentId) acts.push({ act: "open-worktree", label: "Open worktree", icon: "folder", kind: "ghost" });
+    return acts;
+  };
+  switch (r.phase) {
+    case "implementing":
+    case "qa": {
+      const qa = r.phase === "qa";
+      const href = workLink(qa);
+      return {
+        tone: qa ? "qa" : "run",
+        icon: spin,
+        title: `${runLine(r)} · ${ago(r.phaseSince)}`,
+        text: [harnessLabel(qa ? r.qa : r.implement, r.environmentId), repo, where(r)].filter(Boolean).join(" · "),
+        actions: href ? [{ url: href, label: "Open in T3 Code", icon: "external", kind: "outline" }] : [],
+      };
+    }
+    case "needsInput": {
+      const thread = talkThread(r);
+      if (r.pendingRequests > 0)
+        return {
+          tone: "wait",
+          icon: st("alert"),
+          title: runLine(r),
+          text: "The agent asks for an approval. You can answer approvals only in T3 Code.",
+          actions: thread?.link ? [{ url: thread.link, label: "Open in T3 Code", icon: "external" }] : [],
+        };
+      return {
+        tone: "wait",
+        icon: st("help"),
+        title: runLine(r),
+        html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
+        text: r.question ? "" : "Read the last step below, then answer in the box at the bottom.",
+        actions: [],
+      };
+    }
+    case "implDone":
+      return {
+        tone: "wait",
+        icon: st("shield"),
+        title: runLine(r),
+        text: "The agent finished. Automatic QA is off for this run.",
+        actions: [{ act: "qa", label: "Start QA", icon: "shield" }, ...branchActs()],
+      };
+    case "passed": {
+      const branchText = `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`;
+      const title = `${runLine(r)}${r.round > 1 ? ` in round ${r.round}` : ""}`;
+      if (r.mrStep === "pushing")
+        return { tone: "pass", icon: spin, title, text: "The agent pushes the branch. Then Handoff opens the merge request.", actions: [] };
+      const canMr = snap.gitlab && r.implThread?.id;
+      if (r.mr) {
+        const acts = [{ url: r.mr.webUrl, label: `Open !${r.mr.iid} in GitLab`, icon: "external" }];
+        if (r.mr.pipelineUrl) acts.push({ url: r.mr.pipelineUrl, label: "Pipeline", icon: "external" });
+        if (r.mr.state === "closed" && canMr) acts.unshift({ act: "mr", label: "Open a new merge request", icon: "gitMerge" });
+        const bad = mrTone(r.mr) === "fail";
+        return {
+          tone: bad ? "fail" : "pass",
+          icon: st(bad ? "alert" : "gitMerge"),
+          title,
+          text: r.mr.state === "closed" ? `Merge request ${mrLine(r.mr)}. The branch is still there.` : `Merge request ${mrLine(r.mr)}.`,
+          actions: acts,
+        };
+      }
+      const acts = canMr ? [{ act: "mr", label: r.mrStep === "error" ? "Try again" : "Open merge request", icon: "gitMerge" }] : [];
+      if (r.mrStep === "error")
+        return { tone: "fail", icon: st("alert"), title: "Could not open the merge request", text: clip(r.mrError, 240), actions: [...acts, ...branchActs()] };
+      return { tone: "pass", icon: st("checkCircle"), title, text: branchText, actions: [...acts, ...branchActs()] };
+    }
+    case "needsYou":
+      return {
+        tone: "wait",
+        icon: `<span class="st tone-fail">${ic("xCircle")}</span>`,
+        title: runLine(r),
+        text: `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back for one more round, run QA again, or take over the branch.`,
+        html: r.findings.length ? `<ol class="findings">${r.findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ol>` : "",
+        actions: [{ act: "sendback", label: "Send findings back", icon: "reply" }, { act: "qa", label: "Run QA again", icon: "shield" }, ...branchActs()],
+      };
+    case "failed": {
+      const ev = [...r.events].reverse().find((e) => e.kind === "error");
+      const hasThread = r.implThread?.id || r.qaThread?.id;
+      return {
+        tone: "wait",
+        icon: `<span class="st tone-fail">${ic("alert")}</span>`,
+        title: runLine(r),
+        text: ev ? `${ev.text.replace(/\.$/, "")}.` : "The agent stopped with no result.",
+        html: ev?.detail ? `<details class="state-details"><summary>Details</summary><pre>${esc(ev.detail)}</pre></details>` : "",
+        actions: hasThread
+          ? [
+              { act: "retry", label: "Ask for the result again", icon: "rotate" },
+              { act: "dispatch", label: "Start over", icon: "play" },
+            ]
+          : [{ act: "dispatch", label: "Start again", icon: "play" }],
+      };
+    }
+  }
+  return { tone: "idle", icon: st("circle"), title: r.phase, text: "", actions: [] };
+}
+
+/** Rare or destructive actions, kept out of the way in the ⋯ menu. */
+function menuItems(t, r) {
+  const items = [];
+  if (isBusy(r)) items.push({ note: "Handoff cannot stop an agent. To stop it, stop it in T3 Code." });
+  else if (r) {
+    if (r.phase === "passed" && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
+    if (t.column !== "done" && r.phase !== "needsInput")
+      items.push({ act: "dispatch", icon: "rotate", label: "Start over with a new agent", hint: "New thread and new branch. The old ones stay." });
+  }
+  // The keyboard path for a drag: move the ticket in Jira.
+  const moves = COLUMNS.filter((c) => c.id !== t.column);
+  items.push({ head: "Move to" });
+  for (const c of moves) items.push({ act: `move:${c.id}`, icon: COLUMN_ICON[c.id], label: c.name, compact: true });
+  if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
+  return items;
+}
+
+const EV_ICON = {
+  start: ["run", "play"],
+  jira: ["", "refresh"],
+  question: ["wait", "help"],
+  answer: ["run", "reply"],
+  done: ["pass", "check"],
+  qa: ["qa", "shield"],
+  pass: ["pass", "check"],
+  fail: ["fail", "x"],
+  error: ["fail", "alert"],
+  info: ["", "branch"],
+  pr: ["pass", "gitMerge"],
+};
+
+// Runs saved before the backend fix say "· low ·". Show the same casing as the rest of the UI.
+const effortCase = (s) => s.replace(/ · (minimal|low|medium|high|xhigh|max)\b/g, (_, w) => ` · ${w[0].toUpperCase()}${w.slice(1)}`);
+// Runs saved before the state names were fixed say "Agent asks a question".
+const oldNames = (s) => s.replace(/^(QA agent|Agent) asks a question$/, (_, w) => (w === "QA agent" ? "QA agent waits for your answer" : "Waits for your answer"));
+const isPath = (s) => /^\/\S+$/.test(String(s).trim());
+
+/** One step of the timeline. `quiet`: the state card shows this detail. */
+function evHtml(e, quiet) {
+  const [cls, icon] = EV_ICON[e.kind] || EV_ICON.info;
+  let body = "";
+  if (!quiet && isPath(e.detail) && !e.items.length) {
+    // A path: one line with a copy button, not a block.
+    body = `<div class="ev-path"><span class="mono" title="${esc(e.detail)}">${esc(e.detail.trim().split("/").slice(-2).join("/"))}</span><button class="btn ghost-muted xs" data-copy="${esc(e.detail.trim())}" data-copy-what="Path copied" aria-label="Copy path">${ic("copy")}</button></div>`;
+  } else if (!quiet && (e.detail || e.items.length)) {
+    const long = e.detail.length > 420 || e.detail.split("\n").length > 6 || e.items.length > 4;
+    body = `<div class="quote ${long ? "clamp" : ""}">${esc(e.detail)}${e.items.length ? `<ul>${e.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>${
+      long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""
+    }`;
+  }
+  return `<div class="ev ${e.kind === "jira" ? "minor" : ""}"><div class="ic ${cls}">${ic(icon)}</div><div><div class="what"><span>${esc(oldNames(effortCase(e.text)))}</span><span class="when">${clock(e.at)}</span></div>${body}</div></div>`;
+}
+
+function agentTab(t, r) {
+  if (!r) {
+    return `<div class="empty-note">The agent's steps show here after it starts.${
+      t.column === "todo" ? " You can also drag the card to In Progress, or press S on the card." : ""
+    }</div>`;
+  }
+  const last = r.events.length - 1;
+  // The state card shows the open question and the last error: no second copy here.
+  const quiet = (e, i) => i === last && ((e.kind === "question" && r.phase === "needsInput") || (e.kind === "error" && r.phase === "failed"));
+  const parts = [];
+  for (let i = 0; i < r.events.length; ) {
+    const e = r.events[i];
+    if (e.kind === "jira") {
+      // Jira steps in a row fold into one quiet line.
+      let j = i;
+      while (j < r.events.length && r.events[j].kind === "jira") j++;
+      const run_ = r.events.slice(i, j);
+      parts.push(
+        run_.length > 1
+          ? `<details class="ev-fold"><summary class="ev minor"><div class="ic">${ic("refresh")}</div><div><div class="what"><span>${run_.length} Jira updates</span><span class="when">${clock(run_[run_.length - 1].at)}</span></div></div></summary>${run_
+              .map((x) => evHtml(x, false))
+              .join("")}</details>`
+          : evHtml(e, false)
+      );
+      i = j;
+      continue;
+    }
+    // The state card lists the open findings: keep only the QA summary here.
+    const listed = i === last && e.kind === "fail" && r.phase === "needsYou" && (r.findings || []).length;
+    parts.push(evHtml(listed ? { ...e, items: [] } : e, quiet(e, i)));
+    i++;
+  }
+  const live = isBusy(r)
+    ? `<div class="ev"><div class="ic ${r.phase === "qa" ? "qa" : "run"}">${ic("loader", "spin")}</div><div><div class="what"><span>${esc(runLine(r))}</span><span class="when">${ago(r.phaseSince)}</span></div><div class="when">${esc(
+        [r.projectTitle || "Finding the repository", r.implThread?.branch || r.branch, where(r)].filter(Boolean).join(" · ")
+      )}</div></div></div>`
+    : "";
+  return `<div class="tl">${parts.join("")}${live}</div>`;
+}
+
+function ticketTab(t, r) {
+  const badges = (list) => list.map((l) => `<span class="badge">${esc(l)}</span>`).join(" ");
+  const copyBtn = (text, what) => `<button class="btn ghost-muted xs icon-xs" data-copy="${esc(text)}" data-copy-what="${what}" aria-label="${what.replace(" copied", "")}: copy">${ic("copy")}</button>`;
+  const branch = r ? r.implThread?.branch || r.branch : "";
+  return `<dl class="kv">
+      <dt>Status</dt><dd>${esc(t.status)}</dd>
+      <dt>Priority</dt><dd>${esc(t.priority || "—")}</dd>
+      <dt>Project</dt><dd>${esc(t.projectName || t.projectKey)}</dd>
+      ${(t.components || []).length ? `<dt>Components</dt><dd>${badges(t.components)}</dd>` : ""}
+      ${t.labels.length ? `<dt>Labels</dt><dd>${badges(t.labels)}</dd>` : ""}
+      <dt>Updated</dt><dd>${clock(t.updated)}</dd>
+      ${
+        r
+          ? `${r.environmentId ? `<dt>Runs on</dt><dd>${esc(r.environmentLabel)}</dd>` : ""}<dt>Repository</dt><dd>${
+              r.projectRoot
+                ? `<span class="with-copy">${esc(r.projectTitle)}${copyBtn(r.projectRoot, "Path copied")}</span><span class="sub mono" title="${esc(r.projectRoot)}">${esc(r.projectRoot)}</span>`
+                : "The agent is finding it"
+            }</dd>${branch ? `<dt>Branch</dt><dd class="mono with-copy">${esc(branch)}${copyBtn(branch, "Branch copied")}</dd>` : ""}${
+              r.mr ? `<dt>Merge request</dt><dd><a href="#" class="link" data-url="${esc(r.mr.webUrl)}">!${r.mr.iid}</a> · ${esc(mrLine(r.mr).replace(/^!\d+ · /, ""))}</dd>` : ""
+            }`
+          : ""
+      }
+    </dl>
+    ${descHtml(t)}
+    ${attachmentsHtml(ui.details[t.key])}`;
+}
+
+// ------------------------------------------------------------ Jira details: comments and attachments
+
+/** Jira files need the Jira credentials, so the backend serves them (src/files.rs). */
+const FILE_ORIGIN = /Windows|Android/.test(navigator.userAgent) ? "http://jira-file.localhost" : "jira-file://localhost";
+const fileUrl = (id, thumb = false) => `${FILE_ORIGIN}/${encodeURIComponent(id)}${thumb ? "/thumb" : ""}`;
+const isImage = (a) => /^image\//.test(a.mimeType || "");
+function fileSize(n) {
+  if (!n) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+
+/**
+ * Reads the ticket's comments, attachments and description (with its images)
+ * from Jira. `maxAge`: keep a copy younger than this. The caller draws the panel.
+ */
+function loadDetails(key, { maxAge = 0 } = {}) {
+  if (!key) return Promise.resolve();
+  const cur = ui.details[key];
+  if (cur?.loading) return cur.loading;
+  if (cur?.data && Date.now() - cur.at < maxAge) return Promise.resolve();
+  const entry = (ui.details[key] = { ...cur, error: null });
+  entry.loading = invoke("ticket_details", { key })
+    .then((data) => {
+      entry.data = data;
+      entry.at = Date.now();
+    })
+    .catch((err) => {
+      entry.error = String(err);
+    })
+    .finally(() => {
+      entry.loading = null;
+      if (ui.drawerKey === key) renderDrawer();
+    });
+  return entry.loading;
+}
+
+// Image markers in Jira text: `!att:<id>!` from the backend, `!file.png|thumbnail!` from Data Center.
+const MARKER = /!(?:att:(\d+)|([^!\n|]{1,200}?\.[A-Za-z0-9]{2,5}))(?:\|[^!\n]*)?!/g;
+function findAtt(m, atts) {
+  return m[1] ? atts.find((a) => a.id === m[1]) : atts.find((a) => a.filename.toLowerCase() === m[2].trim().toLowerCase());
+}
+function linkify(text) {
+  return esc(text).replace(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (u) => `<a href="#" class="link" data-url="${u}">${u}</a>`);
+}
+/** Jira text as HTML: escaped, with clickable links, and the images in their place. */
+function richHtml(text, atts = []) {
+  text = String(text);
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(MARKER)) {
+    const a = findAtt(m, atts);
+    // A wiki "!name.ext!" that is no attachment is ordinary text.
+    if (!a && m[2]) continue;
+    out += linkify(text.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (!a) out += `<span class="att-missing">${ic("image")}Image</span>`;
+    else if (isImage(a))
+      out += `<button class="att-inline" data-att="${esc(a.id)}" title="${esc(a.filename)}" aria-label="Open the image ${esc(a.filename)}"><img src="${fileUrl(a.id)}" alt="${esc(a.filename)}" loading="lazy"></button>`;
+    else out += `<button class="att-chip" data-att="${esc(a.id)}">${ic("paperclip")}${esc(a.filename)}</button>`;
+  }
+  return out + linkify(text.slice(last));
+}
+/** Jira text for the clipboard and for agents: images become "[image: name]". */
+function plainText(text, atts = []) {
+  return String(text).replace(MARKER, (...m) => {
+    const a = findAtt(m, atts);
+    return a ? `[${isImage(a) ? "image" : "file"}: ${a.filename}]` : m[2] ? m[0] : "[image]";
+  });
+}
+
+function descHtml(t) {
+  const data = ui.details[t.key]?.data;
+  const text = data ? data.description : t.description;
+  return `<div class="desc rich">${text ? richHtml(text, data?.attachments) : '<span class="muted">No description.</span>'}</div>`;
+}
+
+function attachmentsHtml(d) {
+  const head = (n) => `<div class="sec-h">${ic("paperclip")}<span>Attachments</span>${n ? `<span class="count">${n}</span>` : ""}</div>`;
+  if (!d?.data) {
+    if (d?.error)
+      return `<section class="att-sec">${head()}<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the attachments</b>${esc(d.error)}<div><button class="btn outline xs" data-details-retry>Try again</button></div></div></div></section>`;
+    return `<section class="att-sec">${head()}<div class="loading sm">${spinner()}Reading attachments…</div></section>`;
+  }
+  const list = d.data.attachments;
+  if (!list.length) return "";
+  const imgs = list.filter(isImage);
+  const files = list.filter((a) => !isImage(a));
+  return `<section class="att-sec" aria-label="Attachments">${head(list.length)}
+    ${
+      imgs.length
+        ? `<div class="att-grid">${imgs
+            .map(
+              (a) => `<button class="att-thumb" data-att="${esc(a.id)}" title="${esc(a.filename)} · ${fileSize(a.size)}" aria-label="Open the image ${esc(a.filename)}">
+              <img src="${fileUrl(a.id, a.hasThumbnail)}" alt="" loading="lazy"><span>${esc(a.filename)}</span></button>`
+            )
+            .join("")}</div>`
+        : ""
+    }
+    ${
+      files.length
+        ? `<div class="att-files">${files
+            .map(
+              (a) => `<button class="att-file" data-att="${esc(a.id)}" title="Open ${esc(a.filename)}">${ic("file")}<span class="nm">${esc(a.filename)}</span><span class="meta">${fileSize(a.size)}</span>${ic("external")}</button>`
+            )
+            .join("")}</div>`
+        : ""
+    }</section>`;
+}
+
+/** Why "Send to agent" cannot run now, or "" when it can. */
+function forwardBlock(r) {
+  if (isBusy(r)) return "The agent is at work. Send the comment when it stops.";
+  if (r.phase === "needsInput" && r.waitingOn === "qa") return "The QA agent waits for your answer. Answer it first.";
+  return "";
+}
+
+function commentHtml(t, r, c, atts) {
+  const mine = !!snap.me?.accountId && c.authorId === snap.me.accountId;
+  const edited = c.updated && c.updated.slice(0, 19) !== c.created.slice(0, 19);
+  const btn = (act, icon, label, { text = true, extra = "" } = {}) =>
+    `<button class="btn ghost-muted xs ${text ? "" : "icon-xs"}" data-cmt="${act}" ${text ? "" : `aria-label="${label}" title="${label}"`} ${extra}>${ic(icon)}${text ? label : ""}</button>`;
+  let agentBtn;
+  if (r?.implThread?.id) {
+    const why = forwardBlock(r);
+    const pending = ui.busy.has(`${t.key}:forward:${c.id}`);
+    agentBtn = `<button class="btn ghost-muted xs ${why ? "is-off" : ""}" data-cmt="forward" ${why ? `aria-disabled="true" data-why="${esc(why)}" title="${esc(why)}"` : 'title="Send this comment to the agent as more work"'} ${pending ? "disabled" : ""}>${
+      pending ? spinner() : ic("send")
+    }Send to agent</button>`;
+  } else agentBtn = btn("start", "play", "Start agent with this");
+  return `<article class="cmt" data-cid="${esc(c.id)}">
+    <div class="cmt-h"><span class="avatar">${esc(initials(c.author || "?"))}</span><b>${esc(c.author || "Unknown")}</b>${mine ? '<span class="badge">You</span>' : ""}
+      <span class="when">${clock(c.created)}${edited ? " · edited" : ""}</span></div>
+    <div class="cmt-body rich">${richHtml(c.body, atts)}</div>
+    <div class="cmt-acts">${btn("reply", "reply", "Reply")}${agentBtn}<span class="spacer"></span>${btn("copy", "copy", "Copy the comment", { text: false })}${btn("open", "external", "Open in Jira", { text: false })}${
+      mine ? btn("delete", "trash", "Delete the comment", { text: false, extra: 'data-danger="1"' }) : ""
+    }</div>
+  </article>`;
+}
+
+function commentsTab(t, r) {
+  const d = ui.details[t.key];
+  if (!d?.data) {
+    if (d?.error)
+      return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the comments</b>${esc(d.error)}<div><button class="btn outline xs" data-details-retry>Try again</button></div></div></div>`;
+    return `<div class="loading">${spinner()}Reading comments from Jira…</div>`;
+  }
+  const list = d.data.comments;
+  const head = `<div class="cmt-top"><span>${list.length ? `${list.length} comment${list.length === 1 ? "" : "s"}` : "No comments yet"}</span><span class="spacer"></span>
+    <button class="btn ghost-muted xs" data-details-retry title="Read the comments again from Jira" ${d.loading ? "disabled" : ""}>${d.loading ? spinner() : ic("refresh")}Refresh</button></div>`;
+  if (!list.length) return `${head}<div class="empty-note">Write the first comment below. It posts to Jira as you.</div>`;
+  return `${head}<div class="cmts">${list.map((c) => commentHtml(t, r, c, d.data.attachments)).join("")}</div>`;
+}
+
+/** The Jira comment box: on the Comments tab only. */
+function renderJiraComposer(t) {
+  const wrap = $("#jcomposer");
+  const show = ui.drawerTab === "comments" && !!ui.details[t.key]?.data;
+  wrap.classList.toggle("hidden", !show);
+  if (!show) return;
+  const rt = ui.replyTo?.key === t.key ? ui.replyTo : null;
+  const chip = $("#jc-reply");
+  chip.classList.toggle("hidden", !rt);
+  setHtml(
+    chip,
+    rt
+      ? `${ic("reply")}<span>Reply to <b>${esc(rt.author)}</b>${rt.authorId ? ". Jira tells them." : ""}</span><button class="btn ghost-muted icon-xs" data-reply-cancel aria-label="Cancel the reply" title="Cancel the reply">${ic("x")}</button>`
+      : ""
+  );
+  const box = $("#jc-text");
+  if (!box.dataset.sending) {
+    box.placeholder = rt ? `Reply to ${rt.author}…` : "Comment in Jira…";
+    box.setAttribute("aria-label", rt ? `Reply to ${rt.author} in Jira` : "Comment in Jira");
+  }
+  $("#jc-send").disabled = !box.value.trim() || !!box.dataset.sending;
+}
+
+async function sendJiraComment() {
+  const key = ui.drawerKey;
+  const box = $("#jc-text");
+  const text = box.value.trim();
+  if (!key || !text || box.dataset.sending) return;
+  const rt = ui.replyTo?.key === key ? ui.replyTo : null;
+  const send = $("#jc-send");
+  box.dataset.sending = "1";
+  box.disabled = true;
+  send.disabled = true;
+  send.innerHTML = spinner();
+  let ok = false;
+  try {
+    await invoke("add_comment", { key, text, replyTo: rt?.authorId ? { id: rt.authorId, name: rt.author } : null });
+    ok = true;
+    box.value = "";
+    box.style.height = "auto";
+    ui.replyTo = null;
+    toast(`Comment posted on ${key}`, "", "good");
+  } catch (err) {
+    toast(`Could not post the comment on ${key}`, err, "error");
+  }
+  delete box.dataset.sending;
+  box.disabled = false;
+  send.innerHTML = ic("arrowUp");
+  if (ok) {
+    ui.drawerView = null; // show the new comment at the bottom
+    await loadDetails(key);
+  }
+  renderDrawer();
+  box.focus();
+}
+$("#jc-send").addEventListener("click", sendJiraComment);
+$("#jc-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    sendJiraComment();
+  } else if (e.key === "Escape" && ui.replyTo) {
+    e.stopPropagation();
+    ui.replyTo = null;
+    renderDrawer();
+  }
+});
+$("#jc-text").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = `${Math.min(200, e.target.scrollHeight)}px`;
+  $("#jc-send").disabled = !e.target.value.trim();
+});
+$("#jc-reply").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-reply-cancel]")) return;
+  ui.replyTo = null;
+  renderDrawer();
+  $("#jc-text").focus();
+});
+
+async function commentAction(b) {
+  const key = ui.drawerKey;
+  const t = ticket(key);
+  const d = ui.details[key]?.data;
+  const c = d?.comments.find((x) => x.id === b.closest("[data-cid]")?.dataset.cid);
+  if (!t || !c) return;
+  const text = plainText(c.body, d.attachments);
+  switch (b.dataset.cmt) {
+    case "reply":
+      ui.replyTo = { key, id: c.id, author: c.author, authorId: c.authorId };
+      renderDrawer();
+      $("#jc-text").focus();
+      return;
+    case "copy":
+      return copyText(text, "Comment copied");
+    case "open":
+      return openUrl(`${t.url}?focusedCommentId=${encodeURIComponent(c.id)}`);
+    case "start":
+      return openDispatch(key, { note: { author: c.author, text } });
+    case "forward": {
+      if (b.getAttribute("aria-disabled") === "true") return toast(b.dataset.why, "", "warn");
+      const id = `${key}:forward:${c.id}`;
+      if (ui.busy.has(id)) return;
+      ui.busy.add(id);
+      renderDrawer();
+      try {
+        await act(() => invoke("forward_comment", { key, author: c.author, text }), {
+          ok: `Sent the comment to the agent of ${key}`,
+          err: `Could not send the comment to the agent of ${key}`,
+        });
+      } finally {
+        ui.busy.delete(id);
+        renderDrawer();
+      }
+      return;
+    }
+    case "delete": {
+      const yes = await confirmDialog({ title: "Delete your comment in Jira?", text: "Jira deletes it for everyone. You cannot undo this.", ok: "Delete comment", danger: true });
+      if (!yes) return;
+      try {
+        await invoke("delete_comment", { key, id: c.id });
+        toast(`Comment deleted on ${key}`, "", "good");
+      } catch (err) {
+        return toast(`Could not delete the comment on ${key}`, err, "error");
+      }
+      await loadDetails(key);
+    }
+  }
+}
+
+/** Images open in the viewer. Other files open in their own app. */
+function openAttachment(key, id) {
+  const a = ui.details[key]?.data?.attachments.find((x) => x.id === id);
+  if (a && isImage(a)) return openViewer(key, id);
+  return openFile(id, a?.filename || "the attachment");
+}
+async function openFile(id, name) {
+  try {
+    const how = await invoke("open_attachment", { id });
+    if (how === "folder") toast(`Opened the folder of ${name}`, "This type of file can run code, so Handoff does not open it.", "warn");
+  } catch (err) {
+    toast(`Could not open ${name}`, err, "error");
+  }
+}
+
+function openViewer(key, id) {
+  const imgs = (ui.details[key]?.data?.attachments || []).filter(isImage);
+  if (!imgs.length) return;
+  let i = Math.max(0, imgs.findIndex((a) => a.id === id));
+  const modal = openModal(
+    `<div class="mh"><div><h2></h2><p class="v-meta"></p></div><button class="btn ghost-muted icon-sm" data-v="close" aria-label="Close">${ic("x")}</button></div>
+    <div class="viewer">
+      <button class="btn outline icon-sm v-nav" data-v="prev" aria-label="Previous image">${ic("chevronLeft")}</button>
+      <img class="v-img" alt="">
+      <button class="btn outline icon-sm v-nav" data-v="next" aria-label="Next image">${ic("chevronRight")}</button>
+    </div>
+    <div class="mf"><span class="note v-count"></span><span class="spacer"></span><button class="btn outline" data-v="open">${ic("external")}Open in image app</button></div>`,
+    { wide: true }
+  );
+  modal.classList.add("viewer-modal");
+  const show = () => {
+    const a = imgs[i];
+    $(".mh h2", modal).textContent = a.filename;
+    $(".v-meta", modal).textContent = [fileSize(a.size), a.author, clock(a.created)].filter(Boolean).join(" · ");
+    const img = $(".v-img", modal);
+    img.classList.remove("broken");
+    img.src = fileUrl(a.id);
+    img.alt = a.filename;
+    $(".v-count", modal).textContent = imgs.length > 1 ? `${i + 1} of ${imgs.length}. Left and right arrow keys move.` : "";
+    modal.querySelectorAll(".v-nav").forEach((b) => b.classList.toggle("hidden", imgs.length < 2));
+  };
+  const step = (n) => {
+    i = (i + n + imgs.length) % imgs.length;
+    show();
+  };
+  modal.addEventListener("click", (e) => {
+    const v = e.target.closest("[data-v]")?.dataset.v;
+    if (v === "close") closeModal();
+    else if (v === "prev") step(-1);
+    else if (v === "next") step(1);
+    else if (v === "open") openFile(imgs[i].id, imgs[i].filename);
+  });
+  modal.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") step(-1);
+    else if (e.key === "ArrowRight") step(1);
+  });
+  show();
+  $('[data-v="close"]', modal).focus();
+}
+
+// An image that does not load shows a plain box with its name, not a broken icon.
+document.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target;
+    if (img.tagName !== "IMG") return;
+    img.classList.add("broken");
+    img.closest(".att-inline, .att-thumb")?.classList.add("broken");
+  },
+  true
+);
+
+/** Actions from the panel head, its menu and the state card. */
+const ACT = {
+  qa: (key) => ({ fn: () => invoke("start_qa", { key }), ok: `${key}: QA checking`, err: `Could not start QA for ${key}` }),
+  sendback: (key) => ({ fn: () => invoke("retry_run", { key }), err: `Could not send the findings for ${key}` }),
+  retry: (key) => ({ fn: () => invoke("retry_run", { key }), err: `Could not ask the agent of ${key} for its result` }),
+  mr: (key) => ({ fn: () => invoke("open_mr", { key }), ok: `Opening a merge request for ${key}`, err: `Could not open a merge request for ${key}` }),
+};
+
+$("#drawer-head").addEventListener("click", async (e) => {
+  const copy = e.target.closest("[data-copy]");
+  if (copy) return copyText(copy.dataset.copy, copy.dataset.copyWhat || "Copied");
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const key = ui.drawerKey;
+  const what = b.dataset.act;
+  if (what === "menu") {
+    ui.menuOpen = !ui.menuOpen;
+    renderDrawer();
+    if (ui.menuOpen) $("#drawer-head .menu [role=menuitem]")?.focus();
+    return;
+  }
+  if (ui.menuOpen) {
+    ui.menuOpen = false;
+    renderDrawer();
+  }
+  const r = run(key);
+  if (what === "close") return closeDrawer();
+  if (what === "dispatch") return openDispatch(key);
+  if (what === "copy-branch") return copyText(r.implThread?.branch || r.branch, "Branch copied");
+  if (what === "open-worktree")
+    return invoke("open_path", { path: r.implThread.worktreePath }).catch((err) => toast("Could not open the worktree", err, "error"));
+  if (what.startsWith("move:")) {
+    const t = ticket(key);
+    return onDrop(key, t.column, what.slice(5));
+  }
+  if (what === "forget") {
+    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Handoff stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
+    if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
+    return;
+  }
+  const spec = ACT[what]?.(key);
+  if (!spec) return;
+  const id = `${key}:${what}`;
+  if (ui.busy.has(id)) return;
+  ui.busy.add(id);
+  renderDrawer();
+  try {
+    await act(spec.fn, spec);
+  } finally {
+    ui.busy.delete(id);
+    renderDrawer();
+  }
+});
+$("#drawer-body").addEventListener("click", (e) => {
+  const copy = e.target.closest("[data-copy]");
+  if (copy) return copyText(copy.dataset.copy, copy.dataset.copyWhat || "Copied");
+  const att = e.target.closest("[data-att]");
+  if (att) return openAttachment(ui.drawerKey, att.dataset.att);
+  if (e.target.closest("[data-details-retry]")) {
+    loadDetails(ui.drawerKey);
+    return renderDrawer();
+  }
+  const cmt = e.target.closest("[data-cmt]");
+  if (cmt) return commentAction(cmt);
+  const more = e.target.closest("[data-more]");
+  if (more) {
+    const q = more.previousElementSibling;
+    const open = q.classList.toggle("open");
+    more.textContent = open ? "Show less" : "Show more";
+    more.setAttribute("aria-expanded", String(open));
+  }
+});
+// Close the ⋯ menu on a click anywhere else.
+document.addEventListener("pointerdown", (e) => {
+  if (ui.menuOpen && !e.target.closest(".menu-wrap")) {
+    ui.menuOpen = false;
+    renderDrawer();
+  }
+});
+
+/** Sends at once: the text leaves the box and the box locks; on an error the text comes back. */
+async function sendComposer() {
+  const key = ui.drawerKey;
+  const box = $("#composer-text");
+  const text = box.value.trim();
+  if (!key || !text || box.dataset.sending) return;
+  const send = $("#composer-send");
+  box.dataset.sending = "1";
+  box.value = "";
+  box.style.height = "auto";
+  box.disabled = true;
+  send.disabled = true;
+  send.innerHTML = spinner();
+  const ok = await act(() => invoke("answer_agent", { key, text }), { err: `Could not send the message to the agent of ${key}` });
+  delete box.dataset.sending;
+  box.disabled = false;
+  send.innerHTML = ic("arrowUp");
+  if (!ok) {
+    box.value = text;
+    box.focus();
+  } else ui.composerOpen = null;
+  renderDrawer();
+}
+$("#composer-send").addEventListener("click", sendComposer);
+$("#composer-quiet").addEventListener("click", () => {
+  ui.composerOpen = ui.drawerKey;
+  renderDrawer();
+  $("#composer-text").focus();
+});
+$("#composer-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendComposer();
+  }
+});
+$("#composer-text").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
+  $("#composer-send").disabled = !e.target.value.trim();
+});
+// The panel keeps Tab inside it while it overlays the board on a narrow window.
+$("#drawer").addEventListener("keydown", (e) => {
+  if (getComputedStyle($("#drawer")).position === "absolute") trapFocus($("#drawer"), e);
+});
+
+// ------------------------------------------------------------ modals
+
+/**
+ * Opens a dialog. `guard`: a function that returns a question when closing
+ * would lose the user's edits; the user then confirms first.
+ */
+function openModal(html, { wide = false, guard = null } = {}) {
+  ui.modalOpen = true;
+  ui.modalGuard = guard;
+  ui.modalReturn = document.activeElement;
+  const root = $("#modal-root");
+  root.innerHTML = `<div class="scrim"><div class="modal ${wide ? "wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title">${html}</div></div>`;
+  const modal = root.querySelector(".modal");
+  modal.querySelector(".mh h2")?.setAttribute("id", "modal-title");
+  root.querySelector(".scrim").addEventListener("pointerdown", (e) => {
+    if (e.target.classList.contains("scrim")) closeModal();
+  });
+  modal.addEventListener("keydown", (e) => trapFocus(modal, e));
+  // Labels are linked to their fields each time the dialog's content changes.
+  new MutationObserver(() => linkLabels(modal)).observe(modal, { childList: true, subtree: true });
+  return modal;
+}
+/** Closes the dialog. Without `force`, a guard can ask the user first. */
+async function closeModal(force = false) {
+  if (!ui.modalOpen) return;
+  const ask = !force && ui.modalGuard?.();
+  if (ask && !(await confirmDialog({ title: ask, text: "Your changes in this dialog are lost.", ok: "Discard", danger: true }))) return;
+  ui.modalOpen = false;
+  ui.modalGuard = null;
+  $("#modal-root").innerHTML = "";
+  const back = ui.modalReturn;
+  ui.modalReturn = null;
+  if (back?.isConnected) back.focus();
+  else focusCard(ui.drawerKey);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (ui.modalOpen) closeModal();
+  else if (ui.filterOpen) {
+    ui.filterOpen = null;
+    renderFilters();
+  } else if (ui.menuOpen) {
+    ui.menuOpen = false;
+    renderDrawer();
+  } else if (ui.drawerKey) closeDrawer();
+});
+
+async function loadHarnesses() {
+  ui.harnesses = await invoke("list_harnesses");
+  return ui.harnesses;
+}
+
+const OTHER = "__other";
+
+/**
+ * A harness picker: provider, model and option selects.
+ * `other`: adds an "Other" choice with free text, for a harness that is not in
+ * the list. Empty text there means the default of the machine.
+ * `offPlace`: where the harnesses that are off live, for the note under the list.
+ */
+function harnessPicker(container, harnesses, value, { seg = false, other = false, offPlace = "in T3 Code" } = {}) {
+  const state = {
+    provider: value?.provider || "",
+    model: value?.model || "",
+    options: [...(value?.options || [])],
+  };
+  const enabled = harnesses.filter((h) => h.enabled);
+  const off = harnesses.filter((h) => !h.enabled);
+  // Free text for a harness that is not in the list. Kept when the user looks at other choices.
+  const typed = { provider: "", model: "" };
+  if (!enabled.find((h) => h.id === state.provider)) {
+    const known = harnesses.find((h) => h.id === state.provider);
+    if (other && (!known || !enabled.length)) {
+      typed.provider = state.provider;
+      typed.model = state.model;
+      state.provider = OTHER;
+    } else state.provider = enabled[0]?.id || (other ? OTHER : "");
+  }
+
+  function harness() {
+    return harnesses.find((h) => h.id === state.provider);
+  }
+  function model() {
+    return harness()?.models.find((m) => m.slug === state.model);
+  }
+  function fixModel() {
+    if (state.provider === OTHER) return;
+    const h = harness();
+    if (h && h.models.length && !h.models.find((m) => m.slug === state.model)) state.model = h.defaultModel || h.models[0].slug;
+    const m = model();
+    const opts = [];
+    for (const o of m?.options || []) {
+      const cur = state.options.find((x) => x.id === o.id)?.value;
+      const pick = o.choices.find((c) => c.id === cur) || o.choices.find((c) => c.isDefault) || o.choices[0];
+      if (pick) opts.push({ id: o.id, value: pick.id });
+    }
+    state.options = opts;
+  }
+  function draw() {
+    fixModel();
+    const h = harness();
+    const m = model();
+    const isOther = state.provider === OTHER;
+    const prov = seg
+      ? `<div class="seg">${enabled
+          .map((x) => `<button type="button" data-prov="${esc(x.id)}" class="${x.id === state.provider ? "on" : ""}" aria-pressed="${x.id === state.provider}">${esc(x.name)}</button>`)
+          .join("")}${
+          other
+            ? `<button type="button" data-prov="${OTHER}" class="${isOther ? "on" : ""}" aria-pressed="${isOther}" title="Enter a harness id that is not in the list">${enabled.length ? "Other" : "Default or other"}</button>`
+            : ""
+        }</div>`
+      : `<select class="input" data-role="prov">${enabled
+          .map((x) => `<option value="${esc(x.id)}" ${x.id === state.provider ? "selected" : ""}>${esc(x.name)}</option>`)
+          .join("")}${other ? `<option value="${OTHER}" ${isOther ? "selected" : ""}>Other…</option>` : ""}</select>`;
+    const offNote = off.length
+      ? `<p class="help">Off ${esc(offPlace)}: ${off.map((x) => esc(x.name)).join(", ")}.</p>`
+      : "";
+    if (isOther) {
+      const fields = `<div class="row2"><div class="field"><label>Harness id</label><input class="input mono" data-role="other-prov" placeholder="${
+        enabled.length ? "for example cursor" : "Machine default"
+      }" value="${esc(typed.provider)}" spellcheck="false" autocomplete="off"></div>
+        <div class="field"><label>Model id</label><input class="input mono" data-role="other-model" placeholder="Default model" value="${esc(typed.model)}" spellcheck="false" autocomplete="off"></div></div>
+        <p class="help">${
+          enabled.length || !other
+            ? "Enter the ids as T3 Code shows them in its settings, for example cursor and gpt-5.5."
+            : "Leave both empty to use that machine's default harness and model."
+        }</p>`;
+      container.innerHTML = seg
+        ? `<div class="field"><label>Harness</label>${prov}</div>${fields}${offNote}`
+        : `<div class="field"><label>Harness</label>${prov}</div>${fields}`;
+      return;
+    }
+    const modelField = h?.models.length
+      ? `<select class="input" data-role="model">${h.models.map((x) => `<option value="${esc(x.slug)}" ${x.slug === state.model ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>`
+      : `<input class="input mono" data-role="model-text" placeholder="provider/model" value="${esc(state.model)}" spellcheck="false">`;
+    const optFields = (m?.options || [])
+      .map(
+        (o) => `<div class="field"><label>${esc(o.label)}</label><select class="input" data-opt="${esc(o.id)}">${o.choices
+          .map((c) => `<option value="${esc(c.id)}" ${state.options.find((x) => x.id === o.id)?.value === c.id ? "selected" : ""}>${esc(c.label)}</option>`)
+          .join("")}</select></div>`
+      )
+      .join("");
+    container.innerHTML = seg
+      ? `<div class="field"><label>Harness</label>${prov}</div><div class="row2"><div class="field"><label>Model</label>${modelField}</div>${optFields || "<div></div>"}</div>`
+      : `<div class="row2"><div class="field"><label>Harness</label>${prov}</div><div class="field"><label>Model</label>${modelField}</div></div>${
+          optFields ? `<div class="row2">${optFields}</div>` : ""
+        }`;
+  }
+  container.classList.add("stack");
+  container.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-prov]");
+    if (!b || b.disabled) return;
+    state.provider = b.dataset.prov;
+    state.model = "";
+    draw();
+    container.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  container.addEventListener("change", (e) => {
+    const el = e.target;
+    if (el === container) return;
+    if (el.dataset.role === "prov") {
+      state.provider = el.value;
+      state.model = "";
+    } else if (el.dataset.role === "model") state.model = el.value;
+    else if (el.dataset.opt) {
+      const o = state.options.find((x) => x.id === el.dataset.opt);
+      if (o) o.value = el.value;
+    } else return;
+    draw();
+  });
+  container.addEventListener("input", (e) => {
+    const role = e.target.dataset.role;
+    if (role === "model-text") state.model = e.target.value.trim();
+    else if (role === "other-prov") typed.provider = e.target.value.trim();
+    else if (role === "other-model") typed.model = e.target.value.trim();
+  });
+  draw();
+  return {
+    value: () =>
+      state.provider === OTHER
+        ? { provider: typed.provider, model: typed.provider ? typed.model : "", options: [] }
+        : { provider: state.provider, model: state.model, options: state.options },
+  };
+}
+
+// ------------------------------------------------------------ linked environments
+
+const ACCESS = [
+  ["full-access", "Full access"],
+  ["auto", "Auto"],
+  ["auto-accept-edits", "Accept edits"],
+  ["approval-required", "Approval required"],
+  ["read-only", "Read only"],
+];
+const accessLabel = (a) => ACCESS.find(([id]) => id === a)?.[1] || a || "unknown access";
+function envOnline(e) {
+  return /online|connected|ok|ready|answer|reachable|up/i.test(e.status) && !/not|un|off|fail|error|expired/i.test(e.status);
+}
+function envStatus(e) {
+  return e.status ? cap(e.status.replace(/[-_]/g, " ")) : "Unknown";
+}
+
+// ------------------------------------------------------------ dispatch dialog
+
+/** `note`: a Jira comment { author, text } to add to the agent's instructions. */
+async function openDispatch(key, { note = null } = {}) {
+  const t = ticket(key);
+  if (!t) return;
+  let dirty = () => null;
+  const modal = openModal(
+    `
+    <div class="mh"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div></div>
+    <div class="mb" id="d-body"><div class="loading">${spinner()}Reading the ticket and T3 Code…</div></div>
+    <div id="d-error" class="alert error mf-alert hidden" role="alert"></div>
+    <div class="mf"><span class="note" id="d-note">Jira moves to In Progress when the agent starts.</span><span class="spacer"></span>
+      <button class="btn ghost" id="d-cancel">Cancel</button><button class="btn primary" id="d-start" disabled>${ic("play")}Start agent</button></div>`,
+    { guard: () => dirty() }
+  );
+  $("#d-cancel", modal).onclick = () => closeModal();
+
+  let draft, projects, harnesses, envs;
+  try {
+    [draft, projects, harnesses, envs] = await Promise.all([
+      invoke("draft_dispatch", { key }),
+      invoke("list_projects"),
+      loadHarnesses(),
+      invoke("list_environments").catch(() => []),
+    ]);
+  } catch (err) {
+    $("#d-body", modal).innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not prepare the agent</b>${esc(err)}</div></div>`;
+    return;
+  }
+  if (!ui.modalOpen) return;
+  if (note) {
+    const quoted = note.text.split("\n").map((l) => `> ${l}`).join("\n");
+    draft.prompt += `\n\n## Comment to act on\nFrom ${note.author} in Jira:\n${quoted}`;
+  }
+  const cfg = snap.config;
+  const gitProjects = projects.filter((p) => p.isGit);
+  // Default: the agent finds the repository. A project chosen last time stays chosen.
+  const lastId = cfg.lastProjectId && gitProjects.find((p) => p.id === cfg.lastProjectId) ? cfg.lastProjectId : "";
+
+  const lastEnv = envs.find((e) => e.id === cfg.lastEnvironmentId) ? cfg.lastEnvironmentId : "";
+  // The machine comes first: the harness lists below depend on it.
+  const envRow = envs.length
+    ? `<div class="row2"><div class="field"><label>Runs on</label><select class="input" id="d-env">
+        <option value="">This machine</option>
+        <optgroup label="Linked environments">${envs
+          .map((e) => `<option value="${esc(e.id)}" ${e.id === lastEnv ? "selected" : ""}>${esc(e.label || e.id)}</option>`)
+          .join("")}</optgroup></select></div><div class="field env-state" id="d-env-state"></div></div>
+      <div class="hsrc hidden" id="d-hsrc" aria-live="polite"></div>`
+    : "";
+
+  $("#d-body", modal).innerHTML = `
+    <div id="d-offline"></div>
+    ${envRow}
+    <div id="d-impl"></div>
+    <div class="row2" id="d-repo-row">
+      <div class="field"><label>Repository</label>
+        <select class="input" id="d-project">
+          <option value="">Agent finds it</option>
+          <optgroup label="Or choose a T3 Code project">
+          ${gitProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === lastId ? "selected" : ""}>${esc(p.title)} — ${esc(p.root)}</option>`).join("")}
+          </optgroup>
+        </select>
+      </div>
+      <div class="field" id="d-base-field"><label>Worktree from</label><select class="input mono" id="d-base"><option>…</option></select></div>
+    </div>
+    <p class="help" id="d-repo-hint"></p>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${cfg.automation.moveToQa ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
+      <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
+    <div id="d-qa-picker" class="qa-picker hidden"></div>
+    ${note ? `<p class="help with-icon">${ic("message")}<span>The instructions include the comment from ${esc(note.author)}. Open "Instructions and branch" to read them.</span></p>` : ""}
+    <details class="more" id="d-more" ${ui.moreOpen ? "open" : ""}><summary>${ic("chevronDown", "chev")}Instructions and branch</summary>
+      <div class="stack">
+        <div class="field"><label>New branch</label><input class="input mono" id="d-branch" value="${esc(draft.branch)}" spellcheck="false"></div>
+        <div class="field"><label>Instructions for the agent <span class="hint">You can edit them here for this ticket. The template is in Settings → Prompts.</span></label>
+          <textarea class="input" id="d-prompt" rows="6" spellcheck="false">${esc(draft.prompt)}</textarea></div>
+      </div>
+    </details>`;
+
+  const envSel = $("#d-env", modal);
+  const envOf = () => envs.find((e) => e.id === envSel?.value);
+  const envName = (e) => e?.label || "that machine";
+  const promptBox = $("#d-prompt", modal);
+  const branchBox = $("#d-branch", modal);
+  dirty = () => (promptBox.value !== draft.prompt || branchBox.value !== draft.branch ? "Discard your changes to the instructions?" : null);
+  $("#d-more", modal).addEventListener("toggle", (e) => {
+    ui.moreOpen = e.target.open;
+    if (e.target.open) grow();
+  });
+
+  // The pickers are made again when the machine changes, on fresh nodes so old listeners go.
+  let impl, qa;
+  const fresh = (sel) => {
+    const el = $(sel, modal);
+    const n = el.cloneNode(false);
+    el.replaceWith(n);
+    return n;
+  };
+  const qaLabel = () => ($("#d-qa-label", modal).textContent = harnessLabel(qa.value(), envSel?.value || "") || "the machine's default harness");
+  function buildPickers(list, envId, keep) {
+    const saved = envId ? cfg.remoteAgents?.[envId] : null;
+    const opts = { other: true, offPlace: envId ? `on ${envName(envOf())}` : "in T3 Code" };
+    impl = harnessPicker(fresh("#d-impl"), list, keep?.implement || saved?.implement || cfg.agents.implement, { ...opts, seg: true });
+    qa = harnessPicker(fresh("#d-qa-picker"), list, keep?.qa || saved?.qa || cfg.agents.qa, opts);
+    qaLabel();
+  }
+  modal.addEventListener("change", (e) => e.target.closest("#d-qa-picker") && qaLabel());
+  modal.addEventListener("input", (e) => e.target.closest("#d-qa-picker") && qaLabel());
+  $("#d-qa-change", modal).onclick = (e) => {
+    e.preventDefault();
+    const open = $("#d-qa-picker", modal).classList.toggle("hidden") === false;
+    e.currentTarget.setAttribute("aria-expanded", String(open));
+    e.currentTarget.textContent = open ? "Done" : "Change";
+  };
+
+  // The harnesses of a linked machine come from the cache. A read starts an
+  // agent here, so it runs only when the user asks for it.
+  let readSeq = 0;
+  let reading = false;
+  const readBtn = (label) => `<button type="button" class="btn ghost-muted xs" data-hsrc-refresh>${ic("refresh")}${label}</button>`;
+  function showSource(env, data) {
+    const src = $("#d-hsrc", modal);
+    src.classList.remove("hidden", "error");
+    src.innerHTML = `${ic("server")}<span>Harnesses on <b>${esc(envName(env))}</b>, read ${esc(ago(data.fetchedAt))} ago</span>${readBtn("Read again")}`;
+  }
+  async function loadEnvHarnesses(env, read = false) {
+    const seq = ++readSeq;
+    const src = $("#d-hsrc", modal);
+    const cached = ui.envHarnesses[env.id];
+    if (!read) {
+      if (cached) {
+        buildPickers(cached.harnesses, env.id);
+        showSource(env, cached);
+      } else {
+        buildPickers([], env.id);
+        src.classList.remove("hidden", "error");
+        src.innerHTML = `${ic("server")}<span>The harnesses on <b>${esc(envName(env))}</b> are not read yet. The agent uses the machine's default, or the harness you enter.</span>${readBtn("Read harnesses")}`;
+      }
+      return;
+    }
+    const keep = impl && qa ? { implement: impl.value(), qa: qa.value() } : null;
+    reading = true;
+    syncStart();
+    src.classList.remove("hidden", "error");
+    src.innerHTML = `${spinner()}<span>Reading the harnesses on <b>${esc(envName(env))}</b>. An agent on this machine asks T3 Code. This can take a minute.</span>`;
+    try {
+      const data = await invoke("environment_harnesses", { id: env.id, refresh: !!cached });
+      ui.envHarnesses[env.id] = data;
+      if (seq !== readSeq || !ui.modalOpen) return;
+      buildPickers(data.harnesses, env.id, keep);
+      showSource(env, data);
+    } catch (err) {
+      if (seq !== readSeq || !ui.modalOpen) return;
+      src.classList.add("error");
+      src.innerHTML = `${ic("alert")}<span>${esc(err)} You can enter a harness in <b>Other</b>, or leave it empty for the machine's default.</span>${readBtn("Try again")}`;
+    } finally {
+      if (seq === readSeq) {
+        reading = false;
+        syncStart();
+      }
+    }
+  }
+  $("#d-hsrc", modal)?.addEventListener("click", (e) => {
+    const env = envOf();
+    if (env && e.target.closest("[data-hsrc-refresh]")) loadEnvHarnesses(env, true);
+  });
+
+  // The instructions grow with their text instead of showing a resize grip.
+  const grow = () => {
+    promptBox.style.height = "auto";
+    promptBox.style.height = `${Math.min(220, Math.max(120, promptBox.scrollHeight + 2))}px`;
+  };
+  promptBox.addEventListener("input", grow);
+  grow();
+
+  // Start works only when T3 Code runs and the chosen machine answers.
+  const startBtn = $("#d-start", modal);
+  function syncStart() {
+    const env = envOf();
+    let block = "";
+    if (!snap.t3Online) block = "T3 Code is not running. Open T3 Code, then start the agent.";
+    else if (env && !envOnline(env)) block = `${envName(env)} does not answer (${envStatus(env)}). Choose another machine, or try again later.`;
+    $("#d-offline", modal).innerHTML = block ? `<div class="alert warning">${ic("alert")}<div class="alert-body">${esc(block)}</div></div>` : "";
+    startBtn.disabled = !!block || startBtn.dataset.busy === "1";
+    $("#d-note", modal).textContent = reading
+      ? "If you start now, the agent uses the harness that is selected now."
+      : "Jira moves to In Progress when the agent starts.";
+  }
+
+  const sel = $("#d-project", modal);
+  const base = $("#d-base", modal);
+  function onEnvChange() {
+    const env = envOf();
+    const state = $("#d-env-state", modal);
+    if (state)
+      state.innerHTML = env
+        ? `<span class="env-line"><span class="dot ${envOnline(env) ? "ok" : "bad"}"></span>${esc(envStatus(env))} · ${esc(accessLabel(env.access))}</span>`
+        : `<span class="env-line">${ic("monitor")}This machine's T3 Code</span>`;
+    if (env) loadEnvHarnesses(env);
+    else {
+      readSeq++;
+      reading = false;
+      $("#d-hsrc", modal)?.classList.add("hidden");
+      buildPickers(harnesses, "");
+    }
+    // In a linked environment the agent always finds the repository there.
+    sel.disabled = !!env;
+    if (env) sel.value = "";
+    syncStart();
+    onRepoChange();
+  }
+  async function onRepoChange() {
+    const auto = !sel.value;
+    const env = envOf();
+    $("#d-base-field", modal).classList.toggle("hidden", auto);
+    $("#d-repo-hint", modal).textContent = auto
+      ? env
+        ? `The agent picks the repository from the T3 Code projects on ${envName(env)}. An agent here coordinates it.`
+        : "The agent picks the repository from your T3 Code projects. If it is not sure, it asks you."
+      : "T3 Code makes a new worktree from the branch you choose.";
+    if (auto) return;
+    const root = gitProjects.find((p) => p.id === sel.value)?.root;
+    try {
+      const b = await invoke("list_branches", { root });
+      const preferred = cfg.lastBaseBranch?.[sel.value];
+      const pick = b.branches.includes(preferred) ? preferred : b.default;
+      base.innerHTML = b.branches.map((x) => `<option value="${esc(x)}" ${x === pick ? "selected" : ""}>${esc(x)}</option>`).join("");
+    } catch (err) {
+      base.innerHTML = `<option value="main">main</option>`;
+      toast("Could not read the branches", err, "error");
+    }
+  }
+  sel.addEventListener("change", onRepoChange);
+  envSel?.addEventListener("change", onEnvChange);
+  if (envSel) onEnvChange();
+  else {
+    buildPickers(harnesses, "");
+    syncStart();
+    await onRepoChange();
+  }
+
+  async function start() {
+    if (startBtn.disabled) return;
+    const errBox = $("#d-error", modal);
+    errBox.classList.add("hidden");
+    const req = {
+      key,
+      projectId: sel.value || null,
+      baseBranch: sel.value ? base.value : "",
+      branch: branchBox.value.trim(),
+      implement: impl.value(),
+      qa: qa.value(),
+      qaEnabled: $("#d-qa", modal).checked,
+      prompt: promptBox.value,
+      environmentId: envSel?.value || null,
+    };
+    startBtn.dataset.busy = "1";
+    startBtn.disabled = true;
+    startBtn.innerHTML = `${spinner()}Starting…`;
+    try {
+      const s = await invoke("dispatch", { req });
+      closeModal(true);
+      applySnapshot(s);
+      ui.drawerKey = key;
+      ui.drawerReturn = key;
+      ui.drawerTab = "agent";
+      render();
+      toast(`${key}: Implementing`, [harnessLabel(req.implement, req.environmentId || ""), envOf() ? `on ${envOf().label}` : ""].filter(Boolean).join(" · "));
+    } catch (err) {
+      // The error shows above the footer, where the user looks after a click on Start.
+      errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>Could not start the agent</b>${esc(err)}</div>`;
+      errBox.classList.remove("hidden");
+      delete startBtn.dataset.busy;
+      startBtn.innerHTML = `${ic("play")}Start agent`;
+      syncStart();
+    }
+  }
+  startBtn.onclick = start;
+  modal.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !["TEXTAREA", "BUTTON", "SUMMARY"].includes(e.target.tagName) && !startBtn.disabled) {
+      e.preventDefault();
+      start();
+    }
+  });
+  // Drop, read the short block, press Enter: the start button has the focus.
+  startBtn.focus();
+}
+
+// ------------------------------------------------------------ settings
+
+async function openSettings(tab = "jira") {
+  const harnesses = await loadHarnesses().catch(() => []);
+  const cfg = structuredClone(snap.config);
+  const saved = JSON.stringify(snap.config);
+  let pickers = {};
+  const collect = () => {
+    if (pickers.implement) cfg.agents.implement = pickers.implement.value();
+    if (pickers.qa) cfg.agents.qa = pickers.qa.value();
+    if (pickers.coordinator) cfg.agents.coordinator = pickers.coordinator.value();
+  };
+  const modal = openModal(
+    `<div class="mh"><div><h2>Settings</h2><p>Handoff follows your T3 Code theme. Change it in T3 Code.</p></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
+    <div class="settings">
+      <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
+        <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
+        <button data-tab="columns">${ic("columns")}Columns</button><button data-tab="automation">${ic("sliders")}Automation</button><button data-tab="prompts">${ic("message")}Prompts</button>
+        <button data-tab="environments">${ic("server")}Environments</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>
+        <button data-tab="about">${ic("info")}About</button>
+      </div>
+      <div class="smain" id="s-main"></div>
+    </div>
+    <div id="s-err" class="alert error mf-alert hidden" role="alert"></div>
+    <div class="mf"><span class="note" id="s-note"></span><span class="spacer"></span><button class="btn ghost" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`,
+    {
+      wide: true,
+      // Ask only after the user changed a field (the pickers fill in defaults themselves).
+      guard: () => {
+        collect();
+        return touched && JSON.stringify(cfg) !== saved ? "Discard the changes to your settings?" : null;
+      },
+    }
+  );
+  $("#s-close", modal).onclick = () => closeModal();
+  $("#s-cancel", modal).onclick = () => closeModal();
+
+  let statuses = null;
+  let touched = false;
+  const main = $("#s-main", modal);
+  for (const ev of ["input", "change"]) main.addEventListener(ev, () => (touched = true));
+
+  /**
+   * Settings → Prompts: the templates for the implementation and QA agents.
+   * An empty value in the config means the default. The fixed workflow rules
+   * are not editable; the preview shows them after the template.
+   */
+  async function showPrompts() {
+    let defs;
+    try {
+      defs = ui.promptDefaults ||= await invoke("prompt_defaults");
+    } catch (err) {
+      main.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+      return;
+    }
+    if (tab !== "prompts") return;
+    cfg.prompts ||= { implement: "", qa: "" };
+    const keys = snap.tickets.map((t) => t.key);
+    const first = ui.drawerKey && keys.includes(ui.drawerKey) ? ui.drawerKey : keys[0];
+    const section = (kind, title, text) => {
+      const vars = defs.placeholders
+        .filter((v) => kind === "qa" || !v.qaOnly)
+        .map((v) => `<button type="button" class="var-chip" data-var="${v.name}" title="${esc(v.help)}">{{${v.name}}}</button>`)
+        .join("");
+      return `<div class="tpl" data-kind="${kind}">
+        <div class="tpl-h"><h3>${title}</h3><span class="badge tpl-changed hidden">Changed</span><span class="spacer"></span>
+          <button type="button" class="btn ghost-muted xs" data-tpl-reset>${ic("rotate")}Reset to default</button></div>
+        <p class="d">${text}</p>
+        <div class="tpl-vars" role="group" aria-label="Insert a placeholder"><span class="tpl-vars-l">Insert</span>${vars}</div>
+        <textarea class="input mono tpl-text" rows="13" spellcheck="false" aria-label="${title} template"></textarea>
+        <div class="tpl-warn hidden" role="status"></div>
+        <div class="tpl-foot"><span class="help">Handoff adds the ${kind === "qa" ? "report rules" : "branch, commit and report rules"} after the template.</span><span class="spacer"></span>
+          <button type="button" class="btn outline xs" data-tpl-preview ${first ? "" : 'disabled title="No tickets to preview with"'}>${ic("eye")}Preview</button></div>
+        <div class="tpl-preview hidden" aria-live="polite"></div>
+      </div>`;
+    };
+    main.innerHTML = `
+      <div><h3>Prompt templates</h3><p class="d">The messages Handoff sends to the agents. Placeholders such as <code>{{ticket}}</code> take the ticket's data. Hold the pointer on a placeholder to read what it gives.</p>
+        <div class="field inline"><label for="s-tpl-key">Preview with</label><select class="input" id="s-tpl-key" ${first ? "" : "disabled"}>${
+          keys.map((k) => `<option ${k === first ? "selected" : ""}>${esc(k)}</option>`).join("") || "<option>No tickets</option>"
+        }</select></div></div>
+      ${section("implement", "Implementation agent", "Its first message. The start dialog shows the result, and you can still change it there for one ticket.")}
+      ${section("qa", "QA agent", "Its message. QA starts by itself, so this is exactly what the QA agent gets. In the preview, the branch, the summary and the findings are examples.")}`;
+
+    const timers = {};
+    const warnings = (kind, text) => {
+      if (!text.trim()) return ["Empty: Handoff uses the default."];
+      const used = [...text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]);
+      const known = new Set(defs.placeholders.filter((v) => kind === "qa" || !v.qaOnly).map((v) => v.name));
+      const unknown = [...new Set(used.filter((n) => !known.has(n)))];
+      const out = [];
+      if (unknown.length) out.push(`Unknown: ${unknown.map((n) => `{{${n}}}`).join(", ")}. Handoff leaves ${unknown.length === 1 ? "it" : "them"} as text.`);
+      if (!used.includes("ticket") && !used.includes("description")) out.push("No {{ticket}} or {{description}}: Handoff adds the ticket at the end.");
+      if (kind === "qa" && !used.includes("implementation")) out.push("No {{implementation}}: Handoff adds where the change is at the end.");
+      if (kind === "qa" && !used.includes("previous_findings")) out.push("No {{previous_findings}}: from round 2, Handoff adds the last findings at the end.");
+      return out;
+    };
+    const preview = async (sec) => {
+      const kind = sec.dataset.kind;
+      const box = $(".tpl-preview", sec);
+      const key = $("#s-tpl-key", main).value;
+      box.classList.remove("hidden");
+      if (!box.innerHTML) box.innerHTML = `<div class="loading sm">${spinner()}Reading ${esc(key)} from Jira…</div>`;
+      try {
+        const p = await invoke("preview_prompt", { kind, template: cfg.prompts[kind], key });
+        if (!box.isConnected) return;
+        box.innerHTML = `<div class="pv-label">${ic("eye")}The message for ${esc(key)}</div><pre class="pv-body">${esc(p.body)}</pre>
+          <div class="pv-label">${ic("info")}Handoff adds this after it. You cannot change it, because the workflow needs it.</div><pre class="pv-fixed">${esc(p.fixed)}</pre>`;
+      } catch (err) {
+        if (box.isConnected) box.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body"><b>No preview</b>${esc(err)}</div></div>`;
+      }
+    };
+    const sync = (sec) => {
+      const kind = sec.dataset.kind;
+      const text = $(".tpl-text", sec).value;
+      cfg.prompts[kind] = text.trim() === defs[kind].trim() ? "" : text;
+      $(".tpl-changed", sec).classList.toggle("hidden", !cfg.prompts[kind].trim());
+      $("[data-tpl-reset]", sec).disabled = !cfg.prompts[kind];
+      const w = warnings(kind, text);
+      const box = $(".tpl-warn", sec);
+      box.classList.toggle("hidden", !w.length);
+      box.innerHTML = w.map((x) => `<div>${ic("info")}<span>${esc(x)}</span></div>`).join("");
+      // An open preview follows the edits.
+      if (!$(".tpl-preview", sec).classList.contains("hidden")) {
+        clearTimeout(timers[kind]);
+        timers[kind] = setTimeout(() => preview(sec), 450);
+      }
+    };
+    main.querySelectorAll(".tpl").forEach((sec) => {
+      const kind = sec.dataset.kind;
+      const area = $(".tpl-text", sec);
+      area.value = cfg.prompts[kind] || defs[kind];
+      area.addEventListener("input", () => sync(sec));
+      sec.addEventListener("click", (e) => {
+        const v = e.target.closest("[data-var]");
+        if (v) {
+          area.focus();
+          area.setRangeText(`{{${v.dataset.var}}}`, area.selectionStart, area.selectionEnd, "end");
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (e.target.closest("[data-tpl-reset]")) {
+          area.value = defs[kind];
+          area.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (e.target.closest("[data-tpl-preview]")) preview(sec);
+      });
+      sync(sec);
+    });
+    $("#s-tpl-key", main).addEventListener("change", () =>
+      main.querySelectorAll(".tpl").forEach((sec) => {
+        if (!$(".tpl-preview", sec).classList.contains("hidden")) preview(sec);
+      })
+    );
+  }
+
+  async function showAbout() {
+    let info;
+    try {
+      info = await invoke("app_info");
+    } catch (err) {
+      main.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+      return;
+    }
+    if (tab !== "about") return;
+    const built = info.built ? new Date(info.built * 1000) : null;
+    const builtText = built ? built.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Unknown";
+    const commit = info.commit || "No commit yet";
+    const summary = `Handoff ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
+    const pathRow = (label, path) =>
+      `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" title="${esc(path)}">${esc(path)}</span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button><button class="btn ghost-muted xs icon-xs" data-open-path="${esc(path)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button></span></dd>`;
+    main.innerHTML = `
+      <div class="about-head"><span class="brand-mark lg" aria-hidden="true">H</span><div><h3>Handoff</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
+      <dl class="kv about">
+        <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
+        <dt>Built</dt><dd>${esc(builtText)}</dd>
+        <dt>Build type</dt><dd>${info.profile === "release" ? "Release" : "Debug"}</dd>
+        <dt>Commit</dt><dd class="mono">${esc(commit)}</dd>
+        <dt>Tauri</dt><dd class="mono">${esc(info.tauri)}</dd>
+        <dt>Platform</dt><dd class="mono">${esc(info.platform)}</dd>
+        ${pathRow("Data", info.dataDir)}
+        ${info.cacheDir ? pathRow("Cache", info.cacheDir) : ""}
+      </dl>
+      <div><button class="btn outline sm" id="s-copy-info">${ic("copy")}Copy build information</button></div>
+      <p class="help">Data holds your settings, the agent runs and the harness lists. Cache holds the Jira attachments you opened.</p>`;
+    $("#s-copy-info", main).onclick = () => copyText(summary, "Build information copied");
+    main.querySelectorAll("[data-copy-path]").forEach((b) => (b.onclick = () => copyText(b.dataset.copyPath, "Path copied")));
+    main.querySelectorAll("[data-open-path]").forEach(
+      (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch(() => toast("Could not open the folder", "It does not exist yet.", "warn")))
+    );
+  }
+
+  async function show(name) {
+    tab = name;
+    modal.querySelectorAll("#s-side button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.tab === name);
+      b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
+    });
+    // Environments and GitLab act at once (Link, Connect); they have nothing to save.
+    const instant = name === "environments" || name === "gitlab" || name === "about";
+    $("#s-save", modal).classList.toggle("hidden", instant);
+    $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
+    $("#s-note", modal).textContent = instant && name !== "about" ? "Changes on this page apply at once." : "";
+    if (name === "about") {
+      await showAbout();
+    } else if (name === "prompts") {
+      await showPrompts();
+    } else if (name === "jira") {
+      main.innerHTML = `
+        <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
+          <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button></div>
+        <div class="field"><label>Board query (JQL)</label><textarea class="input mono" id="s-jql" rows="3" spellcheck="false">${esc(cfg.jql)}</textarea>
+          <p class="help"><code>currentUser()</code> is the owner of the token.</p></div>`;
+      $("#s-jql", main).addEventListener("input", (e) => (cfg.jql = e.target.value));
+      $("#s-disconnect", main).onclick = async () => {
+        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Handoff deletes the saved token. Agent runs and their threads stay.", ok: "Disconnect", danger: true }))) return;
+        closeModal(true);
+        connectFilled = false;
+        applySnapshot(await invoke("disconnect_jira"));
+      };
+    } else if (name === "agents") {
+      main.innerHTML = `<div><h3>Implementation agent</h3><p class="d">The default in the start dialog.</p><div id="s-impl"></div></div>
+        <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
+        <div><h3>Coordinator</h3><p class="d">Used only for linked machines. It runs on this machine, starts the agents there, waits for them and relays their results. It also reads the harness list of each linked machine. A fast model is enough.</p><div id="s-coord"></div></div>
+        <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Handoff keeps your last choice for each machine.</p>`;
+      pickers.implement = harnessPicker($("#s-impl", main), harnesses, cfg.agents.implement);
+      pickers.qa = harnessPicker($("#s-qa", main), harnesses, cfg.agents.qa);
+      pickers.coordinator = harnessPicker($("#s-coord", main), harnesses, cfg.agents.coordinator);
+    } else if (name === "columns") {
+      main.innerHTML = `<div><h3>Columns</h3><p class="d">Each Jira status goes to one column. <b>Automatic</b> uses the status category, and names like "QA", "Review" or "Testing" go to QA.</p>
+        <div id="s-status"><div class="loading">${spinner()}Reading statuses from Jira…</div></div></div>
+        <div class="field"><label>QA label</label><input class="input mono" id="s-label" value="${esc(cfg.qaLabel)}" spellcheck="false">
+          <p class="help">If the workflow has no QA status, the ticket stays In Progress in Jira and gets this label.</p></div>`;
+      $("#s-label", main).addEventListener("input", (e) => (cfg.qaLabel = e.target.value.trim()));
+      try {
+        statuses = statuses || (await invoke("jira_statuses"));
+      } catch (err) {
+        $("#s-status", main).innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+        return;
+      }
+      if (tab !== "columns") return;
+      const auto = (s) => {
+        if (s.category === "done") return "Done";
+        if (s.category === "new") return "To Do";
+        return /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(s.name) ? "QA" : "In Progress";
+      };
+      $("#s-status", main).innerHTML = `<table class="map"><tr><th>Jira status</th><th>Category</th><th>Column</th></tr>${statuses
+        .map((s) => {
+          const cur = cfg.statusColumns[s.name.toLowerCase()] || "";
+          return `<tr><td>${esc(s.name)}</td><td class="cat">${esc(s.category)}</td><td><select class="input" data-status="${esc(s.name.toLowerCase())}">
+            <option value="">Automatic (${auto(s)})</option>
+            ${COLUMNS.map((c) => `<option value="${c.id}" ${cur === c.id ? "selected" : ""}>${c.name}</option>`).join("")}
+          </select></td></tr>`;
+        })
+        .join("")}</table>`;
+      $("#s-status", main).addEventListener("change", (e) => {
+        const k = e.target.dataset.status;
+        if (!k) return;
+        if (e.target.value) cfg.statusColumns[k] = e.target.value;
+        else delete cfg.statusColumns[k];
+      });
+    } else if (name === "environments") {
+      await showEnvironments();
+    } else if (name === "gitlab") {
+      showGitLab();
+    } else if (name === "automation") {
+      const a = cfg.automation;
+      const rule = (id, title, text, on) =>
+        `<div class="rule"><div class="txt"><b>${title}</b><span>${text}</span></div><input type="checkbox" class="switch" data-auto="${id}" ${on ? "checked" : ""}></div>`;
+      main.innerHTML = `<div><h3>Automation</h3><p class="d">What happens when an agent finishes.</p><div class="rules" id="s-auto">
+        ${rule("moveToQa", "Move to QA when the agent finishes", "Then start the QA agent on a worktree made from the agent's branch.", a.moveToQa)}
+        ${rule("doneOnPass", "Move to Done when QA passes", "Also adds a Jira comment with the QA summary. When off, the ticket stays in QA for you to review.", a.doneOnPass)}
+        ${rule("sendBackOnFail", "Send QA findings back to the first agent", "The ticket goes back to In Progress, and the agent fixes the findings.", a.sendBackOnFail)}
+        <div class="rule sub"><div class="txt"><b><label for="s-rounds">QA rounds before Handoff asks you</label></b><span>After this many failed QA rounds, Handoff stops and waits for you.</span></div><input type="number" class="input" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div>
+        ${rule(
+          "openPrOnPass",
+          "Open a merge request when QA passes",
+          snap.gitlab
+            ? "The agent pushes its branch. Then Handoff opens the merge request in GitLab and adds its link to the Jira ticket."
+            : "The implementation agent pushes its branch and opens the merge request. Connect GitLab to let Handoff open merge requests and show their pipelines.",
+          a.openPrOnPass
+        )}
+      </div></div>`;
+      $("#s-auto", main).addEventListener("change", (e) => {
+        if (e.target.dataset.auto) a[e.target.dataset.auto] = e.target.checked;
+        if (e.target.id === "s-rounds") a.maxRounds = Math.max(1, parseInt(e.target.value, 10) || 1);
+      });
+    }
+  }
+  async function showEnvironments() {
+    main.innerHTML = `<div><h3>Environments</h3><p class="d">Agents can work on other machines that run T3 Code, for example your work machine. Handoff links this T3 Code to them. The agent there does the work, and an agent here coordinates it.</p>
+        <div id="s-envs"><div class="loading">${spinner()}Reading linked environments…</div></div></div>
+      <div><h3>Link an environment</h3><p class="d">On the other machine, run <code>t3 pair</code> and copy its address and pairing code.</p>
+        <div class="stack">
+          <div class="row2"><div class="field"><label>Address</label><input class="input mono" id="s-env-url" placeholder="https://work-box.tailnet.ts.net" spellcheck="false" autocomplete="off"></div>
+            <div class="field"><label>Pairing code</label><input class="input mono" id="s-env-code" type="password" spellcheck="false" autocomplete="off"></div></div>
+          <div class="row2"><div class="field"><label>What agents may do there</label><select class="input" id="s-env-access">${ACCESS.map(
+            ([id, l]) => `<option value="${id}">${l}</option>`
+          ).join("")}</select></div>
+            <div class="field end"><button class="btn primary sm" id="s-env-link">${ic("link")}Link</button></div></div>
+          <p class="help">Agents need full access to change code and run tests there.</p>
+          <div id="s-env-err" class="alert error hidden"></div>
+        </div></div>`;
+    $("#s-env-link", main).onclick = async () => {
+      const btn = $("#s-env-link", main);
+      const errBox = $("#s-env-err", main);
+      errBox.classList.add("hidden");
+      btn.disabled = true;
+      btn.innerHTML = `${spinner()}Linking…`;
+      try {
+        const msg = await invoke("link_environment", { url: $("#s-env-url", main).value, code: $("#s-env-code", main).value, access: $("#s-env-access", main).value });
+        toast("Environment linked", msg);
+        if (tab === "environments") await showEnvironments();
+      } catch (err) {
+        errBox.textContent = String(err);
+        errBox.classList.remove("hidden");
+        btn.disabled = false;
+        btn.innerHTML = `${ic("link")}Link`;
+      }
+    };
+    let envs;
+    try {
+      envs = await invoke("list_environments");
+    } catch (err) {
+      if (tab === "environments") $("#s-envs", main).innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+      return;
+    }
+    if (tab !== "environments") return;
+    $("#s-envs", main).innerHTML = envs.length
+      ? `<div class="rules">${envs
+          .map(
+            (e) => `<div class="rule env-row"><span class="env-ic">${ic("server")}</span><div class="txt"><b>${esc(e.label || e.id)}</b><span><span class="dot ${envOnline(e) ? "ok" : "bad"}"></span>${esc(envStatus(e))} · ${esc(accessLabel(e.access))}${
+              e.expiresAt ? ` · until ${esc(new Date(e.expiresAt).toLocaleDateString())}` : ""
+            }</span><span class="mono">${esc(e.urls.join(", "))}</span>${e.lastError ? `<span class="tone-fail">${esc(e.lastError)}</span>` : ""}</div>
+            <button class="btn ghost-muted xs" data-unlink="${esc(e.id)}" data-label="${esc(e.label || e.id)}">Unlink</button></div>`
+          )
+          .join("")}</div>`
+      : `<div class="empty-note">No linked environments. Agents work only on this machine.</div>`;
+    $("#s-envs", main).onclick = async (ev) => {
+      const b = ev.target.closest("[data-unlink]");
+      if (!b) return;
+      if (!(await confirmDialog({ title: `Unlink ${b.dataset.label}?`, text: "Agents here can no longer work there. To link it again, you need a new pairing code.", ok: "Unlink", danger: true }))) return;
+      try {
+        toast("Environment unlinked", await invoke("unlink_environment", { id: b.dataset.unlink }));
+      } catch (err) {
+        toast("Could not unlink", err, "error");
+      }
+      if (tab === "environments") showEnvironments();
+    };
+  }
+
+  function showGitLab() {
+    const g = snap.gitlab;
+    if (g) {
+      main.innerHTML = `<div><h3>GitLab</h3><p class="d">${
+        g.user ? `Signed in as <b>${esc(g.user.name || g.user.username)}</b> (@${esc(g.user.username)})` : "Connected"
+      } on <span class="mono">${esc(g.url)}</span>.</p>
+        ${g.error ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>GitLab does not answer</b>${esc(g.error)}</div></div>` : ""}
+        <button class="btn outline sm" id="s-gl-off">Disconnect and delete the token</button></div>
+        <div><h3>What Handoff does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Handoff opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on or off in Automation.</p></div>`;
+      $("#s-gl-off", main).onclick = async () => {
+        if (!(await confirmDialog({ title: "Disconnect GitLab?", text: "Handoff deletes the saved token and stops reading merge requests.", ok: "Disconnect", danger: true }))) return;
+        applySnapshot(await invoke("disconnect_gitlab"));
+        if (tab === "gitlab") showGitLab();
+      };
+      return;
+    }
+    main.innerHTML = `<div><h3>GitLab</h3><p class="d">Connect GitLab so Handoff can open a merge request when QA passes, and show its pipeline and approvals.</p>
+      <div class="stack">
+        <div class="field"><label>GitLab URL</label><input class="input mono" id="s-gl-url" value="${esc(snap.config.gitlab?.url || "https://gitlab.com")}" spellcheck="false" autocomplete="off"></div>
+        <div class="field"><label>Access token</label><input class="input mono" id="s-gl-token" type="password" spellcheck="false" autocomplete="off">
+          <p class="help">A personal access token with the <code>api</code> scope. Make one in GitLab under Preferences → Access tokens. Handoff keeps it in the system keyring.</p></div>
+        <div><button class="btn primary sm" id="s-gl-on">${ic("link")}Connect</button></div>
+        <div id="s-gl-err" class="alert error hidden"></div>
+      </div></div>`;
+    $("#s-gl-on", main).onclick = async () => {
+      const btn = $("#s-gl-on", main);
+      const errBox = $("#s-gl-err", main);
+      errBox.classList.add("hidden");
+      btn.disabled = true;
+      btn.innerHTML = `${spinner()}Connecting…`;
+      try {
+        applySnapshot(await invoke("connect_gitlab", { url: $("#s-gl-url", main).value, token: $("#s-gl-token", main).value }));
+        toast("GitLab connected");
+        if (tab === "gitlab") showGitLab();
+      } catch (err) {
+        errBox.textContent = String(err);
+        errBox.classList.remove("hidden");
+        btn.disabled = false;
+        btn.innerHTML = `${ic("link")}Connect`;
+      }
+    };
+  }
+
+  $("#s-side", modal).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (!b) return;
+    collect();
+    pickers = {};
+    show(b.dataset.tab);
+  });
+  $("#s-save", modal).onclick = async () => {
+    collect();
+    const btn = $("#s-save", modal);
+    const errBox = $("#s-err", modal);
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    btn.innerHTML = `${spinner()}Saving…`;
+    try {
+      applySnapshot(await invoke("save_settings", { config: cfg }));
+      closeModal(true);
+      toast("Settings saved");
+    } catch (err) {
+      errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>Could not save the settings</b>${esc(err)}</div>`;
+      errBox.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Save";
+    }
+  };
+  show(tab);
+}
+
+// ------------------------------------------------------------ boot
+
+// Wear the T3 Code theme, and follow it when the user changes it in T3 Code.
+let themeSig = "";
+async function syncTheme() {
+  try {
+    const info = await invoke("t3_theme");
+    const sig = JSON.stringify(info);
+    if (sig === themeSig) return;
+    themeSig = sig;
+    Theme.apply(info);
+  } catch (_) {
+    // No T3 Code data: the stock T3 Code palette in styles.css stays.
+  }
+}
+window.addEventListener("focus", syncTheme);
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+  themeSig = "";
+  syncTheme();
+});
+
+(async function boot() {
+  applySidebar();
+  await syncTheme();
+  try {
+    await T.event.listen("snapshot", (e) => applySnapshot(e.payload));
+    // A click on a desktop notification opens its ticket.
+    await T.event.listen("open-ticket", (e) => {
+      if (ticket(e.payload)) openDrawer(e.payload);
+    });
+    loadHarnesses().catch(() => {});
+    invoke("cached_environment_harnesses")
+      .then((c) => (ui.envHarnesses = { ...c, ...ui.envHarnesses }))
+      .catch(() => {});
+    applySnapshot(await invoke("get_state"));
+  } catch (err) {
+    document.body.innerHTML = `<div class="center-view"><div class="alert error">Handoff could not start: ${esc(err)}</div></div>`;
+  }
+})();

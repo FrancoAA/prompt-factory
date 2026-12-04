@@ -1,0 +1,33 @@
+{
+  "northStar": "Part of T3 Code",
+  "colorSource": "Runtime: the user's T3 Code theme via ui/theme.js (port of T3 Code createVividThemeColors); stock T3 dark palette as fallback.",
+  "shadows": {
+    "pop": "0 16px 40px -12px rgb(0 0 0 / 55%), 0 2px 6px -2px rgb(0 0 0 / 30%)",
+    "composer": "0 14px 32px -18px rgb(0 0 0 / 75%)",
+    "sheet": "-24px 0 48px -24px rgb(0 0 0 / 55%)",
+    "card": "0 1px 2px rgb(0 0 0 / 14%)",
+    "buttonPrimary": "inset 0 1px rgb(255 255 255 / 16%)"
+  },
+  "motion": {
+    "easeDrawer": "cubic-bezier(0.32, 0.72, 0, 1)",
+    "sheetIn": "220ms translate 24px + fade",
+    "dialogIn": "200ms scale 0.98 + 6px rise",
+    "menuIn": "140ms scale 0.97",
+    "controls": "150ms colour and border; press scale 0.97"
+  },
+  "breakpoints": { "compactSidebar": "1100px", "noSidebar": "720px" },
+  "components": {
+    "button-primary": "<button class=\"btn primary\">Start agent</button>",
+    "button-outline": "<button class=\"btn outline sm\">Run QA again</button>",
+    "input": "<input class=\"input\" placeholder=\"https://your-team.atlassian.net\">",
+    "badge": "<span class=\"badge outline\">In Progress</span>",
+    "sidebar-row": "<button class=\"sb-row on\"><span class=\"lbl\">All tickets</span><span class=\"n\">12</span></button>",
+    "state-card": "<div class=\"state wait\"><div class=\"state-h\">The agent waits for your answer</div><div class=\"state-p\">…</div></div>"
+  },
+  "rules": [
+    "Amber means 'waits for you' and nothing else.",
+    "One primary action per state card; rare actions in the ⋯ menu.",
+    "Lucide inline SVG icons only.",
+    "Colours come from theme roles, never hard-coded in components."
+  ]
+}
