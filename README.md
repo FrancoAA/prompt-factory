@@ -41,6 +41,8 @@ cargo run            # development
 cargo build --release --features custom-protocol && ./target/release/handoff
 ```
 
+To install for your user (no root): `scripts/install.sh`. It builds the release app and puts it in `~/.local/bin/handoff`, with an app launcher entry and an icon. Run it again to update; `scripts/install.sh --uninstall` removes it.
+
 To make `.deb` / AppImage packages: `cargo install tauri-cli` and then `cargo tauri build`.
 
 ## Connect Jira

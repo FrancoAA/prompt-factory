@@ -16,7 +16,9 @@ fn main() {
     let dirty = !commit.is_empty() && git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
     println!("cargo:rustc-env=HANDOFF_COMMIT={commit}{}", if dirty { "+changes" } else { "" });
     // Run again (new build time and commit) when the code or the git head changes.
-    for p in ["src", "ui", "Cargo.toml", "tauri.conf.json", ".git/HEAD", ".git/index"] {
+    // A commit changes the branch ref, not .git/HEAD. Watch the ref folder too, so
+    // that the first commit and every later one give a new build.
+    for p in ["src", "ui", "Cargo.toml", "tauri.conf.json", ".git/HEAD", ".git/index", ".git/refs/heads", ".git/packed-refs"] {
         if std::path::Path::new(p).exists() {
             println!("cargo:rerun-if-changed={p}");
         }

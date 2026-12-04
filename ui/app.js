@@ -149,7 +149,7 @@ function clock(ts) {
   if (!ts) return "";
   const d = new Date(ts);
   const sameDay = d.toDateString() === new Date().toDateString();
-  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return sameDay ? t : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
 }
 function initials(name) {
@@ -2177,6 +2177,8 @@ async function loadHarnesses() {
 }
 
 const OTHER = "__other";
+// Jira status categories as Jira names them.
+const CATEGORY_NAME = { new: "To Do", indeterminate: "In Progress", done: "Done" };
 
 /**
  * A harness picker: provider, model and option selects.
@@ -2266,11 +2268,15 @@ function harnessPicker(container, harnesses, value, { seg = false, other = false
           .join("")}</select></div>`
       )
       .join("");
+    // One option (most harnesses: reasoning) fits on the same row as harness and model.
+    const oneOpt = (m?.options || []).length === 1;
     container.innerHTML = seg
       ? `<div class="field"><label>Harness</label>${prov}</div><div class="row2"><div class="field"><label>Model</label>${modelField}</div>${optFields || "<div></div>"}</div>`
-      : `<div class="row2"><div class="field"><label>Harness</label>${prov}</div><div class="field"><label>Model</label>${modelField}</div></div>${
-          optFields ? `<div class="row2">${optFields}</div>` : ""
-        }`;
+      : oneOpt
+        ? `<div class="row3"><div class="field"><label>Harness</label>${prov}</div><div class="field"><label>Model</label>${modelField}</div>${optFields}</div>`
+        : `<div class="row2"><div class="field"><label>Harness</label>${prov}</div><div class="field"><label>Model</label>${modelField}</div></div>${
+            optFields ? `<div class="row2">${optFields}</div>` : ""
+          }`;
   }
   container.classList.add("stack");
   container.addEventListener("click", (e) => {
@@ -2778,17 +2784,17 @@ async function openSettings(tab = "jira") {
     if (tab !== "about") return;
     const built = info.built ? new Date(info.built * 1000) : null;
     const builtText = built ? built.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Unknown";
-    const commit = info.commit || "No commit yet";
+    const commit = info.commit;
     const summary = `Handoff ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
     const pathRow = (label, path) =>
-      `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" title="${esc(path)}">${esc(path)}</span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button><button class="btn ghost-muted xs icon-xs" data-open-path="${esc(path)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button></span></dd>`;
+      `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" dir="rtl" title="${esc(path)}"><bdi>${esc(path)}</bdi></span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button><button class="btn ghost-muted xs icon-xs" data-open-path="${esc(path)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button></span></dd>`;
     main.innerHTML = `
       <div class="about-head"><span class="brand-mark lg" aria-hidden="true">H</span><div><h3>Handoff</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
       <dl class="kv about">
         <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
         <dt>Built</dt><dd>${esc(builtText)}</dd>
         <dt>Build type</dt><dd>${info.profile === "release" ? "Release" : "Debug"}</dd>
-        <dt>Commit</dt><dd class="mono">${esc(commit)}</dd>
+        <dt>Commit</dt>${commit ? `<dd class="mono">${esc(commit)}</dd>` : "<dd>No commit yet</dd>"}
         <dt>Tauri</dt><dd class="mono">${esc(info.tauri)}</dd>
         <dt>Platform</dt><dd class="mono">${esc(info.platform)}</dd>
         ${pathRow("Data", info.dataDir)}
@@ -2860,7 +2866,7 @@ async function openSettings(tab = "jira") {
       $("#s-status", main).innerHTML = `<table class="map"><tr><th>Jira status</th><th>Category</th><th>Column</th></tr>${statuses
         .map((s) => {
           const cur = cfg.statusColumns[s.name.toLowerCase()] || "";
-          return `<tr><td>${esc(s.name)}</td><td class="cat">${esc(s.category)}</td><td><select class="input" data-status="${esc(s.name.toLowerCase())}">
+          return `<tr><td>${esc(s.name)}</td><td class="cat">${esc(CATEGORY_NAME[s.category] || s.category)}</td><td><select class="input" data-status="${esc(s.name.toLowerCase())}">
             <option value="">Automatic (${auto(s)})</option>
             ${COLUMNS.map((c) => `<option value="${c.id}" ${cur === c.id ? "selected" : ""}>${c.name}</option>`).join("")}
           </select></td></tr>`;
@@ -2910,7 +2916,7 @@ async function openSettings(tab = "jira") {
           <div class="row2"><div class="field"><label>What agents may do there</label><select class="input" id="s-env-access">${ACCESS.map(
             ([id, l]) => `<option value="${id}">${l}</option>`
           ).join("")}</select></div>
-            <div class="field end"><button class="btn primary sm" id="s-env-link">${ic("link")}Link</button></div></div>
+            <div class="field end"><button class="btn primary" id="s-env-link">${ic("link")}Link</button></div></div>
           <p class="help">Agents need full access to change code and run tests there.</p>
           <div id="s-env-err" class="alert error hidden"></div>
         </div></div>`;

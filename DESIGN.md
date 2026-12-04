@@ -118,7 +118,7 @@ Muted text inside dialogs, menus and toasts uses `--text-muted-overlay`, solved 
 
 ## Typography
 
-One family: the system sans stack T3 Code uses (`--font-sans`; the user's T3 `fontFamilySans` wins when set). Mono only for branch names, paths and JQL. Fixed px scale for dense UI: 16 / 14 / 13 / 12 / 11. Weights 400, 500 for labels and controls, 600 for titles. Tabular numerals for counts and times.
+One family: the system sans stack T3 Code uses (`--font-sans`; the user's T3 `fontFamilySans` wins when set). Mono only for branch names, paths, JQL and prompt templates, always with ligatures off, so `!=` and `>=` show as the user types them. Fixed px scale for dense UI: 16 / 14 / 13 / 12 / 11. Exceptions: the connect title (20px), the About mark (18px), and initials inside 18–22px tiles (9–9.5px, a glyph, not text to read). Times use the locale's hour without a leading zero ("8:05 AM"). Weights 400, 500 for labels and controls, 600 for titles. Tabular numerals for counts and times.
 
 ## Layout
 
@@ -135,7 +135,7 @@ Mostly flat with 1px borders, as in T3. Shadows only for things that float: menu
 
 ## Shapes
 
-Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status cards, menus and toasts 12px, dialogs and the composer 16px, the send button round. No pills apart from the switch and the send button.
+Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status cards, menus and toasts 12px, dialogs and the composer 16px, the send button round. No pills apart from the switch and the send button. Small parts use 6px (chips, placeholder chips, small icon buttons) and 5px (18px project tiles). A segmented control nests its radius: 9px outside, 7px on the items inside.
 
 ## Components
 
