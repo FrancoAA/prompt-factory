@@ -9,6 +9,7 @@ mod files;
 mod gitlab;
 mod jira;
 mod prompts;
+mod stats;
 mod t3;
 mod themes;
 mod web;
@@ -452,6 +453,41 @@ fn forget_run(sh: State<'_, S>, key: String) -> Snapshot {
 }
 
 #[tauri::command]
+async fn stats_data(sh: State<'_, S>) -> Res<stats::StatsData> {
+    let sh = sh.inner().clone();
+    tokio::task::spawn_blocking(move || stats::collect(&sh)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn stats_digest(sh: State<'_, S>, key: String, started: String) -> Res<stats::Digest> {
+    let sh = sh.inner().clone();
+    tokio::task::spawn_blocking(move || stats::digest(&sh, &key, &started)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn stats_period_digest(sh: State<'_, S>, days: u32) -> Res<stats::PeriodDigest> {
+    let sh = sh.inner().clone();
+    tokio::task::spawn_blocking(move || stats::period_digest(&sh, days)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+fn optimize_state(sh: State<'_, S>) -> stats::OptStore {
+    stats::opt_state(&sh)
+}
+
+#[tauri::command]
+fn optimize_start(sh: State<'_, S>, scope: String) -> Res<stats::OptStore> {
+    stats::opt_start(&sh, scope).map_err(err)?;
+    Ok(stats::opt_state(&sh))
+}
+
+#[tauri::command]
+fn optimize_decide(sh: State<'_, S>, scope: String, id: String, decision: String) -> Res<stats::OptStore> {
+    stats::opt_decide(&sh, &scope, &id, &decision).map_err(err)?;
+    Ok(stats::opt_state(&sh))
+}
+
+#[tauri::command]
 async fn set_filter(sh: State<'_, S>, filter: BoardFilter) -> Res<Snapshot> {
     engine::set_filter(&sh, filter).await.map_err(err)?;
     Ok(sh.snapshot())
@@ -863,6 +899,12 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "disconnect_jira" => out(disconnect_jira(st())),
         "refresh" => out(refresh(st()).await?),
         "save_settings" => out(save_settings(st(), arg(&a, "config")?).await?),
+        "stats_data" => out(stats_data(st()).await?),
+        "stats_digest" => out(stats_digest(st(), key()?, arg(&a, "started")?).await?),
+        "stats_period_digest" => out(stats_period_digest(st(), arg(&a, "days")?).await?),
+        "optimize_state" => out(optimize_state(st())),
+        "optimize_start" => out(optimize_start(st(), arg(&a, "scope")?)?),
+        "optimize_decide" => out(optimize_decide(st(), arg(&a, "scope")?, arg(&a, "id")?, arg(&a, "decision")?)?),
         "list_projects" => out(list_projects(st())?),
         "list_branches" => out(list_branches(st(), arg(&a, "root")?).await?),
         "list_harnesses" => out(list_harnesses(st())),
@@ -995,6 +1037,12 @@ fn main() {
             debug_log,
             debug_report,
             debug_inspector,
+            stats_data,
+            stats_digest,
+            stats_period_digest,
+            optimize_state,
+            optimize_start,
+            optimize_decide,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Prompt Factory");

@@ -549,14 +549,24 @@ impl Shared {
 
     pub fn insert_run(&self, run: Run) {
         crate::debug::log("run", &format!("{}: new run, {:?}, branch {:?}", run.key, run.phase, run.branch));
-        self.runs.lock().unwrap().insert(run.key.clone(), run);
+        // A new run of the same ticket replaces the old one: the stats keep a copy.
+        let created = run.created_at.clone();
+        let old = self.runs.lock().unwrap().insert(run.key.clone(), run);
+        if let Some(old) = old
+            && old.created_at != created
+        {
+            crate::stats::archive(&old);
+        }
         self.save_runs();
         self.emit();
     }
 
     pub fn remove_run(&self, key: &str) {
         crate::debug::log("run", &format!("{key}: run removed"));
-        self.runs.lock().unwrap().remove(key);
+        let gone = self.runs.lock().unwrap().remove(key);
+        if let Some(r) = gone {
+            crate::stats::archive(&r);
+        }
         self.save_runs();
         self.emit();
     }
