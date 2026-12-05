@@ -419,6 +419,12 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--text-muted); font-size: 11.5px; }
 .card-top .key { font-weight: 500; font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: 0.01em; }
 .card-top .prio { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
+/* A local task: only Prompt Factory has it. Quiet, like the key. */
+.tag-local { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
+.dh-links .tag-local { align-self: center; margin: 0 6px 0 7px; }
+.fb-new { margin-right: 6px; flex: none; }
+.nt-checks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.field-l { font-size: 12.5px; font-weight: 600; color: var(--text); }
 .card .title { font-size: 14px; font-weight: 600; line-height: 1.38; color: var(--text); overflow-wrap: anywhere; letter-spacing: -0.005em; }
 .type-ic { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; flex: none; color: #fff; }
 .type-ic svg.i { width: 10px; height: 10px; stroke-width: 2.75; }
@@ -747,7 +753,7 @@ body.resizing .drawer { animation: none; }
 .modal .mh p { margin: 0; color: var(--text-muted); font-size: 13px; }
 /* A header over a body that scrolls gets a line, so the title stays apart from the content. */
 .modal .mh.sep { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
-.modal .mb { padding: 14px 20px 18px; display: grid; gap: 14px; overflow: auto; min-height: 0; flex: 1 1 auto; }
+.modal .mb { padding: 14px 20px 18px; display: grid; gap: 14px; align-content: start; overflow: auto; min-height: 0; flex: 1 1 auto; }
 .modal .mf { padding: 12px 16px 12px 20px; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: center; background: color-mix(in srgb, var(--muted) 70%, transparent); }
 .modal .mf .note { color: var(--text-muted); font-size: 12px; }
 /* Errors after Save or Start show above the footer, where the user looks. */
@@ -925,6 +931,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .modal .mh { padding: max(14px, env(safe-area-inset-top)) 12px 4px 16px; }
   .modal .mb { padding: 12px 16px 16px; }
   .modal .mf { flex-wrap: wrap; padding: 10px 12px max(10px, env(safe-area-inset-bottom)) 16px; }
+  .modal .mf .nt-start { flex-basis: 100%; }
   .modal .mf .note { flex: 1 1 100%; }
   .modal .mf-alert { margin: 0 12px 10px 16px; }
   /* Settings: the tab row on top, the page below it takes the rest of the screen. */

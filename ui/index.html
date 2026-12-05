@@ -14,8 +14,8 @@
   <div id="connect-view" class="center-view hidden">
     <form class="connect" id="connect-form" autocomplete="off">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Prompt Factory</span></div>
-      <h1>Connect to Jira</h1>
-      <p class="lead">Prompt Factory shows the tickets assigned to you and hands them to agents in T3 Code.</p>
+      <h1>Connect to Jira, or start without it</h1>
+      <p class="lead">Prompt Factory hands your Jira tickets, or tasks you make here, to agents in T3 Code.</p>
       <div class="stack">
         <div class="field">
           <label for="c-site">Jira site</label>
@@ -32,8 +32,11 @@
         </div>
         <div id="c-error" class="alert error hidden"></div>
         <div class="connect-actions">
+          <button type="button" class="btn ghost" id="c-local">Use without Jira</button>
+          <span class="spacer"></span>
           <button type="submit" class="btn primary" id="c-submit">Connect</button>
         </div>
+        <p class="help">Without Jira, you make the tasks in Prompt Factory. You can connect Jira later in Settings → Jira.</p>
       </div>
     </form>
   </div>
@@ -126,5 +129,6 @@
   <script src="app.js"></script>
   <script src="stats.js"></script>
   <script src="optimize.js"></script>
+  <script src="tasks.js"></script>
 </body>
 </html>

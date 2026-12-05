@@ -1,0 +1,351 @@
+//! Local tasks: tasks that live only in Prompt Factory, with no Jira ticket.
+//!
+//! A local task works like a Jira ticket on the board: agents, QA, merge
+//! requests and stats use it by its key (PF-1, PF-2). Its lane is the lane
+//! where the user (or the agent pipeline) put it; there is no status to map.
+//! The tasks are kept in `tasks.json` in the app data folder.
+
+use crate::config::{Config, app_data_dir, write_atomic};
+use crate::engine::S;
+use crate::jira::{Comment, Details, Ticket};
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Task {
+    pub key: String,
+    pub summary: String,
+    /// Markdown. The agents read it as the ticket's description.
+    pub description: String,
+    pub issue_type: String,
+    pub priority: String,
+    pub labels: Vec<String>,
+    /// The lane id.
+    pub lane: String,
+    pub created: String,
+    pub updated: String,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Store {
+    /// The number of the last task made. Numbers are never used again.
+    pub last: u32,
+    pub tasks: Vec<Task>,
+}
+
+/// The fields of a new task, or the new fields of a task.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskFields {
+    pub summary: String,
+    pub description: String,
+    pub issue_type: String,
+    pub priority: String,
+    pub labels: Vec<String>,
+    /// The lane of a new task. Empty: the first lane.
+    pub lane: String,
+}
+
+/// The issue types and priorities a local task can have.
+pub const TYPES: [&str; 3] = ["Task", "Bug", "Story"];
+pub const PRIORITIES: [&str; 5] = ["Highest", "High", "Medium", "Low", "Lowest"];
+
+fn path() -> std::path::PathBuf {
+    app_data_dir().join("tasks.json")
+}
+
+pub fn load() -> Store {
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save(store: &Store) -> Result<()> {
+    std::fs::create_dir_all(app_data_dir())?;
+    write_atomic(&path(), serde_json::to_string_pretty(store)?.as_bytes())
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The board ticket of a task. Its status is its lane's name; the status
+/// category comes from the lane, so the rules for "done" work the same.
+pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
+    let lane = cfg.lane(&t.lane).or_else(|| cfg.lanes.first());
+    let (lane_id, status) = lane.map_or((String::new(), String::new()), |l| (l.id.clone(), l.name.clone()));
+    let first = cfg.lanes.first().is_some_and(|l| l.id == lane_id);
+    let category = if lane_id == "done" {
+        "done"
+    } else if first || lane_id == "todo" {
+        "new"
+    } else {
+        "indeterminate"
+    };
+    Ticket {
+        key: t.key.clone(),
+        summary: t.summary.clone(),
+        status,
+        status_category: category.into(),
+        issue_type: t.issue_type.clone(),
+        priority: t.priority.clone(),
+        project_key: t.key.split('-').next().unwrap_or_default().to_string(),
+        project_name: "Prompt Factory".into(),
+        labels: t.labels.clone(),
+        components: vec![],
+        reporter: String::new(),
+        created: t.created.clone(),
+        updated: t.updated.clone(),
+        url: String::new(),
+        description: t.description.clone(),
+        local: true,
+        lane: lane_id,
+    }
+}
+
+/// The board tickets of all local tasks.
+pub fn tickets(sh: &S) -> Vec<Ticket> {
+    let cfg = sh.config();
+    sh.tasks.lock().unwrap().tasks.iter().map(|t| ticket_of(t, &cfg)).collect()
+}
+
+pub fn ticket(sh: &S, key: &str) -> Option<Ticket> {
+    let cfg = sh.config();
+    sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).map(|t| ticket_of(t, &cfg))
+}
+
+pub fn is_local(sh: &S, key: &str) -> bool {
+    sh.tasks.lock().unwrap().tasks.iter().any(|t| t.key == key)
+}
+
+/// Changes the store, saves it, and tells the UI.
+fn change<R>(sh: &S, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
+    let out = {
+        let mut store = sh.tasks.lock().unwrap();
+        let mut next = store.clone();
+        let out = f(&mut next)?;
+        save(&next)?;
+        *store = next;
+        out
+    };
+    sh.emit();
+    Ok(out)
+}
+
+fn clean(f: &TaskFields) -> Result<TaskFields> {
+    let summary = f.summary.trim().to_string();
+    if summary.is_empty() {
+        bail!("Write a title.");
+    }
+    let pick = |v: &str, list: &[&str], default: &str| {
+        list.iter().find(|x| x.eq_ignore_ascii_case(v.trim())).map_or(default.to_string(), |x| x.to_string())
+    };
+    let mut labels: Vec<String> = Vec::new();
+    for l in f.labels.iter().flat_map(|l| l.split([',', ' '])) {
+        let l = l.trim();
+        if !l.is_empty() && !labels.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+            labels.push(l.to_string());
+        }
+    }
+    Ok(TaskFields {
+        summary,
+        description: f.description.trim_end().to_string(),
+        issue_type: pick(&f.issue_type, &TYPES, "Task"),
+        priority: pick(&f.priority, &PRIORITIES, "Medium"),
+        labels,
+        lane: f.lane.clone(),
+    })
+}
+
+/// Makes a task. Returns its key.
+pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
+    let f = clean(fields)?;
+    let cfg = sh.config();
+    let lane = match cfg.lane(&f.lane) {
+        Some(l) => l.id.clone(),
+        None => cfg.lanes.first().map(|l| l.id.clone()).ok_or_else(|| anyhow!("The board has no lanes."))?,
+    };
+    let prefix = cfg.tasks.prefix();
+    change(sh, |store| {
+        // A number that no task (or Jira ticket on the board) has yet.
+        let mut n = store.last + 1;
+        while store.tasks.iter().any(|t| t.key == format!("{prefix}-{n}")) || sh.jira_ticket_exists(&format!("{prefix}-{n}")) {
+            n += 1;
+        }
+        store.last = n;
+        let key = format!("{prefix}-{n}");
+        let at = now();
+        store.tasks.push(Task {
+            key: key.clone(),
+            summary: f.summary,
+            description: f.description,
+            issue_type: f.issue_type,
+            priority: f.priority,
+            labels: f.labels,
+            lane,
+            created: at.clone(),
+            updated: at,
+            comments: vec![],
+        });
+        Ok(key)
+    })
+}
+
+/// Changes the title, description, type, priority and labels of a task.
+pub fn edit(sh: &S, key: &str, fields: &TaskFields) -> Result<()> {
+    let f = clean(fields)?;
+    change(sh, |store| {
+        let t = find(store, key)?;
+        t.summary = f.summary;
+        t.description = f.description;
+        t.issue_type = f.issue_type;
+        t.priority = f.priority;
+        t.labels = f.labels;
+        t.updated = now();
+        Ok(())
+    })
+}
+
+fn find<'a>(store: &'a mut Store, key: &str) -> Result<&'a mut Task> {
+    store
+        .tasks
+        .iter_mut()
+        .find(|t| t.key == key)
+        .ok_or_else(|| anyhow!("There is no local task {key}."))
+}
+
+pub fn set_lane(sh: &S, key: &str, lane: &str) -> Result<()> {
+    change(sh, |store| {
+        let t = find(store, key)?;
+        if t.lane != lane {
+            t.lane = lane.to_string();
+            t.updated = now();
+        }
+        Ok(())
+    })
+}
+
+/// Deletes a task. Its agent run (if any) is the caller's job.
+pub fn delete(sh: &S, key: &str) -> Result<()> {
+    change(sh, |store| {
+        let before = store.tasks.len();
+        store.tasks.retain(|t| t.key != key);
+        if store.tasks.len() == before {
+            bail!("There is no local task {key}.");
+        }
+        Ok(())
+    })
+}
+
+/// Takes a task out of the store (when it becomes a Jira ticket).
+pub fn take(sh: &S, key: &str) -> Result<Task> {
+    change(sh, |store| {
+        let i = store
+            .tasks
+            .iter()
+            .position(|t| t.key == key)
+            .ok_or_else(|| anyhow!("There is no local task {key}."))?;
+        Ok(store.tasks.remove(i))
+    })
+}
+
+/// Who writes a local comment: the Jira user when Jira is connected, else "You".
+fn author(sh: &S) -> (String, String) {
+    match sh.me.lock().unwrap().as_ref() {
+        Some(m) => (m.display_name.clone(), m.account_id.clone()),
+        None => ("You".into(), "local:me".into()),
+    }
+}
+
+pub fn add_comment(sh: &S, key: &str, text: &str) -> Result<Comment> {
+    let (name, id) = author(sh);
+    change(sh, |store| {
+        let t = find(store, key)?;
+        let at = now();
+        let n = t.comments.iter().filter_map(|c| c.id.strip_prefix('c')?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
+        let c = Comment {
+            id: format!("c{n}"),
+            author: name,
+            author_id: id,
+            created: at.clone(),
+            updated: at.clone(),
+            body: text.trim().to_string(),
+        };
+        t.comments.push(c.clone());
+        t.updated = at;
+        Ok(c)
+    })
+}
+
+pub fn delete_comment(sh: &S, key: &str, id: &str) -> Result<()> {
+    change(sh, |store| {
+        let t = find(store, key)?;
+        let before = t.comments.len();
+        t.comments.retain(|c| c.id != id);
+        if t.comments.len() == before {
+            bail!("The comment is gone.");
+        }
+        Ok(())
+    })
+}
+
+/// The newest comments, newest last, at most `n`.
+pub fn comments(sh: &S, key: &str, n: usize) -> Vec<Comment> {
+    let store = sh.tasks.lock().unwrap();
+    let all = store.tasks.iter().find(|t| t.key == key).map(|t| t.comments.clone()).unwrap_or_default();
+    let skip = all.len().saturating_sub(n);
+    all.into_iter().skip(skip).collect()
+}
+
+pub fn details(sh: &S, key: &str) -> Result<Details> {
+    let store = sh.tasks.lock().unwrap();
+    let t = store.tasks.iter().find(|t| t.key == key).ok_or_else(|| anyhow!("There is no local task {key}."))?;
+    Ok(Details { description: t.description.clone(), comments: t.comments.clone(), attachments: vec![] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_takes_the_lane_and_its_category() {
+        let cfg = Config::default();
+        let t = Task { key: "PF-3".into(), summary: "Do it".into(), lane: "done".into(), ..Default::default() };
+        let tk = ticket_of(&t, &cfg);
+        assert_eq!((tk.lane.as_str(), tk.status_category.as_str(), tk.project_key.as_str(), tk.local), ("done", "done", "PF", true));
+        let t = Task { lane: "gone".into(), ..t };
+        let tk = ticket_of(&t, &cfg);
+        assert_eq!((tk.lane.as_str(), tk.status_category.as_str()), (cfg.lanes[0].id.as_str(), "new"));
+        let t = Task { lane: "inProgress".into(), ..t };
+        assert_eq!(ticket_of(&t, &cfg).status_category, "indeterminate");
+    }
+
+    #[test]
+    fn clean_checks_the_fields() {
+        assert!(clean(&TaskFields::default()).is_err());
+        let f = clean(&TaskFields {
+            summary: "  Fix it ".into(),
+            issue_type: "bug".into(),
+            priority: "nope".into(),
+            labels: vec!["a, b".into(), "A".into(), " c ".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((f.summary.as_str(), f.issue_type.as_str(), f.priority.as_str()), ("Fix it", "Bug", "Medium"));
+        assert_eq!(f.labels, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn prefix_is_clean() {
+        let mut s = crate::config::TaskSettings::default();
+        assert_eq!(s.prefix(), "PF");
+        s.key_prefix = "my-app".into();
+        assert_eq!(s.prefix(), "MYAPP");
+        s.key_prefix = "9x".into();
+        assert_eq!(s.prefix(), "PF");
+    }
+}

@@ -96,7 +96,7 @@ pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check
             if sh.config().git.attribution { " (given in Prompt Factory)" } else { "" },
             pairs.iter().map(|(q, a)| format!("- {q}\n  {a}")).collect::<Vec<_>>().join("\n")
         );
-        sh.jira()?.add_comment(key, &text).await?;
+        crate::engine::add_note(sh, key, &text).await?;
     }
     if check_again {
         run_by_hand(sh, key, &action)?;
@@ -122,7 +122,7 @@ pub fn load_log() -> Vec<ActionRun> {
     log
 }
 
-fn save_log(sh: &S) {
+pub fn save_log(sh: &S) {
     let log = sh.action_runs.lock().unwrap().clone();
     let _ = std::fs::create_dir_all(app_data_dir());
     if let Ok(text) = serde_json::to_string_pretty(&log) {
@@ -273,9 +273,7 @@ impl Context {
 }
 
 async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
-    let jira = sh.jira()?;
-    let ticket = jira.issue(key).await?;
-    let comments = jira.comments(key, 5).await.unwrap_or_default();
+    let (ticket, comments) = crate::engine::ticket_and_comments(sh, key).await?;
     let run = sh.get_run(key);
     let mut vars = prompts::ticket_vars(&ticket, &comments);
     let r = run.clone().unwrap_or_default();
@@ -357,10 +355,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         };
         let credit = if sh.config().git.attribution { " (Prompt Factory action)" } else { "" };
         let text = format!("{}{credit}\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
-        let res = match sh.jira() {
-            Ok(j) => j.add_comment(key, &text).await,
-            Err(e) => Err(e),
-        };
+        let res = crate::engine::add_note(sh, key, &text).await;
         if let Err(e) = res {
             if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
                 r.detail.push_str(&format!("\n\nCould not add the Jira comment: {e}"));
@@ -377,7 +372,7 @@ pub async fn comment(sh: &S, key: &str, text: &str, mv: &Moving) {
     let res: Result<()> = async {
         let ctx = context(sh, key, mv).await?;
         let body = prompts::render(text, &ctx.vars);
-        sh.jira()?.add_comment(key, body.trim()).await
+        crate::engine::add_note(sh, key, body.trim()).await
     }
     .await;
     match res {

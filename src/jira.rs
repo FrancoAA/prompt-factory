@@ -23,7 +23,7 @@ pub struct Me {
     pub avatar_url: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Ticket {
     pub key: String,
@@ -43,9 +43,14 @@ pub struct Ticket {
     pub updated: String,
     pub url: String,
     pub description: String,
+    /// A local task: it lives only in Prompt Factory (see tasks.rs).
+    pub local: bool,
+    /// The lane of a local task. Empty for a Jira ticket.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lane: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub id: String,
@@ -479,6 +484,106 @@ impl Jira {
     }
 
     /// Statuses used by the given projects. Falls back to all statuses.
+    /// The projects the user can see, by name.
+    pub async fn projects(&self) -> Result<Vec<JiraProject>> {
+        let mut out = Vec::new();
+        if self.cloud {
+            let mut start = 0;
+            loop {
+                let v = self
+                    .send(self.http.get(self.api("project/search")).query(&[
+                        ("maxResults", "100".to_string()),
+                        ("startAt", start.to_string()),
+                        ("orderBy", "name".to_string()),
+                    ]))
+                    .await?;
+                let page = v["values"].as_array().cloned().unwrap_or_default();
+                out.extend(page.iter().map(project_of));
+                start += page.len();
+                if page.is_empty() || v["isLast"].as_bool().unwrap_or(true) || start >= 1000 {
+                    break;
+                }
+            }
+        } else {
+            let v = self.send(self.http.get(self.api("project"))).await?;
+            out.extend(v.as_array().into_iter().flatten().map(project_of));
+        }
+        out.sort_by_key(|p| p.name.to_lowercase());
+        Ok(out)
+    }
+
+    /// The issue types that can be created in a project (no sub-tasks).
+    pub async fn issue_types(&self, project: &str) -> Result<Vec<IssueType>> {
+        let v = self
+            .send(self.http.get(self.api(&format!("issue/createmeta/{project}/issuetypes"))).query(&[("maxResults", "100")]))
+            .await?;
+        // Cloud names the list `issueTypes`, Data Center `values`.
+        let list = v["issueTypes"].as_array().or_else(|| v["values"].as_array()).cloned().unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter(|t| !t["subtask"].as_bool().unwrap_or(false))
+            .map(|t| IssueType { id: s(&t["id"]), name: s(&t["name"]) })
+            .collect())
+    }
+
+    /// The fields of the create screen of a project and issue type.
+    pub async fn create_fields(&self, project: &str, type_id: &str) -> Result<CreateScreen> {
+        let v = self
+            .send(
+                self.http
+                    .get(self.api(&format!("issue/createmeta/{project}/issuetypes/{type_id}")))
+                    .query(&[("maxResults", "200")]),
+            )
+            .await?;
+        let list = v["fields"].as_array().or_else(|| v["values"].as_array()).cloned().unwrap_or_default();
+        Ok(create_screen(&list))
+    }
+
+    /// Makes a Jira issue. Returns its key.
+    pub async fn create_issue(&self, new: &NewIssue, screen: &CreateScreen, me: Option<&Me>) -> Result<String> {
+        let has = |id: &str| screen.on_screen.iter().any(|f| f == id);
+        let mut fields = serde_json::Map::new();
+        fields.insert("project".into(), json!({ "key": new.project }));
+        fields.insert("issuetype".into(), json!({ "id": new.issue_type }));
+        fields.insert("summary".into(), json!(new.summary.trim()));
+        if has("description") && !new.description.trim().is_empty() {
+            let d = new.description.trim();
+            fields.insert("description".into(), if self.cloud { adf_from_text(d) } else { json!(d) });
+        }
+        if has("priority") && !new.priority.is_empty() {
+            fields.insert("priority".into(), json!({ "name": new.priority }));
+        }
+        if has("labels") && !new.labels.is_empty() {
+            let labels: Vec<String> = new.labels.iter().map(|l| l.replace(' ', "-")).collect();
+            fields.insert("labels".into(), json!(labels));
+        }
+        if new.assign_to_me
+            && has("assignee")
+            && let Some(m) = me
+        {
+            fields.insert("assignee".into(), if self.cloud { json!({ "accountId": m.account_id }) } else { json!({ "name": m.account_id }) });
+        }
+        // Each field that Jira needs must have a value.
+        for f in &screen.fields {
+            let value = new.fields.get(&f.id).cloned().unwrap_or(Value::Null);
+            if let Some(v) = field_value(f, &value)? {
+                fields.insert(f.id.clone(), v);
+            }
+        }
+        let v = self.send(self.http.post(self.api("issue")).json(&json!({ "fields": fields }))).await?;
+        let key = s(&v["key"]);
+        if key.is_empty() {
+            bail!("Jira did not return the key of the new issue.");
+        }
+        Ok(key)
+    }
+
+    /// Assigns the issue to me. For a create screen with no assignee field.
+    pub async fn assign(&self, key: &str, me: &Me) -> Result<()> {
+        let body = if self.cloud { json!({ "accountId": me.account_id }) } else { json!({ "name": me.account_id }) };
+        self.send(self.http.put(self.api(&format!("issue/{key}/assignee"))).json(&body)).await.map(|_| ())
+    }
+
     pub async fn statuses(&self, project_keys: &[String]) -> Result<Vec<StatusInfo>> {
         let mut out: Vec<StatusInfo> = Vec::new();
         for p in project_keys {
@@ -540,6 +645,7 @@ impl Jira {
             created: s(&f["created"]),
             updated: s(&f["updated"]),
             description: rich_text(&f["description"]),
+            ..Default::default()
         }
     }
 }
@@ -816,6 +922,148 @@ fn collapse_blank_lines(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// A Jira project, for the New task dialog.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JiraProject {
+    pub key: String,
+    pub name: String,
+}
+
+fn project_of(v: &Value) -> JiraProject {
+    JiraProject { key: s(&v["key"]), name: s(&v["name"]) }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueType {
+    pub id: String,
+    pub name: String,
+}
+
+/// A value the user can choose for a field.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// A field of the create screen that Prompt Factory asks for: a required
+/// field with no default value that is not one of the usual fields.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateField {
+    pub id: String,
+    pub name: String,
+    /// text | textarea | number | date | select | multiselect | unsupported
+    pub kind: String,
+    pub options: Vec<FieldOption>,
+}
+
+/// The create screen of a project and issue type.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateScreen {
+    /// The ids of all fields on the screen. Jira refuses a field that is not on it.
+    pub on_screen: Vec<String>,
+    /// The required fields that Prompt Factory must ask for.
+    pub fields: Vec<CreateField>,
+    /// The priorities the screen allows.
+    pub priorities: Vec<String>,
+}
+
+/// What the New task dialog sends to make a Jira issue.
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewIssue {
+    pub project: String,
+    /// The issue type id.
+    pub issue_type: String,
+    pub summary: String,
+    pub description: String,
+    pub priority: String,
+    pub labels: Vec<String>,
+    pub assign_to_me: bool,
+    /// The values of the required fields, by field id: a string, or a list of
+    /// option ids for a multiselect.
+    pub fields: std::collections::BTreeMap<String, Value>,
+    /// The board lane to put the new ticket in. Jira does not get it; empty
+    /// leaves the ticket where its first status puts it.
+    pub lane: String,
+}
+
+/// Fields that the dialog fills by itself, or that Jira fills.
+const OWN_FIELDS: [&str; 9] = ["project", "issuetype", "summary", "description", "priority", "labels", "assignee", "reporter", "attachment"];
+
+fn create_screen(list: &[Value]) -> CreateScreen {
+    let mut screen = CreateScreen::default();
+    for f in list {
+        let id = if f["fieldId"].is_string() { s(&f["fieldId"]) } else { s(&f["key"]) };
+        if id.is_empty() {
+            continue;
+        }
+        screen.on_screen.push(id.clone());
+        let options: Vec<FieldOption> = f["allowedValues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| FieldOption {
+                id: s(&o["id"]),
+                name: if o["value"].is_string() { s(&o["value"]) } else { s(&o["name"]) },
+            })
+            .filter(|o| !o.id.is_empty())
+            .collect();
+        if id == "priority" {
+            screen.priorities = options.iter().map(|o| o.name.clone()).collect();
+        }
+        let required = f["required"].as_bool().unwrap_or(false);
+        let has_default = f["hasDefaultValue"].as_bool().unwrap_or(false);
+        if !required || has_default || OWN_FIELDS.contains(&id.as_str()) {
+            continue;
+        }
+        let schema = &f["schema"];
+        let custom = s(&schema["custom"]);
+        let kind = match (s(&schema["type"]).as_str(), s(&schema["items"]).as_str()) {
+            ("string", _) if custom.ends_with(":textarea") => "textarea",
+            ("string", _) => "text",
+            ("number", _) => "number",
+            ("date", _) => "date",
+            ("option" | "component" | "version" | "priority", _) if !options.is_empty() => "select",
+            ("array", "option" | "component" | "version") if !options.is_empty() => "multiselect",
+            ("array", "string") => "labels",
+            _ => "unsupported",
+        };
+        screen.fields.push(CreateField { id, name: s(&f["name"]), kind: kind.into(), options });
+    }
+    screen
+}
+
+/// The JSON value of a field from what the user gave.
+fn field_value(f: &CreateField, v: &Value) -> Result<Option<Value>> {
+    let text = match v {
+        Value::String(t) => t.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let ids: Vec<String> = match v {
+        Value::Array(a) => a.iter().map(s).filter(|x| !x.is_empty()).collect(),
+        _ if !text.is_empty() => vec![text.clone()],
+        _ => vec![],
+    };
+    if ids.is_empty() {
+        bail!("Fill \"{}\": Jira needs it.", f.name);
+    }
+    Ok(Some(match f.kind.as_str() {
+        "text" | "textarea" | "date" => json!(text),
+        "number" => json!(text.parse::<f64>().map_err(|_| anyhow!("\"{}\" must be a number.", f.name))?),
+        "select" => json!({ "id": ids[0] }),
+        "multiselect" => json!(ids.iter().map(|i| json!({ "id": i })).collect::<Vec<_>>()),
+        "labels" => json!(ids.iter().flat_map(|i| i.split([',', ' '])).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>()),
+        _ => bail!("Prompt Factory cannot fill \"{}\". Create the task in Prompt Factory only, or create it in Jira.", f.name),
+    }))
+}
+
 fn adf_from_text(text: &str) -> Value {
     let content: Vec<Value> = text
         .split("\n\n")
@@ -839,6 +1087,30 @@ fn adf_from_text(text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_screen_asks_only_for_required_fields_with_no_default() {
+        let list = json!([
+            { "fieldId": "summary", "name": "Summary", "required": true, "schema": { "type": "string" } },
+            { "fieldId": "priority", "name": "Priority", "required": false, "schema": { "type": "priority" },
+              "allowedValues": [{ "id": "2", "name": "High" }, { "id": "3", "name": "Medium" }] },
+            { "fieldId": "components", "name": "Component", "required": true, "schema": { "type": "array", "items": "component" },
+              "allowedValues": [{ "id": "10", "name": "Web" }] },
+            { "fieldId": "customfield_1", "name": "Team", "required": true, "schema": { "type": "option", "custom": "x:select" },
+              "allowedValues": [{ "id": "7", "value": "Blue" }] },
+            { "fieldId": "customfield_2", "name": "Notes", "required": true, "hasDefaultValue": true, "schema": { "type": "string" } },
+            { "fieldId": "customfield_3", "name": "Who", "required": true, "schema": { "type": "user" } }
+        ]);
+        let sc = create_screen(list.as_array().unwrap());
+        assert_eq!(sc.priorities, vec!["High", "Medium"]);
+        assert!(sc.on_screen.contains(&"priority".to_string()));
+        let kinds: Vec<(&str, &str)> = sc.fields.iter().map(|f| (f.id.as_str(), f.kind.as_str())).collect();
+        assert_eq!(kinds, vec![("components", "multiselect"), ("customfield_1", "select"), ("customfield_3", "unsupported")]);
+        assert_eq!(sc.fields[1].options[0].name, "Blue");
+        assert_eq!(field_value(&sc.fields[0], &json!(["10"])).unwrap(), Some(json!([{ "id": "10" }])));
+        assert!(field_value(&sc.fields[1], &json!("")).is_err());
+        assert!(field_value(&sc.fields[2], &json!("x")).is_err());
+    }
 
     #[test]
     fn adf_to_text() {
