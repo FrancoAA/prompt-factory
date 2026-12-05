@@ -339,6 +339,80 @@ impl Default for GitSettings {
     }
 }
 
+/// Settings → Appearance. The same choices as T3 Code's Appearance page,
+/// where Handoff has the surface for them, and the compact view.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Appearance {
+    /// A theme id (a file name in a theme folder, see themes.rs). Empty: use
+    /// the theme that T3 Code uses.
+    pub theme: String,
+    /// `system`, `light` or `dark`, for a theme that has both. Not used when
+    /// Handoff follows T3 Code.
+    pub mode: String,
+    /// 50 to 200 percent: the contrast of borders and muted text.
+    pub contrast: u32,
+    /// Font families. Empty: T3 Code's font, else Handoff's.
+    pub font_sans: String,
+    pub font_mono: String,
+    /// 12 to 20. 16 is the normal size; the desktop app zooms by size / 16.
+    pub font_size: u32,
+    /// 10 to 18. 13 is the normal size of code.
+    pub font_size_mono: u32,
+    pub font_smoothing: bool,
+    /// 0 to 400: how long the ticket panel and dialogs take to open.
+    pub panel_animation_ms: u32,
+    /// `locale`, `12-hour` or `24-hour`.
+    pub timestamp_format: String,
+    /// The tighter phone layout on any screen.
+    pub compact: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: String::new(),
+            mode: "system".into(),
+            contrast: 100,
+            font_sans: String::new(),
+            font_mono: String::new(),
+            font_size: 16,
+            font_size_mono: 13,
+            font_smoothing: true,
+            panel_animation_ms: 220,
+            timestamp_format: "locale".into(),
+            compact: false,
+        }
+    }
+}
+
+impl Appearance {
+    /// Values in their ranges, and known words only.
+    pub fn clean(mut self) -> Self {
+        let d = Self::default();
+        if !crate::themes::safe_id(&self.theme) {
+            self.theme.clear();
+        }
+        if !["system", "light", "dark"].contains(&self.mode.as_str()) {
+            self.mode = d.mode;
+        }
+        if !["locale", "12-hour", "24-hour"].contains(&self.timestamp_format.as_str()) {
+            self.timestamp_format = d.timestamp_format;
+        }
+        self.contrast = self.contrast.clamp(50, 200);
+        self.font_size = self.font_size.clamp(12, 20);
+        self.font_size_mono = self.font_size_mono.clamp(10, 18);
+        self.panel_animation_ms = self.panel_animation_ms.min(400);
+        // A font family goes into CSS: no characters that could end the rule.
+        for f in [&mut self.font_sans, &mut self.font_mono] {
+            if f.len() > 200 || f.contains([';', '{', '}', '<', '>']) {
+                f.clear();
+            }
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitLabConfig {
@@ -397,6 +471,8 @@ pub struct Config {
     pub remote_agents: BTreeMap<String, RemoteAgents>,
     /// Prompt templates from Settings → Prompts.
     pub prompts: PromptTemplates,
+    /// Settings → Appearance.
+    pub appearance: Appearance,
 }
 
 /// The user's prompt templates. Empty means Handoff's default, so a better
@@ -429,6 +505,7 @@ impl Default for Config {
             web: WebSettings::default(),
             remote_agents: BTreeMap::new(),
             prompts: PromptTemplates::default(),
+            appearance: Appearance::default(),
         }
     }
 }

@@ -119,13 +119,13 @@ components:
 
 ## Overview
 
-**North star: part of T3 Code.** Handoff must feel like a panel of T3 Code, not a separate product (user decision, 2026-12-03). It copies T3 Code's geometry, type, controls and shell, and it wears the user's current T3 Code theme.
+**North star: part of T3 Code.** Handoff must feel like a panel of T3 Code, not a separate product (user decision, 2026-12-03). It copies T3 Code's geometry, type, controls and shell, and by default it wears the user's current T3 Code theme. Settings → Appearance can give Handoff its own theme, mode, contrast, fonts and the compact view (user decision, 2026-12-05).
 
 Mode is Operate: a dense desktop tool the user checks many times a day. Scanability and one clear next step beat expression. Colour carries agent state only.
 
 ## Colors
 
-The colour values are **not fixed**. `ui/theme.js` reads the user's T3 Code theme (`~/.t3/userdata/settings.json` → `defaultTheme`, then `themes/<id>.json`) through the backend command `t3_theme`, and builds the palette with a port of T3 Code's `createVividThemeColors` (canvas + accent → every role, contrast-solved). Built-in T3 themes are embedded. The frontmatter shows T3 Code's stock dark palette, which `styles.css` uses until the theme loads. The theme updates when the window gets focus.
+The colour values are **not fixed**. `ui/theme.js` reads the user's T3 Code theme (`~/.t3/userdata/settings.json` → `defaultTheme`, then `themes/<id>.json`) through the backend command `t3_theme`, and builds the palette with a port of T3 Code's `createVividThemeColors` (canvas + accent → every role, contrast-solved). The theme files are not in the binary: `src/themes.rs` lists the JSON files in the user's folder (`~/.config/handoff/themes`), the stock folder (`~/.local/share/handoff/themes`, from `themes/` in the repo) and T3 Code's `userdata/themes`, and the first file with an id wins. A file has `colors` (with an optional `variants.dark`), or T3 Code's `canvas` + `accent` seed. `resolve()` picks the palette: the theme chosen in Settings → Appearance, else the T3 Code theme. `withContrast()` moves the borders and the muted text toward the text colour (contrast over 100%) or toward the canvas (under 100%). The frontmatter shows T3 Code's stock dark palette, which `styles.css` uses until the theme loads. The theme updates when the window gets focus.
 
 Roles (CSS variables), as in T3 Code: `--canvas`, `--surface`, `--surface-raised`, `--surface-overlay`, `--text`, `--text-muted`, `--border`, `--input`, `--focus`, `--accent`, `--sidebar*`, `--row-*`, `--warning*`, `--error*`.
 
@@ -163,6 +163,8 @@ T3 Code's shell: a 256px sidebar (224px under 1100px wide) and a main area with 
 - Sidebar: hides with the button at the left of the top bar or `Ctrl+B` (kept per viewer). Hidden, the top bar takes the search and Settings, as under 720px.
 - Ticket panel: always **under the filter bar**, so the filters stay in reach. Default 520px wide; the user drags its left edge (380px to the work area minus 240px, kept per viewer). It **docks** beside the board when the board keeps 150px per lane with 10px gaps (654px for four lanes); then the selected card scrolls into view. Else it is a sheet over the board.
 - Under 720px: no sidebar. The top bar takes the search and Settings and keeps the needs-you count. Each column is 85% wide and the board snaps between columns. The panel is full width.
+- Compact view: the `compact` class on `<html>`, set by Settings → Appearance or by a window 560px wide or less. It gives smaller text and controls and one row of filters, and the needs-you button shows only its icon and count (its title and label keep the words). Its rules use `:where(.compact)` so they do not add specificity.
+- Under 560px (phones): columns are 88% wide, filter menus open as a bottom sheet, and the top bar shows only the needs-you button, a spinner while agents work (its count is in the title), the search, which takes the rest of the row, and Settings.
 
 ## Elevation & Depth
 
@@ -230,4 +232,5 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 - Do keep one primary action per state card.
 - Don't add a second family or a display face.
 - Don't put borders on timeline detail blocks; the user's theme borders are strong.
-- Don't add a separate Handoff theme setting; the T3 Code theme is the setting.
+- Do keep *Same as T3 Code* as the default theme; a Handoff theme is a choice the user makes.
+- Don't put a theme in the code; add a JSON file to `themes/`.

@@ -22,6 +22,9 @@
   --font-mono-stock: "JetBrains Mono Variable", ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   --font-sans: var(--font-sans-stock);
   --font-mono: var(--font-mono-stock);
+  /* Settings → Appearance: code font size / 13, and how long panels take to open. */
+  --mono-scale: 1;
+  --panel-ms: 220ms;
 
   --canvas: #0a0a0a;
   --surface: #111111;
@@ -114,6 +117,7 @@ body {
   user-select: none;
 }
 input, textarea, select, button { font: inherit; color: inherit; }
+.no-smooth body { -webkit-font-smoothing: auto; }
 ::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); }
 ::placeholder { color: var(--placeholder); opacity: 1; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -124,7 +128,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .hidden { display: none !important; }
 .spacer { flex: 1; }
-.mono, code { font-family: var(--font-mono); font-size: 0.92em; }
+.mono, code { font-family: var(--font-mono); font-size: calc(0.92em * var(--mono-scale)); }
 /* Code fonts often draw != and >= as one sign. JQL, paths and templates must show what the user types. */
 .mono, code, pre, kbd, .var-chip, .quote.path, .quote.mono, .input.mono, .card-top .key, .sb-ticket .top .k { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 code { background: var(--code-bg); color: var(--code-fg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
@@ -198,7 +202,7 @@ select.input {
   background-repeat: no-repeat; background-position: right 8px center; background-size: 14px;
 }
 select.input option, select.input optgroup { background: var(--surface-overlay); color: var(--text); }
-.input.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.input.mono { font-family: var(--font-mono); font-size: calc(12.5px * var(--mono-scale)); }
 .field { display: grid; gap: 6px; min-width: 0; align-content: start; }
 .field > label { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 .hint { color: var(--text-muted); font-weight: 400; font-size: 12px; }
@@ -430,7 +434,7 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-agent .l2.mr > span { display: flex; align-items: flex-start; gap: 5px; }
 .card-agent .l2.mr svg.i { margin-top: 2px; }
 .card-agent .l2 svg.i { width: 12px; height: 12px; flex: none; }
-.card-agent .l2.mono { display: block; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; }
+.card-agent .l2.mono { display: block; white-space: nowrap; text-overflow: ellipsis; font-size: calc(11.5px * var(--mono-scale)); }
 .tone-run { color: var(--run-text); }
 .tone-qa { color: var(--qa-text); }
 .tone-wait { color: var(--warning-fg); }
@@ -452,7 +456,7 @@ body.sb-hidden .tb-tools { display: flex; }
 .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; width: var(--drawer-w, 520px); max-width: 100%; z-index: 20;
   background: var(--surface); border-left: 1px solid var(--border); box-shadow: -24px 0 48px -24px rgb(0 0 0 / 55%);
-  display: flex; flex-direction: column; animation: drawer-in 0.22s var(--ease-drawer);
+  display: flex; flex-direction: column; animation: drawer-in var(--panel-ms) var(--ease-drawer);
 }
 :root[data-theme="light"] .drawer { box-shadow: -24px 0 48px -28px rgb(0 0 0 / 22%); }
 @keyframes drawer-in { from { translate: 24px 0; opacity: 0; } }
@@ -527,7 +531,7 @@ body.resizing .drawer { animation: none; }
 .findings { max-height: 32vh; overflow: auto; margin: 10px 0 0 24px; padding-left: 18px; display: grid; gap: 8px; color: var(--text); font-size: 13px; line-height: 1.5; user-select: text; overflow-wrap: anywhere; }
 .state-details { margin: 4px 0 0 24px; font-size: 12px; color: var(--text-muted); }
 .state-details summary { cursor: pointer; width: fit-content; }
-.state-details pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.5 var(--font-mono); user-select: text; max-height: 180px; overflow: auto; }
+.state-details pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: calc(11.5px * var(--mono-scale))/1.5 var(--font-mono); user-select: text; max-height: 180px; overflow: auto; }
 .findings .f-proof { display: grid; gap: 2px; margin-top: 3px; font-size: 12px; line-height: 1.45; color: var(--text-muted); }
 .findings .f-proof b { font-weight: 600; }
 .findings .f-dismiss { margin: 4px 0 0 -8px; }
@@ -547,7 +551,7 @@ body.resizing .drawer { animation: none; }
 .mr-h .btn { flex: none; color: var(--text-muted); }
 .mr-h .btn:hover { color: var(--text); }
 .mr-title { margin: -4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; user-select: text; }
-.mr-tab .kv .mono { font: 12px/1.45 var(--font-mono); overflow-wrap: anywhere; }
+.mr-tab .kv .mono { font: calc(12px * var(--mono-scale))/1.45 var(--font-mono); overflow-wrap: anywhere; }
 .mr-tab .kv dd .link { color: inherit; }
 .mr-do { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .mr-why { margin: 0; color: color-mix(in srgb, var(--text) 80%, var(--text-muted)); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -698,7 +702,7 @@ body.resizing .drawer { animation: none; }
 .ev-path .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .quote ul { margin: 6px 0 0; padding-left: 18px; white-space: normal; }
 .quote li + li { margin-top: 4px; }
-.quote.path { font-family: var(--font-mono); font-size: 12px; }
+.quote.path { font-family: var(--font-mono); font-size: calc(12px * var(--mono-scale)); }
 .quote.ask { color: var(--text); border-color: color-mix(in srgb, var(--warning) 40%, transparent); background: var(--warning-surface); }
 
 /* composer (T3 Code's composer card) */
@@ -723,7 +727,7 @@ body.resizing .drawer { animation: none; }
 .scrim { position: fixed; inset: 0; z-index: 30; display: grid; grid-template-columns: minmax(0, 1fr); place-items: start center; padding: 5vh 16px 24px; overflow: auto; background: rgb(0 0 0 / 45%); backdrop-filter: blur(3px); animation: fade-in 0.18s ease-out; }
 :root[data-theme="light"] .scrim { background: rgb(0 0 0 / 22%); }
 @keyframes fade-in { from { opacity: 0; } }
-.modal { width: 600px; max-width: 100%; background: var(--surface-overlay); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); animation: dialog-in 0.2s var(--ease-drawer); overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - 5vh - 24px); }
+.modal { width: 600px; max-width: 100%; background: var(--surface-overlay); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-pop); animation: dialog-in var(--panel-ms) var(--ease-drawer); overflow: hidden; display: flex; flex-direction: column; max-height: calc(100vh - 5vh - 24px); }
 @keyframes dialog-in { from { opacity: 0; scale: 0.98; translate: 0 6px; } }
 .modal.wide { width: 840px; }
 .modal .mh { padding: 18px 16px 4px 20px; display: flex; gap: 12px; align-items: flex-start; }
@@ -748,7 +752,7 @@ body.resizing .drawer { animation: none; }
 .v-nav[data-v="prev"] { left: 12px; }
 .v-nav[data-v="next"] { right: 12px; }
 /* Settings → Prompts */
-.smain code { font-family: var(--font-mono); font-size: 0.92em; padding: 1px 4px; border-radius: 4px; background: var(--muted); }
+.smain code { font-family: var(--font-mono); font-size: calc(0.92em * var(--mono-scale)); padding: 1px 4px; border-radius: 4px; background: var(--muted); }
 .field.inline { display: flex; align-items: center; gap: 10px; }
 .field.inline label { margin: 0; white-space: nowrap; }
 .field.inline select { width: auto; min-width: 140px; }
@@ -768,7 +772,7 @@ body.resizing .drawer { animation: none; }
 .tpl-preview { display: grid; gap: 6px; }
 .pv-label { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; font-weight: 500; }
 .pv-label svg.i { width: 13px; height: 13px; }
-.tpl-preview pre { margin: 0; max-height: 280px; overflow: auto; padding: 10px 12px; border-radius: var(--radius); background: var(--code-bg, var(--muted)); color: var(--code-fg, var(--text)); font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.tpl-preview pre { margin: 0; max-height: 280px; overflow: auto; padding: 10px 12px; border-radius: var(--radius); background: var(--code-bg, var(--muted)); color: var(--code-fg, var(--text)); font-family: var(--font-mono); font-size: calc(12px * var(--mono-scale)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tpl-preview pre.pv-fixed { opacity: 0.75; border: 1px dashed var(--border); background: none; }
 /* Settings → About */
 .about-head { display: flex; align-items: center; gap: 14px; }
@@ -940,72 +944,125 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .tb-search { width: 128px; }
   .web-urls li { flex-wrap: wrap; }
 }
-/* Phone density: a tighter scale, so more of the board and the ticket shows on a small screen.
-   Tap targets stay at 26px or more. */
+/* Compact view: the phone's tighter scale, so more of the board and the ticket shows.
+   Phones always have it; Settings → Appearance turns it on for any screen. :where() keeps
+   the selectors as specific as the rules they change. Tap targets stay at 26px or more. */
+:root:where(.compact) { --topbar-height: 46px; --radius: 0.5rem; }
+:where(.compact) body { font-size: 12.5px; }
+:where(.compact) .btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
+:where(.compact) .btn.icon { width: 30px; }
+:where(.compact) .btn.sm { height: 28px; padding: 0 8px; }
+:where(.compact) .input, :where(.compact) select.input { min-height: 30px; }
+:where(.compact) .tb-needs { height: 26px; padding: 0 9px; font-size: 12px; }
+/* Compact: the count and the icon only. The title and the label keep the words. */
+:where(.compact) .tb-needs-txt { display: none; }
+/* Filters: one row that scrolls sideways. The refresh button stays at the end of the row. */
+:where(.compact) .filterbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+:where(.compact) .filterbar::-webkit-scrollbar { display: none; }
+:where(.compact) .fb-label { margin-right: 0; }
+:where(.compact) .fb-label .fb-text { display: none; }
+:where(.compact) .chip-wrap { flex: none; }
+:where(.compact) .chip { flex: none; height: 26px; padding: 0 9px; gap: 5px; max-width: 200px; font-size: 12px; }
+:where(.compact) .fb-div { margin: 0 2px; }
+:where(.compact) .fb-sync { position: sticky; right: -12px; flex: none; margin-right: -12px; padding: 0 12px 0 8px; background: linear-gradient(to right, transparent, var(--canvas) 8px); }
+:where(.compact) .fb-sync:not(.bad) .lbl { display: none; }
+/* Board */
+:where(.compact) .board { gap: 8px; padding: 6px 10px 12px; }
+:where(.compact) .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }
+:where(.compact) .col-list { gap: 6px; }
+:where(.compact) .col-empty { min-height: 64px; padding: 12px 10px; }
+:where(.compact) .card { padding: 9px 10px 10px; }
+:where(.compact) .card-top { margin-bottom: 4px; gap: 6px; font-size: 11px; }
+:where(.compact) .card .title { font-size: 13.5px; line-height: 1.33; }
+:where(.compact) .card-agent { margin-top: 8px; padding-top: 7px; gap: 7px; font-size: 11.5px; }
+/* Ticket panel */
+:where(.compact) .drawer .dh { padding: max(8px, env(safe-area-inset-top)) 8px 10px 14px; }
+:where(.compact) .dh-bar { margin-bottom: 4px; }
+:where(.compact) .drawer h2 { font-size: 17px; line-height: 1.28; }
+:where(.compact) .dh-meta { font-size: 12px; }
+:where(.compact) .dh-links { margin-top: 4px; }
+:where(.compact) .state { margin-top: 10px; padding: 10px 12px; border-radius: 10px; }
+:where(.compact) .state-h, :where(.compact) .state-toggle { font-size: 13.5px; }
+:where(.compact) .state-sum, :where(.compact) .state-p { font-size: 12.5px; }
+:where(.compact) .state-q { font-size: 13.5px; line-height: 1.55; }
+:where(.compact) .state-acts { margin-top: 8px; }
+:where(.compact) .tabs { margin: 0 10px 0 14px; }
+:where(.compact) .tabs button { padding: 0 10px; font-size: 12.5px; }
+:where(.compact) .db { padding: 12px 12px max(14px, env(safe-area-inset-bottom)) 14px; gap: 14px; }
+:where(.compact) .desc { font-size: 13.5px; line-height: 1.6; padding-top: 14px; }
+:where(.compact) .ev { gap: 10px; padding-bottom: 14px; }
+:where(.compact) .ev .what { font-size: 12.5px; }
+:where(.compact) .cmt { padding: 10px 0 8px; }
+/* Dialogs and settings */
+:where(.compact) .modal .mh { padding: max(10px, env(safe-area-inset-top)) 8px 2px 14px; }
+:where(.compact) .modal .mh h2 { font-size: 16.5px; }
+:where(.compact) .modal .mh p { font-size: 12.5px; }
+:where(.compact) .modal .mh.sep { padding-bottom: 10px; }
+:where(.compact) .modal .mb { padding: 10px 14px 14px; gap: 12px; }
+:where(.compact) .modal .mf { padding: 8px 10px max(8px, env(safe-area-inset-bottom)) 14px; }
+:where(.compact) .settings { margin-top: 6px; }
+:where(.compact) .side { padding: 6px 10px; }
+:where(.compact) .side button { height: 28px; padding: 0 8px; gap: 6px; }
+:where(.compact) .smain { padding: 12px 14px; gap: 18px; }
+:where(.compact) .lane-ed { padding: 10px; gap: 10px; }
+/* Phones only: what fits a small screen and not a wide one. */
 @media (max-width: 560px) {
-  :root { --topbar-height: 46px; --radius: 0.5rem; }
-  body { font-size: 12.5px; }
-  .btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
-  .btn.icon { width: 30px; }
-  .btn.sm { height: 28px; padding: 0 8px; }
-  .input, select.input { min-height: 30px; }
-  .tb-needs { height: 26px; padding: 0 9px; font-size: 12px; }
-  /* Filters: one row that scrolls sideways. The refresh button stays at the end of the row. */
-  .filterbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-  .filterbar::-webkit-scrollbar { display: none; }
-  .fb-label { margin-right: 0; }
-  .fb-label .fb-text { display: none; }
-  .chip-wrap { flex: none; }
-  .chip { flex: none; height: 26px; padding: 0 9px; gap: 5px; max-width: 200px; font-size: 12px; }
-  .fb-div { margin: 0 2px; }
-  .fb-sync { position: sticky; right: -12px; flex: none; margin-right: -12px; padding: 0 12px 0 8px; background: linear-gradient(to right, transparent, var(--canvas) 8px); }
-  .fb-sync:not(.bad) .lbl { display: none; }
   /* A filter menu opens as a sheet at the bottom, so the scroll row does not cut it off. */
   .fmenu { position: fixed; left: 8px; right: 8px; top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: 60dvh; transform-origin: bottom center; z-index: 30; }
   .fmenu button { padding: 9px 10px; }
-  /* Board */
-  .board { grid-template-columns: repeat(var(--lanes, 4), 88%) 30px; gap: 8px; padding: 6px 10px 12px; }
+  .board { grid-template-columns: repeat(var(--lanes, 4), 88%) 30px; }
   .board-scroll { scroll-padding-left: 10px; }
-  .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }
-  .col-list { gap: 6px; }
-  .col-empty { min-height: 64px; padding: 12px 10px; }
-  .card { padding: 9px 10px 10px; }
-  .card-top { margin-bottom: 4px; gap: 6px; font-size: 11px; }
-  .card .title { font-size: 13.5px; line-height: 1.33; }
-  .card-agent { margin-top: 8px; padding-top: 7px; gap: 7px; font-size: 11.5px; }
-  /* Ticket panel */
-  .drawer .dh { padding: max(8px, env(safe-area-inset-top)) 8px 10px 14px; }
-  .dh-bar { margin-bottom: 4px; }
-  .drawer h2 { font-size: 17px; line-height: 1.28; }
-  .dh-meta { font-size: 12px; }
-  .dh-links { margin-top: 4px; }
-  .state { margin-top: 10px; padding: 10px 12px; border-radius: 10px; }
-  .state-h, .state-toggle { font-size: 13.5px; }
-  .state-sum, .state-p { font-size: 12.5px; }
-  .state-q { font-size: 13.5px; line-height: 1.55; }
-  .state-acts { margin-top: 8px; }
-  .tabs { margin: 0 10px 0 14px; }
-  .tabs button { padding: 0 10px; font-size: 12.5px; }
-  .db { padding: 12px 12px max(14px, env(safe-area-inset-bottom)) 14px; gap: 14px; }
-  .desc { font-size: 13.5px; line-height: 1.6; padding-top: 14px; }
-  .ev { gap: 10px; padding-bottom: 14px; }
-  .ev .what { font-size: 12.5px; }
-  .cmt { padding: 10px 0 8px; }
-  /* Dialogs and settings */
-  .modal .mh { padding: max(10px, env(safe-area-inset-top)) 8px 2px 14px; }
-  .modal .mh h2 { font-size: 16.5px; }
-  .modal .mh p { font-size: 12.5px; }
-  .modal .mh.sep { padding-bottom: 10px; }
-  .modal .mb { padding: 10px 14px 14px; gap: 12px; }
-  .modal .mf { padding: 8px 10px max(8px, env(safe-area-inset-bottom)) 14px; }
-  .settings { margin-top: 6px; }
-  .side { padding: 6px 10px; }
-  .side button { height: 28px; padding: 0 8px; gap: 6px; }
-  .smain { padding: 12px 14px; gap: 18px; }
-  .lane-ed { padding: 10px; gap: 10px; }
   #toasts { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100% - 16px); }
+  /* The top bar: the spinner says that agents work, and the search takes the rest of the row. */
+  .topbar .live { flex: none; overflow: visible; }
+  .topbar .live .live-txt { display: none; }
+  .tb-info { flex: none; }
+  .tb-tools { flex: 1 1 0; min-width: 0; }
+  .tb-search { flex: 1 1 0; width: auto; min-width: 0; }
+  .tb-search input { width: 100%; min-width: 0; }
 }
 #d-offline:empty { display: none; }
+
+/* ---------- Settings → Appearance ---------- */
+.ap-rows { display: grid; }
+.ap-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 20px; padding: 12px 0; border-top: 1px solid var(--border); }
+.ap-row:first-of-type { border-top: 0; padding-top: 4px; }
+.ap-row > div:first-child { min-width: 0; }
+.ap-row b { display: block; font-size: 13px; font-weight: 500; }
+.ap-row .help { margin: 2px 0 0; }
+.ap-ctl { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.ap-ctl .input { width: 240px; }
+.ap-ctl .seg { grid-template-columns: repeat(3, minmax(72px, 1fr)); width: 260px; }
+.ap-ctl .seg button { text-align: center; height: 30px; }
+.ap-ctl select.input { width: 200px; }
+.ap-out { min-width: 52px; padding: 3px 6px; border-radius: 6px; background: var(--muted); color: var(--text); font: 500 11.5px/1.4 var(--font-mono); text-align: center; font-variant-numeric: tabular-nums; }
+input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor: pointer; }
+.ap-group { margin: 14px 0 8px; color: var(--text-muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.ap-group:first-child { margin-top: 2px; }
+.th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.th-card { display: grid; gap: 7px; padding: 6px 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: none; text-align: left; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
+.th-card:hover { border-color: var(--input); }
+.th-card.on { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.th-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.th-prev { position: relative; height: 64px; overflow: hidden; border-radius: 6px; border: 1px solid rgb(127 127 127 / 25%); display: grid; grid-template-columns: 30% 1fr; }
+.th-prev .sb { border-right: 1px solid rgb(127 127 127 / 18%); }
+.th-prev .pane { display: grid; align-content: start; gap: 5px; padding: 9px 8px; }
+.th-prev .ln { height: 5px; border-radius: 3px; }
+.th-prev .pill { position: absolute; right: 7px; bottom: 7px; width: 22px; height: 9px; border-radius: 5px; }
+.th-prev.half { grid-template-columns: 1fr 1fr; }
+.th-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; padding: 0 2px; }
+.th-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+.th-name span { flex: none; color: var(--text-muted); font-size: 11px; }
+.th-bad { display: grid; gap: 4px; margin-top: 10px; }
+.th-bad li { color: var(--error-fg); font-size: 12px; overflow-wrap: anywhere; }
+.th-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+@media (max-width: 560px) {
+  .ap-row { grid-template-columns: minmax(0, 1fr); }
+  .ap-ctl { justify-content: flex-start; flex-wrap: wrap; }
+  .ap-ctl .input, .ap-ctl .seg, .ap-ctl select.input { width: 100%; }
+  input[type="range"].ap-range { flex: 1 1 auto; width: auto; }
+  .th-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* ---------- debug mode (handoff --debug) ---------- */
 .debug-pill {
@@ -1025,7 +1082,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 .dbg-log {
   height: min(320px, 45vh); min-height: 160px; overflow: auto; resize: vertical; padding: 6px 0;
   border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--muted) 60%, var(--canvas));
-  font: 11.5px/1.5 var(--font-mono); user-select: text;
+  font: calc(11.5px * var(--mono-scale))/1.5 var(--font-mono); user-select: text;
 }
 .dbg-log:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .dl { display: grid; grid-template-columns: auto 52px minmax(0, 1fr); gap: 10px; padding: 1px 10px; }
@@ -1093,7 +1150,7 @@ select.input.ins-sel { min-width: 0; width: 190px; }
 .step .help code { overflow-wrap: anywhere; }
 .ev-body { min-width: 0; }
 .ev-body > div:last-child > .btn { margin-top: 6px; }
-.quote.mono { font-family: var(--font-mono); font-size: 12px; }
+.quote.mono { font-family: var(--font-mono); font-size: calc(12px * var(--mono-scale)); }
 .pipe { display: grid; gap: 10px; padding-top: 18px; border-top: 1px solid var(--border); }
 .pipe h3, .pipe p.d { margin-bottom: 0; }
 .pipe .help { margin-top: 2px; }
