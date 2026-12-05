@@ -1,6 +1,7 @@
 //! GitLab REST client (v4) with a personal or project access token.
-//! Handoff uses it to open a merge request when QA passes, and to show the
-//! MR's state, pipeline and approvals.
+//! Handoff uses it to open a merge request when QA passes, to find the merge
+//! request of a ticket, to show its state, pipeline and approvals, and to
+//! merge, rebase or add it to the merge train.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ pub struct GitLab {
     http: reqwest::Client,
     base: String,
     token: String,
+    /// Project id → merge trains are on. Read once per project.
+    trains: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, bool>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,11 +48,28 @@ pub struct MergeRequest {
     /// success | failed | running | pending | canceled | skipped | manual | … ("" = no pipeline)
     pub pipeline_status: String,
     pub pipeline_url: String,
+    pub pipeline_id: u64,
     pub approved_by: u32,
     /// 0 when the instance has no approval rules (GitLab Free).
     pub approvals_required: u32,
     pub target_branch: String,
     pub source_branch: String,
+    /// The head commit. Merge calls send it, so GitLab refuses when the branch moved.
+    pub sha: String,
+    /// Commits on the target branch that the source branch does not have.
+    pub behind: u32,
+    pub rebase_in_progress: bool,
+    /// The last merge or rebase error that GitLab keeps on the MR.
+    pub merge_error: String,
+    /// Auto-merge is set: GitLab merges (or adds to the train) when the pipeline passes.
+    pub auto_merge: bool,
+    /// The token's user can merge this MR.
+    pub can_merge: bool,
+    pub author: String,
+    /// The project uses merge trains (GitLab Premium).
+    pub merge_trains: bool,
+    /// The MR's car on the merge train: idle | stale | fresh | merging | merged ("" = not on the train).
+    pub train_status: String,
 }
 
 pub fn normalize_url(url: &str) -> Result<String> {
@@ -141,7 +161,7 @@ impl GitLab {
             .user_agent("handoff-desktop/0.1")
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, base, token })
+        Ok(Self { http, base, token, trains: Default::default() })
     }
 
     pub fn base(&self) -> &str {
@@ -237,20 +257,199 @@ impl GitLab {
         Ok(mr_from(&v, project.id, &project.path))
     }
 
-    /// Reads the MR, its head pipeline and its approvals.
+    /// Takes the draft mark off the MR's title, so it is ready for review.
+    pub async fn mark_ready(&self, mr: &MergeRequest) -> Result<MergeRequest> {
+        let mut title = mr.title.trim().to_string();
+        for p in ["Draft:", "[Draft]", "(Draft)", "Draft -", "WIP:", "[WIP]"] {
+            if title.len() >= p.len() && title[..p.len()].eq_ignore_ascii_case(p) {
+                title = title[p.len()..].trim().to_string();
+            }
+        }
+        let v = self
+            .send(
+                self.http
+                    .put(self.api(&format!("projects/{}/merge_requests/{}", mr.project_id, mr.iid)))
+                    .json(&json!({ "title": title })),
+            )
+            .await?;
+        let out = mr_from(&v, mr.project_id, &mr.project_path);
+        Ok(self.refresh(&out).await.unwrap_or(out))
+    }
+
+    /// The merge requests that name a Jira key in the title, the description
+    /// or the source branch. GitLab searches only the title and the
+    /// description, so the branch is checked here. The newest first.
+    pub async fn find_mrs_for_key(&self, key: &str) -> Result<Vec<MergeRequest>> {
+        let v = self
+            .send(self.http.get(self.api("merge_requests")).query(&[
+                ("scope", "all"),
+                ("state", "all"),
+                ("search", key),
+                ("in", "title,description"),
+                ("order_by", "updated_at"),
+                ("per_page", "20"),
+            ]))
+            .await?;
+        Ok(list_mrs(&v, |m| {
+            ["title", "source_branch", "description"]
+                .iter()
+                .any(|k| names_key(m[*k].as_str().unwrap_or_default(), key))
+        }))
+    }
+
+    /// The MR's API path. An MR that T3 Code reported has no project id yet: use its path.
+    fn mr_api(&self, mr: &MergeRequest, tail: &str) -> String {
+        let project = if mr.project_id > 0 { mr.project_id.to_string() } else { enc(&mr.project_path) };
+        self.api(&format!("projects/{project}/merge_requests/{}{tail}", mr.iid))
+    }
+
+    /// True when `url` is on this GitLab server.
+    pub fn owns(&self, url: &str) -> bool {
+        let host = |u: &str| {
+            u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or_default().to_ascii_lowercase()
+        };
+        !url.is_empty() && host(url) == host(&self.base)
+    }
+
+    /// Merges now (`auto` false), or when the pipeline passes (`auto` true).
+    pub async fn merge(&self, mr: &MergeRequest, auto: bool) -> Result<()> {
+        let mut body = json!({ "sha": mr.sha });
+        if auto {
+            // `auto_merge` is the GitLab 17+ name; older servers read the second one.
+            body["auto_merge"] = json!(true);
+            body["merge_when_pipeline_succeeds"] = json!(true);
+        }
+        self.send(self.http.put(self.mr_api(mr, "/merge")).json(&body))
+            .await
+            .map_err(|e| merge_error(e, "merge"))?;
+        Ok(())
+    }
+
+    /// Asks GitLab to rebase the source branch onto the target branch. GitLab
+    /// does it in the background; `rebase_in_progress` shows when it ends.
+    pub async fn rebase(&self, mr: &MergeRequest) -> Result<()> {
+        self.send(self.http.put(self.mr_api(mr, "/rebase")))
+            .await
+            .map_err(|e| merge_error(e, "rebase"))?;
+        Ok(())
+    }
+
+    /// Adds the MR to the merge train, now or when its pipeline passes.
+    pub async fn add_to_train(&self, mr: &MergeRequest, when_pipeline_succeeds: bool) -> Result<()> {
+        self.send(
+            self.http
+                .post(self.api(&format!("projects/{}/merge_trains/merge_requests/{}", mr.project_id, mr.iid)))
+                .json(&json!({ "sha": mr.sha, "when_pipeline_succeeds": when_pipeline_succeeds })),
+        )
+        .await
+        .map_err(|e| merge_error(e, "add to the merge train"))?;
+        Ok(())
+    }
+
+    /// Runs the failed jobs of the MR's head pipeline again.
+    pub async fn retry_pipeline(&self, mr: &MergeRequest) -> Result<()> {
+        if mr.pipeline_id == 0 {
+            bail!("Merge request !{} has no pipeline.", mr.iid);
+        }
+        self.send(self.http.post(self.api(&format!(
+            "projects/{}/pipelines/{}/retry",
+            mr.project_id, mr.pipeline_id
+        ))))
+        .await
+        .map_err(|e| merge_error(e, "retry the pipeline"))?;
+        Ok(())
+    }
+
+    /// The failed jobs of the MR's head pipeline, each with the end of its log.
+    pub async fn failed_jobs(&self, mr: &MergeRequest) -> Result<Vec<FailedJob>> {
+        if mr.pipeline_id == 0 {
+            return Ok(vec![]);
+        }
+        let v = self
+            .send(
+                self.http
+                    .get(self.api(&format!("projects/{}/pipelines/{}/jobs", mr.project_id, mr.pipeline_id)))
+                    .query(&[("scope[]", "failed"), ("per_page", "20")]),
+            )
+            .await?;
+        let mut out = Vec::new();
+        for j in v.as_array().into_iter().flatten() {
+            // A job that may fail does not make the pipeline fail.
+            if j["allow_failure"].as_bool() == Some(true) {
+                continue;
+            }
+            let id = j["id"].as_u64().unwrap_or(0);
+            let s = |k: &str| j[k].as_str().unwrap_or_default().to_string();
+            // Logs of the first three jobs only: they are long.
+            let log = if out.len() < 3 {
+                self.job_log_tail(mr.project_id, id).await.unwrap_or_default()
+            } else {
+                String::new()
+            };
+            out.push(FailedJob { name: s("name"), stage: s("stage"), web_url: s("web_url"), log });
+        }
+        Ok(out)
+    }
+
+    async fn job_log_tail(&self, project_id: u64, job_id: u64) -> Result<String> {
+        let resp = self
+            .http
+            .get(self.api(&format!("projects/{project_id}/jobs/{job_id}/trace")))
+            .header("PRIVATE-TOKEN", &self.token)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            bail!("GitLab error {}", resp.status());
+        }
+        Ok(log_tail(&resp.text().await.unwrap_or_default(), 60, 5000))
+    }
+
+    /// Stops auto-merge (and a wait for the merge train).
+    pub async fn cancel_auto_merge(&self, mr: &MergeRequest) -> Result<()> {
+        self.send(self.http.post(self.mr_api(mr, "/cancel_merge_when_pipeline_succeeds")))
+            .await?;
+        Ok(())
+    }
+
+    async fn project_trains(&self, project_id: u64) -> bool {
+        if let Some(on) = self.trains.lock().unwrap().get(&project_id) {
+            return *on;
+        }
+        let Ok(v) = self.send(self.http.get(self.api(&format!("projects/{project_id}")))).await else {
+            return false;
+        };
+        let on = v["merge_trains_enabled"].as_bool().unwrap_or(false);
+        self.trains.lock().unwrap().insert(project_id, on);
+        on
+    }
+
+    /// Reads the MR, its head pipeline, its approvals and its merge train car.
     pub async fn refresh(&self, mr: &MergeRequest) -> Result<MergeRequest> {
         let v = self
-            .send(self.http.get(self.api(&format!(
-                "projects/{}/merge_requests/{}",
-                mr.project_id, mr.iid
-            ))))
+            .send(self.http.get(self.mr_api(mr, "")).query(&[
+                ("include_diverged_commits_count", "true"),
+                ("include_rebase_in_progress", "true"),
+            ]))
             .await?;
-        let mut out = mr_from(&v, mr.project_id, &mr.project_path);
+        let project_id = v["project_id"].as_u64().unwrap_or(mr.project_id);
+        let mut out = mr_from(&v, project_id, &mr.project_path);
+        out.merge_trains = self.project_trains(project_id).await;
+        if out.merge_trains && out.state == "opened" {
+            out.train_status = self
+                .send(self.http.get(self.api(&format!(
+                    "projects/{project_id}/merge_trains/merge_requests/{}",
+                    mr.iid
+                ))))
+                .await
+                .ok()
+                .and_then(|t| t["status"].as_str().map(String::from))
+                .unwrap_or_default();
+        }
         // Approval rules need GitLab Premium; on Free this call can fail. Keep going.
         if let Ok(a) = self
             .send(self.http.get(self.api(&format!(
-                "projects/{}/merge_requests/{}/approvals",
-                mr.project_id, mr.iid
+                "projects/{project_id}/merge_requests/{}/approvals",
+                mr.iid
             ))))
             .await
         {
@@ -258,6 +457,101 @@ impl GitLab {
             out.approvals_required = a["approvals_required"].as_u64().unwrap_or(0) as u32;
         }
         Ok(out)
+    }
+}
+
+/// A job that made a pipeline fail.
+#[derive(Debug, Clone, Default)]
+pub struct FailedJob {
+    pub name: String,
+    pub stage: String,
+    pub web_url: String,
+    /// The end of the job log, without terminal color codes.
+    pub log: String,
+}
+
+/// The last `lines` lines of a job log (at most `max` bytes), without ANSI
+/// codes and GitLab's section markers.
+pub fn log_tail(log: &str, lines: usize, max: usize) -> String {
+    let mut clean = String::with_capacity(log.len());
+    let mut chars = log.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // ESC [ ... letter
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c != '\r' {
+            clean.push(c);
+        }
+    }
+    let kept: Vec<&str> = clean
+        .lines()
+        .filter(|l| !l.starts_with("section_start:") && !l.starts_with("section_end:") && !l.trim().is_empty())
+        .collect();
+    let mut out = kept[kept.len().saturating_sub(lines)..].join("\n");
+    if out.len() > max {
+        let mut cut = out.len() - max;
+        while !out.is_char_boundary(cut) {
+            cut += 1;
+        }
+        out = out[cut..].to_string();
+    }
+    out
+}
+
+/// Merge requests from a GitLab list, with their project path.
+fn list_mrs(v: &Value, keep: impl Fn(&Value) -> bool) -> Vec<MergeRequest> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| keep(m))
+        .map(|m| {
+            let path = m["references"]["full"]
+                .as_str()
+                .and_then(|r| r.split('!').next())
+                .unwrap_or_default()
+                .to_string();
+            mr_from(m, m["project_id"].as_u64().unwrap_or(0), &path)
+        })
+        .collect()
+}
+
+/// True when `text` names `key` as a whole word: "AP-12" is in
+/// "feature/AP-12-fix" but not in "AP-123".
+pub fn names_key(text: &str, key: &str) -> bool {
+    let (t, k) = (text.to_ascii_uppercase(), key.to_ascii_uppercase());
+    t.match_indices(&k).any(|(i, _)| {
+        let before = t[..i].chars().next_back();
+        let after = t[i + k.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// A clear message for a refused merge, rebase or train call.
+fn merge_error(e: anyhow::Error, what: &str) -> anyhow::Error {
+    let s = e.to_string();
+    let why = if s.contains("405") || s.contains("406") || s.contains("422") {
+        "GitLab says that it cannot do this now. Check the merge request in GitLab."
+    } else if s.contains("409") {
+        "The branch changed after Handoff read it. Wait for the next refresh, then try again."
+    } else if s.contains("401") || s.contains("403") {
+        "Your GitLab user does not have permission."
+    } else {
+        ""
+    };
+    if why.is_empty() {
+        anyhow!("Could not {what}. {s}")
+    } else {
+        anyhow!("Could not {what}. {why} ({s})")
     }
 }
 
@@ -284,10 +578,22 @@ fn mr_from(v: &Value, project_id: u64, project_path: &str) -> MergeRequest {
         has_conflicts: v["has_conflicts"].as_bool().unwrap_or(false),
         pipeline_status: pipe["status"].as_str().unwrap_or_default().to_string(),
         pipeline_url: pipe["web_url"].as_str().unwrap_or_default().to_string(),
+        pipeline_id: pipe["id"].as_u64().unwrap_or(0),
         approved_by: 0,
         approvals_required: 0,
         target_branch: s("target_branch"),
         source_branch: s("source_branch"),
+        sha: s("sha"),
+        behind: v["diverged_commits_count"].as_u64().unwrap_or(0) as u32,
+        rebase_in_progress: v["rebase_in_progress"].as_bool().unwrap_or(false),
+        merge_error: s("merge_error"),
+        auto_merge: v["merge_when_pipeline_succeeds"].as_bool().unwrap_or(false)
+            || v["auto_merge_enabled"].as_bool().unwrap_or(false),
+        // Only the single-MR call has `user`. Unknown: assume yes, GitLab still checks.
+        can_merge: v["user"]["can_merge"].as_bool().unwrap_or(true),
+        author: v["author"]["name"].as_str().unwrap_or_default().to_string(),
+        merge_trains: false,
+        train_status: String::new(),
     }
 }
 
@@ -315,6 +621,23 @@ mod tests {
             project_path("https://host.io/gitlab/team/app.git", "https://host.io/gitlab").as_deref(),
             Some("team/app")
         );
+    }
+
+    #[test]
+    fn job_log_tail_is_clean() {
+        let log = "section_start:1:x\r\n\u{1b}[32;1mok\u{1b}[0m\n\nline 2\nerror: boom\nsection_end:1:x\n";
+        assert_eq!(log_tail(log, 2, 100), "line 2\nerror: boom");
+        assert_eq!(log_tail(log, 10, 100), "ok\nline 2\nerror: boom");
+        assert_eq!(log_tail(log, 10, 4), "boom");
+    }
+
+    #[test]
+    fn key_must_be_a_whole_word() {
+        assert!(names_key("feature/AP-12-fix", "AP-12"));
+        assert!(names_key("ap-12: Fix it", "AP-12"));
+        assert!(!names_key("AP-123 Fix", "AP-12"));
+        assert!(!names_key("XAP-12", "AP-12"));
+        assert!(names_key("Fixes [AP-12]", "AP-12"));
     }
 
     #[test]

@@ -21,32 +21,54 @@ colors:
   success-fg: "#34d399"
   qa: "#8b5cf6"
 typography:
+  display:
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
+    fontSize: "19px"
+    fontWeight: 650
+    lineHeight: 1.3
+    letterSpacing: "-0.015em"
   title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
+    fontSize: "18px"
+    fontWeight: 650
+    lineHeight: 1.3
+    letterSpacing: "-0.015em"
+  section:
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
     fontSize: "16px"
-    fontWeight: 600
-    lineHeight: 1.35
+    fontWeight: 650
     letterSpacing: "-0.01em"
   headline:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
     fontSize: "14px"
     fontWeight: 600
-    letterSpacing: "-0.01em"
+    lineHeight: 1.38
+    letterSpacing: "-0.005em"
+  reading:
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1.6
   body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
     fontSize: "13px"
     fontWeight: 400
     lineHeight: 1.5
   label:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
     fontSize: "12px"
     fontWeight: 500
+  overline:
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
+    fontSize: "11px"
+    fontWeight: 650
+    letterSpacing: "0.06em"
   badge:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, Inter Variable, Segoe UI, system-ui, sans-serif"
     fontSize: "11px"
     fontWeight: 500
   code:
-    fontFamily: "ui-monospace, SF Mono, Menlo, Consolas, Liberation Mono, monospace"
+    fontFamily: "JetBrains Mono Variable, ui-monospace, SF Mono, Menlo, Consolas, monospace"
     fontSize: "12px"
 rounded:
   badge: "4px"
@@ -118,15 +140,28 @@ Muted text inside dialogs, menus and toasts uses `--text-muted-overlay`, solved 
 
 ## Typography
 
-One family: the system sans stack T3 Code uses (`--font-sans`; the user's T3 `fontFamilySans` wins when set). Mono only for branch names, paths, JQL and prompt templates, always with ligatures off, so `!=` and `>=` show as the user types them. Fixed px scale for dense UI: 16 / 14 / 13 / 12 / 11. Exceptions: the connect title (20px), the About mark (18px), and initials inside 18–22px tiles (9–9.5px, a glyph, not text to read). Times use the locale's hour without a leading zero ("8:05 AM"). Weights 400, 500 for labels and controls, 600 for titles. Tabular numerals for counts and times.
+Two families, both shipped in `ui/fonts` (SIL OFL 1.1), so Handoff looks the same on every machine. Sans: as in T3 Code, the Apple system font on macOS and Inter everywhere else (`--font-sans`). Inter comes first in the stack, because WebKit reads `-apple-system` as the system font on every OS; `data-os="mac"` puts SF first on macOS. Mono: JetBrains Mono, for ticket keys, branch names, paths, JQL and prompt templates, always with ligatures off, so `!=` and `>=` show as the user types them. The user's T3 `fontFamilySans` and `fontFamilyCode` win when set.
+
+Fixed px scale for dense UI. Contrast comes from size and weight, never from new colours:
+
+- 19px / 650: the ticket panel title.
+- 18px / 650: dialog titles.
+- 16px / 650: section headings in Settings.
+- 14px / 600: card titles, state card heads (650), lane names (13.5px / 650).
+- 14px / 400, line height 1.6 to 1.65: text you read: the description, comments, the agent's question.
+- 13px / 400: body, QA findings, state card text (line height 1.5 to 1.55).
+- 12px / 500: labels and controls; field labels 600.
+- 11px / 650, capitals, 0.06em: sidebar section labels. 11px / 500: badges.
+
+Exceptions: the connect title (20px), the About mark (18px), and initials inside 18–22px tiles (9–9.5px, a glyph, not text to read). With the panel docked, the lanes are narrow, so cards keep less padding and titles drop to 13.5px. Times use the locale's hour without a leading zero ("8:05 AM"). Weights 400, 500, 600 and 650 only. Tabular numerals for counts and times.
 
 ## Layout
 
-T3 Code's shell: a 256px sidebar (224px under 1100px wide) and a main area with a 52px top bar, then the filter bar. The sidebar lists **Needs you**, **Agents at work** and **Projects** (only with two or more projects), then status rows and the account at the bottom. The top bar shows "N need you" first (amber button: opens the ticket that waits longest).
+T3 Code's shell: a 256px sidebar (224px under 1100px wide) and a main area with a 52px top bar, then the filter bar. The sidebar lists **Needs you**, **Agents at work** and **Projects** (only with two or more projects), then the account at the bottom. There are no status rows: the Jira sync time and its reload button are at the end of the filter bar, and T3 Code or sync trouble shows as a banner over the board. The top bar shows "N need you" first (amber button: opens the ticket that waits longest).
 
-- Board: four columns at `minmax(248px, 1fr)` with 16px gaps and 20px side padding; `minmax(200px, 1fr)` under 1100px.
+- Board: one column per lane (`--lanes`, four built-in plus the user's) at `minmax(248px, 1fr)` with 16px gaps and 20px side padding; `minmax(200px, 1fr)` under 1100px. More lanes than fit scroll sideways. A 30px dashed **+** after the last lane adds one (hidden while the panel docks).
 - Sidebar: hides with the button at the left of the top bar or `Ctrl+B` (kept per viewer). Hidden, the top bar takes the search and Settings, as under 720px.
-- Ticket panel: always **under the filter bar**, so the filters stay in reach. Default 520px wide; the user drags its left edge (380px to the work area minus 240px, kept per viewer). It **docks** beside the board when the board keeps 660px (four `minmax(150px, 1fr)` columns, 10px gaps); then the selected card scrolls into view. Else it is a sheet over the board.
+- Ticket panel: always **under the filter bar**, so the filters stay in reach. Default 520px wide; the user drags its left edge (380px to the work area minus 240px, kept per viewer). It **docks** beside the board when the board keeps 150px per lane with 10px gaps (654px for four lanes); then the selected card scrolls into view. Else it is a sheet over the board.
 - Under 720px: no sidebar. The top bar takes the search and Settings and keeps the needs-you count. Each column is 85% wide and the board snaps between columns. The panel is full width.
 
 ## Elevation & Depth
@@ -145,7 +180,7 @@ Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status c
 - **Timeline**: 22px tinted icon dots on a 1px rail. Detail blocks have no border and a soft fill; long ones show 5 lines and **Show more**. Jira steps are quiet rows; several in a row fold into "N Jira updates". A path is one mono line with a copy button.
 - **Composer**: full only when the agent waits for an answer. In other quiet states a dashed row "Message the agent…" opens it, with one hint per state. Not on the Ticket tab. Sending clears and locks it; on an error the text comes back.
 - **Buttons that call the backend** show a spinner and cannot be clicked again until the call ends. Error toasts name the action: "Could not start QA for DEMO-4".
-- **Confirm dialog**: the app's own (never the webview's `confirm()`), with a `danger-outline` button for destructive actions. Dialogs with edits ask before they close.
+- **Confirm dialog**: the app's own (never the webview's `confirm()`), with a `danger-outline` button for destructive actions. Dialogs with edits ask before they close. A dialog with a form or a scrolling body has a × in its header and a line under the header; × does the same as Cancel.
 - **Toasts**: at most 3. A toast for a ticket that waits for you stays until a click, and the click opens the ticket. When the window is not in focus, the same goes to a desktop notification, and the window title shows the count, "(2) Handoff".
 - **Tabs**: T3 ToggleGroup (segmented, raised active item). A count pill shows the number of comments.
 - **Resize edge**: an 8px hit area on the panel's left edge; a 2px focus-colour line shows on hover, focus and drag. It is a `separator` with arrow keys.
@@ -154,7 +189,11 @@ Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status c
 - **Comment**: 22px initials avatar, name, "You" badge on your own, date; the body indented under the name; then quiet actions (Reply, Send to agent or Start agent with this; icon buttons for Copy, Open in Jira, Delete). The Jira comment box is the composer card with a reply chip; `Ctrl+Enter` posts, because Jira comments often have several lines.
 - **Prompt template editor** (Settings → Prompts): heading with a "Changed" badge and **Reset to default**; a row of mono placeholder chips (click inserts at the cursor, the tooltip says what it gives); a mono textarea; warnings in the warning tone under it (unknown placeholder, a missing part that Handoff adds); **Preview** shows the message for a real ticket in a code block, then the fixed part in a dashed, dimmed block, because the user cannot change it.
 - **Image viewer**: wide dialog, the image on a checkerboard, round previous and next buttons, "Open in image app" in the footer.
-- **Filter chips** (bar under the top bar): 28px, control radius, dashed border when off; solid border and neutral fill when on (not the accent: the accent means "an agent works"), with the value in the label ("Label: payments"). The Jira-query chips (Updated, Open sprints) come first, then a thin rule, then the board chips. While Jira loads again, the bar label says "Loading from Jira…". Each list chip opens a menu with check boxes and counts; "Updated" uses radio marks. "Clear all" shows when a filter or a search is on, and clears both. No match: one message over the whole board with **Clear search** / **Clear filters**.
+- **Filter chips** (bar under the top bar): 28px, control radius, dashed border when off; solid border and neutral fill when on (not the accent: the accent means "an agent works"), with the value in the label ("Label: payments"). The Jira-query chips (Updated, Open sprints) come first, then a thin rule, then the board chips. While Jira loads again, the bar label says "Loading from Jira…". Each list chip opens a menu with check boxes and counts; "Updated" uses radio marks. "Clear all" shows when a filter or a search is on, and clears both. No match: one message over the whole board with **Clear search** / **Clear filters**. The bar ends (right-aligned) with the Jira sync: "Synced 1m ago" in muted tabular numerals and a 26px refresh icon button; "Syncing…" with a spinner, or "Sync failed" in the error tone with the reason as a tooltip.
+- **Lane head**: lane icon (built-in lanes keep their colours; a user lane takes the icon of its first step, muted), name, count, then a ⋯ button that shows on hover or focus (always on touch). With the panel docked, the button floats over the end of the head, so a hidden button does not take the name's space. Its menu: Edit lane…, Move left, Move right, and Delete lane (user lanes only, with the confirm dialog). During a drag the head shows what a drop does for a card from the drag's lane: the first step that applies, plus "+ N more" ("Start an agent", "Run Notify team + 1 more", "Move to Blocked").
+- **Lane editor** (Settings → Board): one bordered block per lane: icon, name field, "Built-in" badge, move up/down and delete icon buttons; then the Jira statuses as removable chips with an "Add a status…" select (each choice says its current lane), a help line with the statuses that land here by the automatic rules; then a row of two: "A drop sets the status", "Label"; then **When a card enters, in order**: a numbered list of steps. Each step is a 1px-border row on the surface colour: number disc, icon, name, a kind badge for the user's actions, then Edit (user actions: opens Settings → Actions), up, down and remove icon buttons. Under it, "Only for cards from" with lane chips and a select ("Any lane" when empty), a comment field for the comment step, and one help line (a command or address in code style). An "Add a step…" select ends the list (Built-in, Your actions, New action…). Under the lanes, **Agent pipeline**: three lane selects (agent finishes, QA passes, QA fails; "Stay in its lane" turns a step off) and the QA rounds.
+- **Action editor** (Settings → Actions): the lane-editor block: kind icon, name field, "Runs in …" (muted, one line), delete. Then a three-way segmented kind control with icons (Agent, Shell command, Webhook) and the kind's fields. Code and JSON fields are mono. Placeholders and variables come from one "Insert a placeholder…" select at the right of the field label, not a row of chips. A secret value is a password field that says "Saved in the keyring" or "Not saved". Empty page: a dashed block with three examples and **Add action**.
+- **Lane actions** (ticket panel, Agent tab): a section under the timeline with a top rule and a "Lane actions" heading; the same timeline rows, newest first, last 8: state disc (run, pass, fail, wait), action name, time; then "Entered Blocked · Finished" or "Run by hand · Failed"; the result in a quote (mono for shell and webhook output, clamped when long); "Open the agent thread" for agents. Toasts: a failure always; a success only for an agent or a run by hand, because quick steps of a move would be noise.
 - **Merge request line**: merge icon, `!iid`, then state, pipeline and approvals, in the tone of the pipeline (run, pass, fail).
 - **Harness picker**: segmented buttons for the enabled harnesses, then **Other** (free text). Harnesses that are off show in one muted line under it. In the start dialog, **Runs on** is first, and a source line under it says which machine the list comes from, with **Read again**.
 - **Start dialog**: Runs on, harness, model, repository and the QA line fit without a scroll; **Instructions and branch** fold away. **Start agent** has the focus, so the fast path is drop → read → Enter. Start is off, with a reason, when T3 Code is not running or the machine does not answer. A start error shows above the footer.
@@ -172,7 +211,8 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 | Approval | Waits for approval in T3 Code |
 | QA off, agent done | Ready for QA |
 | QA passed | QA passed |
-| QA failed, rounds used up | QA failed · N findings |
+| You marked it done | Marked done |
+| QA failed, Handoff stopped | QA failed · N findings (the card says why it stopped) |
 | Error | Agent run failed |
 
 ## Accessibility

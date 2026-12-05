@@ -6,6 +6,20 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - When the agent finishes, the app moves the ticket to **QA** and starts a second agent that checks the first agent's branch.
 - When QA passes, the ticket goes to **Done** and gets a Jira comment with the QA summary and thread links.
 - When QA fails, the ticket goes back to **In Progress** and the findings go to the first agent. After the set number of rounds (default 2), the app stops and asks you.
+- **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Handoff takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. For work on a linked machine, the coordinator reads the thread there and reports its merge requests. For a ticket with no Handoff thread, Handoff searches GitLab for the ticket key in merge request titles and descriptions. With GitLab connected (Settings → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Handoff does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
+- **Mark as done** (on the state card when QA fails, or in the **⋯** menu) ends the QA rounds when you decide that the work is enough. The ticket goes to **Done**, and the open findings stay on the run as notes.
+- In the start dialog, **Open a draft merge request before QA** opens the merge request as a draft when the agent finishes. The fixes go to it, and it becomes ready when QA passes or you mark the ticket done. When it is off, the merge request opens after QA passes.
+
+## QA rounds that end
+
+QA rounds cost a developer turn and a QA turn each, so Handoff keeps them short:
+
+- **Only blockers go back.** QA gives each finding a severity, the ticket requirement it breaks, and its evidence. A blocker is a requirement that is not met, a bug the change causes, or failing tests. Everything else is minor: minor findings do not send the work back, and you read them as notes.
+- **Later rounds check less.** From round 2, QA checks only the last findings and the new commits since the commit it reviewed. A new blocker in code that did not change counts only for a crash, a freeze, data loss or a security hole.
+- **The developer can push back.** For each finding, the developer replies *fixed* or *won't fix* with a reason. QA sees the replies and can repeat a finding only with new evidence.
+- **You can push back too.** When QA fails and the ticket waits for you, click **Dismiss** under a finding and give a reason. A dismissed finding does not go back to the developer. The next QA round sees your reason, and if QA reports that finding again, Handoff keeps it as a note and does not send it back. Click **Undo** to take a dismissal back.
+- **The finding reviewer** (Settings → Agents, on by default, a small model) reads each blocker with the ticket and the evidence before it goes back. It sends it back, keeps it as a note, or drops it. If the reviewer fails, every blocker goes back.
+- **Handoff stops and asks you** when QA repeats a finding that the developer disputed, when most findings in a later round are new, or when the rounds are used up. A click on **Send findings back** after the last round asks you first.
 - When an agent asks a question, the card turns amber and goes to the top of its column. You answer it in the ticket panel or in T3 Code.
 
 ## When a ticket waits for you
@@ -54,11 +68,51 @@ The app reads who you are from the token (`/myself`). The board query defaults t
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
 
-## Columns
+## Lanes
 
-Each Jira status maps to a column. **Automatic** uses the status category, and statuses named like *QA*, *Review*, *Testing* or *Verify* go to QA. You can override each status in Settings → Columns.
+The board has four built-in lanes (To Do, In Progress, QA, Done), and you can add more. Set them up in **Settings → Board**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
 
-If the workflow has no QA status, the ticket stays In Progress in Jira and gets the label `agent-qa` (configurable). The board shows it in QA.
+Each lane has:
+
+| Setting | What it does |
+|---|---|
+| **Jira statuses** | The statuses the lane shows. A status in no lane goes to a built-in lane by its Jira category; statuses named like *QA*, *Review*, *Testing* or *Verify* go to QA. |
+| **A drop sets the status** | The Jira status Handoff sets when you drop a card on the lane. *Any status of this lane* uses the first one Jira allows. |
+| **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Handoff adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
+| **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
+
+Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that comes back from a QA lane to a lane that starts the agent only moves.
+
+### Your own actions
+
+**Settings → Actions** keeps your own actions. Add one to a lane with **Add a step…** in Settings → Board (or **New action…** there). The **⋯** menu of a ticket has **Run an action**, to run one now.
+
+| Kind | What it does |
+|---|---|
+| **Agent** | Starts a T3 Code agent with your prompt, in T3 Code's "No project". Handoff adds where the ticket's work is (branch, repository, worktree, merge request) and asks for a short summary. When the ticket's agent works on a linked machine, this agent works there too, through a coordinator. Optional: add the summary to the Jira ticket as a comment; **Readiness check** (see below). |
+| **Shell command** | Runs the command with `sh` on this machine. The ticket's values are in environment variables (`$HANDOFF_KEY`, `$HANDOFF_SUMMARY`, `$HANDOFF_URL`, `$HANDOFF_STATUS`, `$HANDOFF_LANE`, `$HANDOFF_FROM_LANE`, `$HANDOFF_BRANCH`, `$HANDOFF_WORKTREE`, `$HANDOFF_REPOSITORY`, `$HANDOFF_MR_URL`, `$HANDOFF_JSON` and more), not placeholders, so text from Jira cannot run as a command. The folder is the action's folder, else the agent's worktree on this machine, else your home folder. Exit code 0 means finished; a time limit (default 10 minutes) stops the command. |
+| **Webhook** | Sends a POST with JSON. An empty body sends Handoff's own JSON (`event`, `ticket`, `lane`, `fromLane`, `agent`). A body of your own can use placeholders; their values go in as JSON text. An optional secret header (for example `Authorization`) keeps its value in the system keyring. An answer other than 2xx means failed. |
+
+The placeholders are the prompt placeholders of the ticket (`{{key}}`, `{{summary}}`, `{{description}}` and more), plus `{{status}}`, `{{lane}}`, `{{from_lane}}`, `{{branch}}`, `{{base_branch}}`, `{{worktree}}`, `{{repository}}`, `{{machine}}`, `{{developer_summary}}`, `{{qa_summary}}` and `{{mr_url}}`.
+
+#### A triage lane before the work
+
+To stop agents from starting on tickets that do not have enough information, add a lane between To Do and In Progress (for example "Triage", with a Jira status such as "Selected for Development") and give it an agent action with **Readiness check** on. When a card enters the lane:
+
+- The agent reads the ticket and the code, and says if a developer agent can implement it now. If not, it lists the questions for the reporter.
+- The card shows **Ready to implement** or **Needs information**. The panel lists the questions, each with a field for your answer. If you know an answer, type it there: you do not have to go through Jira.
+- **Check again** saves your answers and runs the check again with them. **Start agent** saves them and opens the start dialog. **Ask the rest in Jira** adds only the questions with no answer as a comment. **Also add my answers to Jira as a comment** keeps a record in the ticket.
+- Your answers go to later checks and into the developer agent's instructions, under "Answers from the user".
+- The start dialog warns when questions have no answer. You can still start.
+- The result of each agent action of a lane before In Progress goes into the developer agent's instructions, under "Earlier findings", so the developer does not do the triage again.
+
+The lane does not start the developer agent: drag the card to In Progress when you agree. After a move, a toast says which agent steps started. If the board filter hides the ticket's new status, the card stays on the board until you change the filter, and the toast can add the status to the filter.
+
+The ticket panel's Agent tab lists the last runs under **Lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
+
+**Agent pipeline** (Settings → Board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Handoff also adds a Jira comment with the QA summary), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Handoff asks you** limits the rounds.
+
+Settings from older versions (column map, QA label, the Automation switches) become lanes the first time the new version starts.
 
 ## Filter tickets
 
@@ -71,6 +125,8 @@ The filter bar above the board narrows the tickets. Handoff saves the filter and
 | **Status, Type, Priority, Label, Component** | On the board, from the values of the loaded tickets |
 
 A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Jira.
+
+The end of the filter bar shows when Handoff last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so.
 
 ## Linked environments (other machines)
 
@@ -88,11 +144,31 @@ The start dialog then starts with a **Runs on** field. Choose the machine first:
 
 When you choose a linked environment, a coordinator thread starts on this machine. It finds the repository with `t3_project_list` there, starts the agent there with `t3_thread_launch` on a new worktree, waits for its result, and copies it back. Answers, QA findings and the push for the merge request go through the same coordinator. QA also runs there, on a worktree made from the agent's branch. The ticket panel links to the thread there (**Agent thread**, **QA thread**) and to the **Coordinator**.
 
+## Git
+
+**Settings → Git** has two settings:
+
+- **Branch prefix** (default `handoff/`). The name of a new agent branch is the prefix, the ticket key and the start of the summary, for example `handoff/pay-12-fix-refund-retries`. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a `/`, and characters that git does not allow become `-`. The page shows the next branch name. You can still change the name in the start dialog. Branches that exist keep their names.
+- **Add attribution** (off by default). On: Handoff names itself in its Jira comments ("QA passed (Handoff, round 1)", "Merge request (Handoff)") and in the merge request description ("Opened by Handoff"), and the agents can add their usual credit lines to commits and pull requests. Off: Handoff leaves its name out, and the implementation agent's instructions say not to add `Co-Authored-By` trailers, "Generated with" lines or agent names to commits and pull request text. The rule also applies to the fix turns in the same thread.
+
+## Web access
+
+**Settings → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Handoff window, so the window must stay open.
+
+- **Serve the board to browsers** turns the server on or off. Changes on this page apply at once, and Handoff starts the server again when it starts.
+- **Who can connect**: *This computer only* (`127.0.0.1`, the default) or *All networks of this computer* (`0.0.0.0`). **Port**: default 7437.
+- **Copy access link** copies `http://<address>:<port>/?token=…` for each address of this computer (the network address, the Tailscale address when there is one, and `127.0.0.1`). The link signs the browser in once, with a cookie; then the plain address works. The sign-in page also takes the link or the token.
+- **New token** signs out all browsers. Use it when a link went to the wrong person. The token is kept in the system keyring.
+
+**The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
+
+Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count.
+
 ## GitLab
 
 Connect GitLab in Settings → GitLab with its URL and a personal access token with the `api` scope. Handoff keeps the token in the system keyring.
 
-When **Open a merge request when QA passes** is on (Settings → Automation), or when you click **Open merge request** in the ticket panel:
+When a ticket enters a lane with the step **Open a merge request** (for example Done, after QA passes), or when you click **Open merge request** in the ticket panel:
 
 1. The implementation agent pushes its branch (`git push -u origin <branch>`) and reports the remote URL.
 2. Handoff finds the GitLab project from the remote URL, and opens a merge request to the base branch. The title is `KEY: summary`. The description has the ticket link and the agent and QA summaries. If an open MR for the branch exists, Handoff uses it.
@@ -117,7 +193,7 @@ The sidebar shows **Needs you** (questions, approvals, QA failures), **Agents at
 
 ## The ticket panel
 
-Drag the left edge of the panel to make it wider or narrower. Double-click the edge for the default width (520 px). Handoff keeps your width. When the board has space for four columns beside the panel, the panel docks beside the board, so the board stays in view. Else it opens over the board, under the filter bar. To give the board more space, hide the sidebar with the button at the left of the top bar, or with `Ctrl+B`.
+Drag the left edge of the panel to make it wider or narrower. Double-click the edge for the default width (520 px). Handoff keeps your width. When the board has space for its lanes beside the panel (150 px each), the panel docks beside the board, so the board stays in view. Else it opens over the board, under the filter bar. To give the board more space, hide the sidebar with the button at the left of the top bar, or with `Ctrl+B`.
 
 The top of the panel shows one card with the current state and the next step:
 
@@ -129,17 +205,17 @@ The top of the panel shows one card with the current state and the next step:
 | Approval needed | — | Open in T3 Code |
 | Implementation done, QA off | — | Start QA |
 | QA passed | Branch, or the merge request | Open merge request (with GitLab) |
-| QA failed after the last round | The open findings, as a list | Send findings back, Run QA again, Copy branch, Open worktree |
+| QA failed and Handoff stopped | Why it stopped, the findings with their evidence (each with Dismiss), the notes | Send findings back, Mark as done, Copy branch, Open worktree. When you dismiss all findings: Mark as done, Run QA again |
 | Error | One sentence; the raw error under **Details** | Ask for the result again, Start over |
 
-The links to Jira and to the T3 Code threads are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Start over with a new agent, Move to, Forget this run) are in the **⋯** menu.
+The links to Jira and to the T3 Code threads are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Forget this run) are in the **⋯** menu.
 
 The message box at the bottom shows in full only when the agent waits for your answer. In the other states, click **Message the agent…** to send it more work.
 
 The panel has three tabs:
 
 - **Agent**: the steps of the agent run.
-- **Ticket**: the Jira fields, the description with its images, and the attachments. Click an image to see it large (left and right arrow keys move between images). Other files open in their own app. Files that can run code (for example `.sh`, `.desktop`, `.exe`) are not opened: Handoff opens their folder.
+- **Ticket**: the Jira fields (with the reporter and the date the ticket was created; these also show under the title), the description with its images, and the attachments. Click an image to see it large (left and right arrow keys move between images). Other files open in their own app. Files that can run code (for example `.sh`, `.desktop`, `.exe`) are not opened: Handoff opens their folder.
 - **Comments**: all Jira comments, oldest first, with their images. For each comment:
   - **Reply**: the box at the bottom answers that comment and mentions its author, so Jira tells them.
   - **Send to agent**: the implementation agent gets the comment as more work, on the same branch. Not while an agent works.
@@ -180,8 +256,9 @@ T3 Code's MCP endpoint accepts only credentials that T3 Code gives to its own ag
 
 Every agent turn must return JSON that matches a schema (`src/prompts.rs`):
 
-- Implementation: `{ result: "done" | "needs_input", summary, question, repository, worktree, branch, base_branch }`
-- QA: `{ verdict: "pass" | "fail", summary, findings[] }`
+- Implementation: `{ result: "done" | "needs_input", summary, question, repository, worktree, branch, base_branch, replies[{ finding, status: "fixed" | "wont_fix", reason }] }`
+- QA: `{ verdict: "pass" | "fail", summary, reviewed_commit, findings[{ text, severity: "blocker" | "minor", requirement, evidence, repeat_of }] }`. Handoff decides the verdict from the blockers.
+- Finding reviewer: `{ decisions[{ finding, decision: "send" | "note" | "drop", reason }] }`
 
 The CLI has no `project list`, so the app reads projects from T3 Code's state database (`~/.t3/userdata/statev2.sqlite`) in read-only mode. Harnesses and models come from `~/.t3/userdata/model-manifest.json` and `settings.json`.
 
@@ -194,7 +271,8 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | File | What it does |
 |---|---|
 | `src/main.rs` | Tauri commands |
-| `src/engine.rs` | Workflow state machine, Jira column logic, background watcher and sync |
+| `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
+| `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |

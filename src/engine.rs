@@ -1,9 +1,10 @@
 //! The workflow: In Progress -> implementation agent -> QA agent -> Done,
 //! or back to the implementation agent with the QA findings.
 
-use crate::config::{BoardFilter, Column, Config, Harness, Vault, app_data_dir, write_atomic};
+use crate::actions::{self, ActionRun};
+use crate::config::{BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
-use crate::jira::{Jira, Me, Ticket};
+use crate::jira::{Jira, Me, Ticket, Transition};
 use crate::prompts;
 use crate::t3::{T3, ThreadState, TurnResult, TurnTarget};
 use anyhow::{Result, anyhow, bail};
@@ -111,7 +112,21 @@ pub struct Run {
     pub question: String,
     pub impl_summary: String,
     pub qa_summary: String,
+    /// The texts of the blockers that wait or went back (the UI shows these).
     pub findings: Vec<String>,
+    /// The same blockers with their proof and the developer's replies.
+    pub finding_info: Vec<prompts::Finding>,
+    /// Findings that do not go back: minor ones, and ones the reviewer kept
+    /// as a note or dropped. The user reads them.
+    pub notes: Vec<String>,
+    /// The commit the last QA round reviewed.
+    pub qa_commit: String,
+    /// Open a draft merge request when the agent finishes, before QA.
+    pub mr_early: bool,
+    /// The developer agent fixes the merge request: `pipeline` or `conflicts`. Empty: no fix.
+    pub fixing: String,
+    /// The phase to go back to when the fix is done. QA does not run again.
+    pub fix_from: Option<Phase>,
     pub events: Vec<Event>,
     pub pending: Option<Pending>,
     /// T3 `latestRunId` when the app last read a result from the waiting thread.
@@ -135,6 +150,15 @@ pub struct Run {
     /// "" | "pushing" | "error"
     pub mr_step: String,
     pub mr_error: String,
+    /// The Jira status the ticket had each time the pipeline put it in a
+    /// lane, by lane id. A later move to that lane tries this status first.
+    pub lane_status: BTreeMap<String, String>,
+    /// The lane the board shows while Jira cannot show it: the pipeline put
+    /// the card there, but Jira had no move to a status of that lane (for
+    /// example back from a review status). Only while the Jira status is
+    /// still `hold_status`; a status change in Jira wins.
+    pub hold_lane: String,
+    pub hold_status: String,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
     pub live: bool,
@@ -165,6 +189,12 @@ impl Default for Run {
             impl_summary: String::new(),
             qa_summary: String::new(),
             findings: vec![],
+            finding_info: vec![],
+            notes: vec![],
+            qa_commit: String::new(),
+            mr_early: false,
+            fixing: String::new(),
+            fix_from: None,
             events: vec![],
             pending: None,
             seen_run_id: String::new(),
@@ -179,6 +209,9 @@ impl Default for Run {
             mr: None,
             mr_step: String::new(),
             mr_error: String::new(),
+            lane_status: BTreeMap::new(),
+            hold_lane: String::new(),
+            hold_status: String::new(),
             live: false,
         }
     }
@@ -236,12 +269,16 @@ impl Run {
 pub struct BoardTicket {
     #[serde(flatten)]
     pub ticket: Ticket,
-    pub column: Column,
+    /// The lane id.
+    pub column: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Grows with each snapshot. The page drops a snapshot older than the one
+    /// it shows: a command's answer can arrive after a newer event.
+    pub seq: u64,
     pub connected: bool,
     pub cloud: bool,
     pub me: Option<Me>,
@@ -255,6 +292,10 @@ pub struct Snapshot {
     /// True until the saved Jira session is restored at startup.
     pub starting: bool,
     pub gitlab: Option<GitLabInfo>,
+    /// The lane step and custom action log, oldest first.
+    pub action_runs: Vec<ActionRun>,
+    /// Ticket key → its merge request: the run's, else one that GitLab search found.
+    pub mrs: BTreeMap<String, MergeRequest>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -276,10 +317,16 @@ pub struct DispatchRequest {
     pub implement: Harness,
     pub qa: Harness,
     pub qa_enabled: bool,
+    /// Open a draft merge request when the agent finishes, before QA.
+    #[serde(default)]
+    pub mr_early: bool,
     pub prompt: String,
     /// Linked T3 environment. Empty or None: this machine.
     #[serde(default)]
     pub environment_id: Option<String>,
+    /// The lane the ticket goes to. Empty or None: the lane where agents work.
+    #[serde(default)]
+    pub lane: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -307,6 +354,17 @@ pub struct Shared {
     pub gitlab: Mutex<Option<GitLab>>,
     pub gitlab_user: Mutex<Option<GlUser>>,
     pub gitlab_error: Mutex<Option<String>>,
+    pub action_runs: Mutex<Vec<ActionRun>>,
+    snapshot_seq: std::sync::atomic::AtomicU64,
+    /// Merge requests that GitLab search found for tickets with no MR on their run.
+    pub found_mrs: Mutex<BTreeMap<String, FoundMr>>,
+}
+
+/// The result of a GitLab search for a ticket's merge request.
+#[derive(Clone)]
+pub struct FoundMr {
+    pub mr: Option<MergeRequest>,
+    pub checked: std::time::Instant,
 }
 
 pub type S = Arc<Shared>;
@@ -331,6 +389,11 @@ impl Shared {
                 r.mr_step = "error".into();
                 r.mr_error = "Handoff stopped before the push finished. Try again.".into();
             }
+            // Runs from before thread links were made openable.
+            let env = r.environment_id.clone();
+            for t in [&mut r.remote_impl_thread, &mut r.remote_qa_thread].into_iter().flatten() {
+                t.link = thread_url(&t.link, &env, &t.id);
+            }
         }
         Self {
             app,
@@ -348,6 +411,9 @@ impl Shared {
             gitlab: Mutex::new(None),
             gitlab_user: Mutex::new(None),
             gitlab_error: Mutex::new(None),
+            action_runs: Mutex::new(actions::load_log()),
+            snapshot_seq: std::sync::atomic::AtomicU64::new(0),
+            found_mrs: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -364,24 +430,39 @@ impl Shared {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        // Taken first: the state read below is at least as new as the number.
+        let seq = self.snapshot_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let cfg = self.config();
-        let tickets = self
+        let live = self.live.lock().unwrap().clone();
+        let mut runs = self.runs.lock().unwrap().clone();
+        let tickets: Vec<BoardTicket> = self
             .tickets
             .lock()
             .unwrap()
             .iter()
             .map(|t| BoardTicket {
-                column: column_for(t, &cfg),
+                column: board_lane(t, runs.get(&t.key), &cfg),
                 ticket: t.clone(),
             })
             .collect();
-        let live = self.live.lock().unwrap().clone();
-        let mut runs = self.runs.lock().unwrap().clone();
         for (k, r) in runs.iter_mut() {
             r.live = live.contains(k);
         }
+        let mrs = {
+            let found = self.found_mrs.lock().unwrap();
+            tickets
+                .iter()
+                .filter_map(|t| {
+                    let key = &t.ticket.key;
+                    pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found.get(key).and_then(|f| f.mr.as_ref()))
+                        .map(|m| (key.clone(), m.clone()))
+                })
+                .collect()
+        };
         let jira = self.jira.lock().unwrap().clone();
         Snapshot {
+            seq,
+            mrs,
             connected: jira.is_some(),
             cloud: jira.map(|j| j.is_cloud()).unwrap_or(false),
             me: self.me.lock().unwrap().clone(),
@@ -401,11 +482,14 @@ impl Shared {
                     error: self.gitlab_error.lock().unwrap().clone(),
                 })
             },
+            action_runs: self.action_runs.lock().unwrap().clone(),
         }
     }
 
     pub fn emit(&self) {
-        let _ = self.app.emit("snapshot", self.snapshot());
+        let snap = self.snapshot();
+        crate::web::publish(&snap);
+        let _ = self.app.emit("snapshot", snap);
     }
 
     fn save_runs(&self) {
@@ -480,41 +564,120 @@ fn is_qa_name(name: &str) -> bool {
         || n.contains("validat")
 }
 
-fn auto_column(status: &str, category: &str) -> Column {
+/// The built-in lane for a status that no lane lists.
+fn auto_lane(status: &str, category: &str) -> &'static str {
     match category {
-        "done" => Column::Done,
-        "new" => Column::Todo,
-        _ if is_qa_name(status) => Column::Qa,
-        _ => Column::InProgress,
+        "done" => "done",
+        "new" => "todo",
+        _ if is_qa_name(status) => "qa",
+        _ => "inProgress",
     }
 }
 
-pub fn status_column(status: &str, category: &str, cfg: &Config) -> Column {
-    cfg.status_columns
-        .get(&status.to_lowercase())
-        .copied()
-        .unwrap_or_else(|| auto_column(status, category))
+/// The lane of a Jira status: the lane that lists it, else the automatic rules.
+pub fn status_lane(status: &str, category: &str, cfg: &Config) -> String {
+    cfg.lanes
+        .iter()
+        .find(|l| l.statuses.iter().any(|s| s.eq_ignore_ascii_case(status)))
+        .map_or_else(|| auto_lane(status, category).to_string(), |l| l.id.clone())
 }
 
-pub fn column_for(t: &Ticket, cfg: &Config) -> Column {
-    let col = status_column(&t.status, &t.status_category, cfg);
-    if col == Column::InProgress
-        && t.labels
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(&cfg.qa_label))
+/// The lane of a ticket. A lane label wins over the status, but not for a
+/// ticket that is done in Jira.
+pub fn lane_for(t: &Ticket, cfg: &Config) -> String {
+    if t.status_category != "done"
+        && let Some(l) = cfg.lanes.iter().find(|l| {
+            !l.label.is_empty() && t.labels.iter().any(|x| x.eq_ignore_ascii_case(&l.label))
+        })
     {
-        return Column::Qa;
+        return l.id.clone();
     }
-    col
+    status_lane(&t.status, &t.status_category, cfg)
 }
 
-fn column_name(c: Column) -> &'static str {
-    match c {
-        Column::Todo => "To Do",
-        Column::InProgress => "In Progress",
-        Column::Qa => "QA",
-        Column::Done => "Done",
+fn lane_name(cfg: &Config, id: &str) -> String {
+    cfg.lane(id).map_or_else(|| id.to_string(), |l| l.name.clone())
+}
+
+/// The lane where the board shows a ticket: the run's held lane while Jira
+/// still has the status it had when the hold started, else `lane_for`.
+pub fn board_lane(t: &Ticket, run: Option<&Run>, cfg: &Config) -> String {
+    match run {
+        Some(r)
+            if !r.hold_lane.is_empty()
+                && t.status_category != "done"
+                && r.hold_status.eq_ignore_ascii_case(&t.status)
+                && cfg.lane(&r.hold_lane).is_some() =>
+        {
+            r.hold_lane.clone()
+        }
+        _ => lane_for(t, cfg),
     }
+}
+
+/// The lane where the board shows the ticket now. Empty when the ticket is not on the board.
+pub fn ticket_lane(sh: &S, key: &str) -> String {
+    sh.ticket(key)
+        .map(|t| board_lane(&t, sh.get_run(key).as_ref(), &sh.config()))
+        .unwrap_or_default()
+}
+
+/// A status that parks a ticket (blocked, on hold, waiting for someone) or
+/// closes it without the work (rejected, cancelled). The pipeline never picks
+/// one of these by itself; a lane must list it.
+fn is_parking_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "block", "hold", "pending", "wait", "need", "paus", "reject", "rechaz", "cancel",
+        "duplicate", "won't", "wont", "invalid", "backlog", "future", "abandon", "declin",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+/// A status name that means the work is under way. The In Progress lane
+/// takes by its own rules only a status with such a name: in Jira, "in
+/// progress" is the category of nearly every status between To Do and Done.
+fn is_work_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["progress", "dev", "doing", "curso", "work", "implement", "coding", "build", "fix"]
+        .iter()
+        .any(|w| n.contains(w))
+}
+
+/// The best Jira transition to put a ticket in `lane`, best first:
+/// 1. the lane's drop status;
+/// 2. the status the ticket had the last time the pipeline put it in this lane;
+/// 3. a status that the lane lists;
+/// 4. a status that falls in the lane by the automatic rules, but not a
+///    parking status, and for the In Progress lane only a work name.
+fn pick_transition<'a>(
+    transitions: &'a [Transition],
+    lane: &Lane,
+    remembered: &str,
+    cfg: &Config,
+) -> Option<&'a Transition> {
+    let is = |t: &Transition, s: &str| !s.is_empty() && t.to_status.eq_ignore_ascii_case(s);
+    transitions
+        .iter()
+        .find(|t| is(t, &lane.drop_status))
+        .or_else(|| transitions.iter().find(|t| is(t, remembered)))
+        .or_else(|| transitions.iter().find(|t| lane.statuses.iter().any(|s| is(t, s))))
+        .or_else(|| {
+            let auto = |t: &&Transition| {
+                status_lane(&t.to_status, &t.to_category, cfg) == lane.id
+                    && !is_parking_name(&t.to_status)
+            };
+            let named = |t: &&Transition| {
+                t.to_status.eq_ignore_ascii_case(&lane.name) || is_work_name(&t.to_status)
+            };
+            let in_progress = lane.id == "inProgress";
+            transitions
+                .iter()
+                .filter(auto)
+                .find(named)
+                .or_else(|| transitions.iter().filter(auto).find(|_| !in_progress))
+        })
 }
 
 // ---------------------------------------------------------------- Jira sync
@@ -614,7 +777,13 @@ pub async fn connect_gitlab(sh: &S, url: &str, token: &str) -> Result<()> {
     *sh.gitlab.lock().unwrap() = Some(gl);
     *sh.gitlab_user.lock().unwrap() = Some(user);
     *sh.gitlab_error.lock().unwrap() = None;
+    sh.found_mrs.lock().unwrap().clear();
     sh.emit();
+    let sh2 = sh.clone();
+    tauri::async_runtime::spawn(async move {
+        refresh_mrs(&sh2).await;
+        discover_mrs(&sh2).await;
+    });
     Ok(())
 }
 
@@ -648,6 +817,7 @@ pub fn disconnect_gitlab(sh: &S) {
     *sh.gitlab.lock().unwrap() = None;
     *sh.gitlab_user.lock().unwrap() = None;
     *sh.gitlab_error.lock().unwrap() = None;
+    sh.found_mrs.lock().unwrap().clear();
     sh.emit();
 }
 
@@ -709,118 +879,293 @@ async fn refresh_ticket(sh: &S, key: &str) {
     sh.emit();
 }
 
-/// Moves a Jira ticket to the given board column. Returns a short description
-/// of what changed in Jira.
-pub async fn move_to(sh: &S, key: &str, target: Column) -> Result<String> {
+/// Moves a Jira ticket to the given lane. Returns a short description of what
+/// changed in Jira. It runs no lane action (see `enter_lane`).
+pub async fn move_to(sh: &S, key: &str, target: &str) -> Result<String> {
+    let m = move_jira(sh, key, target, false).await?;
+    Ok(m.text)
+}
+
+/// What a move did in Jira. `problem` is set only for a pipeline move that
+/// could not change the status: the labels are right, but the status is not.
+struct Moved {
+    text: String,
+    problem: Option<String>,
+}
+
+/// Moves the ticket in Jira. A move by the user (`pipeline` false) fails when
+/// Jira has no move to the lane. A pipeline move goes on: it still fixes the
+/// lane labels, and the caller holds the card in the lane on the board.
+async fn move_jira(sh: &S, key: &str, target: &str, pipeline: bool) -> Result<Moved> {
     let jira = sh.jira()?;
     let cfg = sh.config();
+    let lane = cfg
+        .lane(target)
+        .cloned()
+        .ok_or_else(|| anyhow!("The board has no lane \"{target}\"."))?;
     let ticket = match sh.ticket(key) {
         Some(t) => t,
         None => jira.issue(key).await?,
     };
-    let has_label = ticket
-        .labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(&cfg.qa_label));
-    let current = status_column(&ticket.status, &ticket.status_category, &cfg);
+    let remembered = |lane: &str| {
+        sh.get_run(key)
+            .and_then(|r| r.lane_status.get(lane).cloned())
+            .unwrap_or_default()
+    };
+    let current = status_lane(&ticket.status, &ticket.status_category, &cfg);
     let mut done = Vec::new();
+    let mut problem = None;
 
     if current != target {
         let transitions = jira.transitions(key).await?;
-        let pick = transitions
-            .iter()
-            .find(|t| status_column(&t.to_status, &t.to_category, &cfg) == target);
+        let pick = pick_transition(&transitions, &lane, &remembered(target), &cfg).or_else(|| {
+            // QA with no QA status: reach In Progress first, then the label marks QA.
+            if target == "qa" && !lane.label.is_empty() && current != "inProgress" {
+                let ip = cfg.lane("inProgress")?;
+                pick_transition(&transitions, ip, &remembered("inProgress"), &cfg)
+            } else {
+                None
+            }
+        });
         match pick {
-            Some(t) => {
-                jira.do_transition(key, &t.id).await?;
-                done.push(format!("{} → {}", ticket.status, t.to_status));
-            }
-            None if target == Column::Qa && current == Column::InProgress => {
-                // No QA status in this workflow: use the label (below).
-            }
-            None if target == Column::Qa => {
-                // Try to reach In Progress first, then mark with the label.
-                let ip = transitions
-                    .iter()
-                    .find(|t| {
-                        status_column(&t.to_status, &t.to_category, &cfg) == Column::InProgress
-                    })
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "Jira has no transition from \"{}\" to a QA or In Progress status.",
-                            ticket.status
-                        )
-                    })?;
-                jira.do_transition(key, &ip.id).await?;
-                done.push(format!("{} → {}", ticket.status, ip.to_status));
-            }
+            Some(t) => match jira.do_transition(key, &t.id).await {
+                Ok(()) => done.push(format!("{} → {}", ticket.status, t.to_status)),
+                Err(e) if pipeline => {
+                    problem = Some(format!("Jira refused the move {} → {}: {e}", ticket.status, t.to_status));
+                }
+                Err(e) => return Err(e),
+            },
+            // No status for this lane: the lane label marks it (below).
+            None if !lane.label.is_empty() => {}
             None => {
                 let names: Vec<_> = transitions.iter().map(|t| t.to_status.clone()).collect();
-                bail!(
-                    "Jira has no transition from \"{}\" to a {} status. Allowed: {}. Map statuses in Settings → Columns.",
+                let why = format!(
+                    "Jira has no transition from \"{}\" to a status of the {} lane. Allowed: {}. Add the status to the lane in Settings → Board.",
                     ticket.status,
-                    column_name(target),
-                    if names.is_empty() {
-                        "none".into()
-                    } else {
-                        names.join(", ")
-                    }
+                    lane.name,
+                    if names.is_empty() { "none".into() } else { names.join(", ") }
                 );
+                if !pipeline {
+                    bail!(why);
+                }
+                problem = Some(why);
             }
         }
     }
 
-    // The QA label marks QA when the workflow has no QA status.
+    // Lane labels: the target lane's label when Jira has no status for it,
+    // and no label of another lane.
     let after = jira.issue(key).await.ok();
-    let after_col = after
+    let after_lane = after
         .as_ref()
-        .map(|t| status_column(&t.status, &t.status_category, &cfg))
-        .unwrap_or(target);
-    let want_label = target == Column::Qa && after_col == Column::InProgress;
-    if want_label && !has_label {
-        jira.set_label(key, &cfg.qa_label, true).await?;
-        done.push(format!("added label {}", cfg.qa_label));
-    } else if !want_label && has_label {
-        jira.set_label(key, &cfg.qa_label, false).await?;
-        done.push(format!("removed label {}", cfg.qa_label));
+        .map(|t| status_lane(&t.status, &t.status_category, &cfg))
+        .unwrap_or_else(|| target.to_string());
+    let labels = after.as_ref().map_or(&ticket.labels, |t| &t.labels);
+    for l in cfg.lanes.iter().filter(|l| !l.label.is_empty()) {
+        let has = labels.iter().any(|x| x.eq_ignore_ascii_case(&l.label));
+        let want = l.id == target && after_lane != target;
+        if want && !has {
+            jira.set_label(key, &l.label, true).await?;
+            done.push(format!("added label {}", l.label));
+        } else if !want && has {
+            jira.set_label(key, &l.label, false).await?;
+            done.push(format!("removed label {}", l.label));
+        }
     }
     refresh_ticket(sh, key).await;
-    Ok(if done.is_empty() {
-        format!("already in {}", column_name(target))
+    let text = if done.is_empty() && problem.is_none() {
+        format!("already in {}", lane.name)
     } else {
         done.join(", ")
-    })
+    };
+    Ok(Moved { text, problem })
 }
 
-/// Moves the ticket and records the result as a run event.
-async fn move_and_log(sh: &S, key: &str, target: Column) {
-    let res = move_to(sh, key, target).await;
-    sh.update(key, |r| match res {
-        Ok(what) => {
-            r.event("jira", format!("Jira: {what}"));
+/// `move_jira` for the agent pipeline. Records the result as run events and
+/// returns the lane the card came from, for `after_steps`.
+///
+/// When Jira cannot show the lane (no move from the current status, or Jira
+/// refused it), the board holds the card in the lane while the Jira status
+/// stays as it is: the card shows where the agent works.
+async fn arrive(sh: &S, key: &str, target: &str) -> String {
+    let from = ticket_lane(sh, key);
+    let res = move_jira(sh, key, target, true).await;
+    let cfg = sh.config();
+    let name = lane_name(&cfg, target);
+    let ticket = sh.ticket(key);
+    let reached = ticket.as_ref().is_some_and(|t| lane_for(t, &cfg) == target);
+    sh.update(key, |r| {
+        match &res {
+            Ok(m) => {
+                if !m.text.is_empty() {
+                    r.event("jira", format!("Jira: {}", m.text));
+                }
+                if let Some(p) = &m.problem {
+                    let status = ticket.as_ref().map_or("", |t| t.status.as_str());
+                    r.event("jira", format!("Jira stays in {status}; the board shows the card in {name}"))
+                        .detail = p.clone();
+                }
+            }
+            Err(e) => {
+                r.event("error", format!("Could not move the ticket to {name} in Jira"))
+                    .detail = e.to_string();
+            }
         }
-        Err(e) => {
-            r.event(
-                "error",
-                format!(
-                    "Could not move the ticket to {} in Jira",
-                    column_name(target)
-                ),
-            )
-            .detail = e.to_string();
+        match &ticket {
+            Some(t) if reached => {
+                r.lane_status.insert(target.to_string(), t.status.clone());
+                r.hold_lane.clear();
+                r.hold_status.clear();
+            }
+            Some(t) => {
+                r.hold_lane = target.to_string();
+                r.hold_status = t.status.clone();
+            }
+            None => {}
+        }
+    });
+    from
+}
+
+fn is_start(s: &LaneStep) -> bool {
+    s.action == step::START_AGENT || s.action == step::START_QA
+}
+
+/// True when the lane starts the agent or QA (`what`) for a card from `from`.
+fn lane_starts(cfg: &Config, lane: &str, from: &str, what: &str) -> bool {
+    cfg.lane(lane).is_some_and(|l| l.steps_from(from).iter().any(|s| s.action == what))
+}
+
+/// A card dropped on a lane (or moved with "Move to"): move the ticket in
+/// Jira, then run the lane's steps for a card from its lane. The start dialog
+/// for "Start agent" is the page's job; here that step only sends waiting QA
+/// findings back.
+pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<()> {
+    let cfg = sh.config();
+    if cfg.lane(lane_id).is_none() {
+        bail!("The board has no lane \"{lane_id}\".");
+    }
+    let from = ticket_lane(sh, key);
+    let run = sh.get_run(key);
+    let idle = !sh.is_live(key);
+    if idle
+        && lane_starts(&cfg, lane_id, &from, step::START_QA)
+        && run.as_ref().is_some_and(|r| {
+            r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty()) && r.phase != Phase::Passed
+        })
+    {
+        return start_qa_in(sh, key, lane_id).await;
+    }
+    if idle
+        && lane_starts(&cfg, lane_id, &from, step::START_AGENT)
+        && run
+            .as_ref()
+            .is_some_and(|r| !r.findings.is_empty() && r.phase == Phase::NeedsYou)
+    {
+        send_back_in(sh, key, lane_id).await;
+        return Ok(());
+    }
+    move_to(sh, key, lane_id).await?;
+    sh.update(key, |r| {
+        r.hold_lane.clear();
+        r.hold_status.clear();
+    });
+    after_steps(sh, key, lane_id, &from);
+    Ok(())
+}
+
+/// Runs the lane's other steps (merge request, comment, custom actions) for a
+/// card that came from `from`, one after the other, in the background. Each
+/// step runs also when the one before it failed. Results go in the action log.
+pub fn after_steps(sh: &S, key: &str, lane_id: &str, from: &str) {
+    if from == lane_id {
+        return;
+    }
+    let cfg = sh.config();
+    let Some(lane) = cfg.lane(lane_id).cloned() else { return };
+    let steps: Vec<LaneStep> = lane.steps_from(from).into_iter().filter(|s| !is_start(s)).collect();
+    if steps.is_empty() {
+        return;
+    }
+    let mv = actions::Moving {
+        by_hand: false,
+        lane: lane.name.clone(),
+        from: if from.is_empty() { String::new() } else { lane_name(&cfg, from) },
+    };
+    let (sh, key) = (sh.clone(), key.to_string());
+    tauri::async_runtime::spawn(async move {
+        for s in steps {
+            match s.action.as_str() {
+                step::OPEN_MR => {
+                    let run = sh.get_run(&key);
+                    let open = run.as_ref().is_some_and(|r| r.mr.as_ref().is_some_and(|m| m.state == "opened"));
+                    if run.is_some() && !sh.is_live(&key) && !open {
+                        request_mr(&sh, &key).await;
+                    }
+                }
+                step::COMMENT => {
+                    if !s.comment.is_empty() {
+                        actions::comment(&sh, &key, &s.comment, &mv).await;
+                    }
+                }
+                id => {
+                    if let Some(a) = sh.config().action(id).cloned() {
+                        actions::run(&sh, &key, &a, &mv).await;
+                    }
+                }
+            }
         }
     });
 }
 
 // ---------------------------------------------------------------- dispatch
 
+/// The newest finished result of each agent action for the ticket, oldest
+/// first: what a triage (or another agent) found before the developer starts.
+/// Only readiness checks and actions of lanes before In Progress count: the
+/// steps after the work (for example release notes) are not about the plan.
+fn earlier_findings(sh: &S, key: &str) -> Vec<(String, String, String)> {
+    let cfg = sh.config();
+    let start = cfg.lanes.iter().position(|l| l.id == "inProgress").unwrap_or(usize::MAX);
+    let before = |name: &str| cfg.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
+    let log = sh.action_runs.lock().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<(String, String, String)> = log
+        .iter()
+        .rev()
+        .filter(|r| r.key == key && r.kind == "agent" && r.state == "ok" && !r.detail.trim().is_empty())
+        .filter(|r| r.ready.is_some() || before(&r.lane))
+        .filter(|r| seen.insert(r.action.clone()))
+        .map(|r| {
+            let mut detail = r.detail.clone();
+            // Answered questions go in "Answers from the user"; here only the open ones.
+            let open: Vec<&String> = r
+                .missing
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| r.answers.get(*i).is_none_or(|a| a.trim().is_empty()))
+                .map(|(_, m)| m)
+                .collect();
+            if !open.is_empty() {
+                detail.push_str("\n\nIt found these open questions:\n");
+                detail.push_str(&open.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n"));
+            }
+            (r.name.clone(), r.finished.get(..10).unwrap_or(&r.finished).to_string(), detail)
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 pub async fn draft(sh: &S, key: &str) -> Result<Draft> {
     let jira = sh.jira()?;
     let ticket = jira.issue(key).await?;
     let comments = jira.comments(key, 5).await.unwrap_or_default();
-    let branch = prompts::branch_name(&ticket.key, &ticket.summary);
+    let branch = prompts::branch_name(&sh.config().git.branch_prefix, &ticket.key, &ticket.summary);
     Ok(Draft {
-        prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement),
+        prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
+            + &prompts::earlier_findings(&earlier_findings(sh, key))
+            + &prompts::answers_block(&crate::actions::user_answers(sh, key)),
         branch,
     })
 }
@@ -858,7 +1203,7 @@ async fn unique_branch(root: &str, wanted: &str) -> String {
 
 /// The local harness for a run's coordinator. Runs from before this field
 /// existed used the implementation harness; they get the default now.
-fn coordinator_of(sh: &S, run: &Run) -> Harness {
+pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
     if run.coordinator.provider.is_empty() {
         sh.config.lock().unwrap().agents.coordinator.clone()
     } else {
@@ -901,6 +1246,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
     let coordinator = {
         let mut cfg = sh.config.lock().unwrap();
         cfg.last_environment_id = env_id.clone().unwrap_or_default();
+        cfg.last_mr_early = req.mr_early;
         if let Some(id) = &env_id {
             cfg.remote_agents.insert(
                 id.clone(),
@@ -944,6 +1290,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             implement: req.implement.clone(),
             qa: req.qa.clone(),
             qa_enabled: req.qa_enabled,
+            mr_early: req.mr_early,
             auto_repo: true,
             environment_id: env.id.clone(),
             environment_label: label.clone(),
@@ -961,7 +1308,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let message = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &wanted)
+            prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
         );
         let prompt = prompts::remote_implement(
             &prompts::Remote {
@@ -1017,6 +1364,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             implement: req.implement.clone(),
             qa: req.qa.clone(),
             qa_enabled: req.qa_enabled,
+            mr_early: req.mr_early,
             ..Default::default()
         };
         run.event(
@@ -1033,7 +1381,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &branch)
+            prompts::workflow_in_project(&req.key, &branch, sh.config().git.attribution)
         );
         let target = TurnTarget::Start {
             project_id: project.id.clone(),
@@ -1059,6 +1407,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             implement: req.implement.clone(),
             qa: req.qa.clone(),
             qa_enabled: req.qa_enabled,
+            mr_early: req.mr_early,
             auto_repo: true,
             ..Default::default()
         };
@@ -1073,7 +1422,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted)
+            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution)
         );
         let target = TurnTarget::Start {
             project_id: no_project,
@@ -1095,7 +1444,15 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
 
     let sh2 = sh.clone();
     let key = req.key.clone();
-    tauri::async_runtime::spawn(async move { move_and_log(&sh2, &key, Column::InProgress).await });
+    let lane = req
+        .lane
+        .clone()
+        .filter(|l| sh.config().lane(l).is_some())
+        .unwrap_or_else(|| sh.config().agent_lane());
+    tauri::async_runtime::spawn(async move {
+        let from = arrive(&sh2, &key, &lane).await;
+        after_steps(&sh2, &key, &lane, &from);
+    });
     Ok(())
 }
 
@@ -1333,16 +1690,115 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
             if !tid.is_empty() {
                 let t = r.remote_thread_mut(agent).get_or_insert_with(ThreadRef::default);
                 t.id = tid.clone();
-                if !link.is_empty() {
-                    t.link = link.clone();
+                let env = r.environment_id.clone();
+                let url = thread_url(&link, &env, &tid);
+                if !url.is_empty() {
+                    r.remote_thread_mut(agent).as_mut().unwrap().link = url;
                 }
             }
         });
+        // The thread there links its merge requests; the coordinator copies them.
+        let prs: Vec<crate::t3::ThreadPr> = out["remote_merge_requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| crate::t3::ThreadPr {
+                host: String::new(),
+                repository: str_field(p, "repository"),
+                number: p["number"].as_u64().unwrap_or(0),
+                url: str_field(p, "url"),
+                state: str_field(p, "state"),
+            })
+            .filter(|p| p.number > 0 && !p.repository.is_empty() && !p.url.is_empty())
+            .collect();
+        if !prs.is_empty() {
+            adopt_thread_mrs(sh, key, prs).await;
+        }
     }
     match agent {
         Agent::Implement => on_impl_result(sh, key, &out, &res.reply).await,
         Agent::Qa => on_qa_result(sh, key, &out, &res.reply).await,
     }
+}
+
+/// T3 Code's hosted app. Its thread links open the thread in the desktop app
+/// or in a browser, so they work outside T3 Code.
+const HOSTED_APP: &str = "https://app.t3.codes";
+
+/// An openable web link to a T3 thread. Agents give `t3-thread://v2/<env>/<id>`
+/// links, often as Markdown (`[title](link)`); only T3 Code's own chat can open
+/// those. Turn them into T3's hosted link, the one "Copy thread" copies.
+/// A web link stays as it is. Empty when there is not enough to make a link.
+pub fn thread_url(link: &str, environment_id: &str, thread_id: &str) -> String {
+    let link = link.trim();
+    // `[title](href)` or `<href>`: take the href.
+    let href = if let Some(open) = link.rfind("](") {
+        link[open + 2..].trim_end_matches(')').trim_start_matches('<').trim_end_matches('>')
+    } else {
+        link.trim_start_matches('<').trim_end_matches('>')
+    };
+    if href.starts_with("https://") || href.starts_with("http://") {
+        return href.to_string();
+    }
+    let (env, id) = if let Some(path) = href.strip_prefix("t3-thread://v2/") {
+        match path.split_once('/') {
+            Some((e, i)) => (e.to_string(), i.to_string()),
+            None => (String::new(), String::new()),
+        }
+    } else if let Some(id) = href.strip_prefix("t3-thread://v1/") {
+        (environment_id.to_string(), id.to_string())
+    } else {
+        (environment_id.to_string(), thread_id.to_string())
+    };
+    if env.is_empty() || id.is_empty() {
+        return String::new();
+    }
+    let seg = |s: &str| uri_component(&percent_decode(s));
+    format!("{HOSTED_APP}/threads/{}/{}", seg(&env), seg(&id))
+}
+
+/// The T3 Code desktop link for a hosted thread link: `t3code://threads/<env>/<id>`.
+/// The system gives this scheme to the T3 Code app, so the thread opens there,
+/// not in a browser. None for any other link.
+pub fn thread_app_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix(HOSTED_APP)?.strip_prefix("/threads/")?;
+    let (env, id) = rest.trim_end_matches('/').split_once('/')?;
+    let ok = |s: &str| !s.is_empty() && !s.contains(['/', '?', '#']);
+    (ok(env) && ok(id)).then(|| format!("t3code://threads/{env}/{id}"))
+}
+
+/// JavaScript's `encodeURIComponent`, which T3 uses for link segments.
+pub fn uri_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn str_field(v: &Value, k: &str) -> String {
@@ -1385,6 +1841,29 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
                 r.base_branch = base.clone();
             }
         }
+        // The developer's reply to each finding of the last round.
+        let mut disputed = 0;
+        for item in out["replies"].as_array().into_iter().flatten() {
+            let n = item["finding"].as_u64().unwrap_or(0) as usize;
+            let Some(f) = n.checked_sub(1).and_then(|i| r.finding_info.get_mut(i)) else { continue };
+            let reason = item["reason"].as_str().unwrap_or_default().trim();
+            f.reply = if item["status"].as_str() == Some("wont_fix") {
+                disputed += 1;
+                format!("won't fix: {}", if reason.is_empty() { "no reason given" } else { reason })
+            } else {
+                "fixed".into()
+            };
+        }
+        if disputed > 0 {
+            let items: Vec<String> = r
+                .finding_info
+                .iter()
+                .filter(|f| f.reply.starts_with("won't fix"))
+                .map(|f| format!("{} → {}", f.text, f.reply))
+                .collect();
+            let e = r.event("info", format!("The developer disputes {disputed} finding{}", if disputed == 1 { "" } else { "s" }));
+            e.items = items;
+        }
     });
     if result != "done" {
         let q = if !question.is_empty() {
@@ -1402,28 +1881,74 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         });
         return;
     }
+    // A fix of the merge request: back to where the run was, with no QA.
+    if let Some(run) = sh.get_run(key).filter(|r| !r.fixing.is_empty()) {
+        let text = if run.fixing == "conflicts" {
+            "The agent fixed the merge conflicts"
+        } else {
+            "The agent fixed the pipeline"
+        };
+        sh.update(key, |r| {
+            r.fixing.clear();
+            let back = r.fix_from.take().unwrap_or(Phase::Passed);
+            r.set_phase(back);
+            r.event("done", text).detail = summary.clone();
+        });
+        if let (Ok(gl), Some(mr)) = (sh.gitlab(), ticket_mr(sh, key))
+            && let Ok(new) = gl.refresh(&mr).await
+        {
+            store_mr(sh, key, new);
+        }
+        return;
+    }
     let cfg = sh.config();
-    let start_qa_now = sh
+    // The pipeline's next lane. A lane that starts QA needs QA on for this run.
+    let next = cfg.lane(&cfg.automation.after_agent).cloned();
+    let here = ticket_lane(sh, key);
+    let starts_qa = next.as_ref().is_some_and(|l| lane_starts(&cfg, &l.id, &here, step::START_QA));
+    let go = sh
         .update(key, |r| {
             r.impl_summary = summary.clone();
             r.question.clear();
             r.event("done", "Implementation finished").detail = summary.clone();
-            let go = r.qa_enabled && cfg.automation.move_to_qa;
-            if !go {
+            let qa = starts_qa;
+            let go = next.is_some() && (!qa || r.qa_enabled);
+            if !(go && qa) {
                 r.set_phase(Phase::ImplDone);
             }
             go
         })
         .unwrap_or(false);
-    if start_qa_now && let Err(e) = start_qa(sh, key).await {
-        sh.update(key, |r| {
-            r.set_phase(Phase::Failed);
-            r.event("error", "Could not start the QA agent").detail = e.to_string();
-        });
+    // A draft merge request as soon as the work exists, when the start dialog
+    // asked for one. Later rounds push to it (see `findings_message`).
+    if let Some(r) = sh.get_run(key)
+        && r.mr_early
+        && r.mr.is_none()
+        && r.round == 1
+    {
+        request_mr(sh, key).await;
+    }
+    let Some(lane) = next.filter(|_| go) else { return };
+    if starts_qa {
+        if let Err(e) = start_qa_in(sh, key, &lane.id).await {
+            sh.update(key, |r| {
+                r.set_phase(Phase::Failed);
+                r.event("error", "Could not start the QA agent").detail = e.to_string();
+            });
+        }
+    } else {
+        let from = arrive(sh, key, &lane.id).await;
+        after_steps(sh, key, &lane.id, &from);
     }
 }
 
+/// Starts QA in the lane that starts QA.
 pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
+    let lane = sh.config().qa_lane();
+    start_qa_in(sh, key, &lane).await
+}
+
+async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     let run = sh
         .get_run(key)
         .ok_or_else(|| anyhow!("No agent run for {key}."))?;
@@ -1455,6 +1980,12 @@ pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
     } else {
         run.base_branch.clone()
     };
+    // Runs from before findings had proof: only the texts.
+    let previous: Vec<prompts::Finding> = if run.finding_info.is_empty() {
+        run.findings.iter().map(|t| prompts::Finding { text: t.clone(), ..Default::default() }).collect()
+    } else {
+        run.finding_info.clone()
+    };
     let ctx = prompts::QaContext {
         ticket: &ticket,
         comments: &comments,
@@ -1463,7 +1994,8 @@ pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
         impl_worktree: &impl_thread.worktree_path,
         impl_summary: &run.impl_summary,
         round: run.round,
-        previous_findings: &run.findings,
+        previous_findings: &previous,
+        last_reviewed: &run.qa_commit,
         // Remote QA gets a T3 worktree from the branch, like a pinned project.
         own_worktree_from: if run.auto_repo && !run.is_remote() {
             &run.project_root
@@ -1525,7 +2057,8 @@ pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
         branch,
     };
     spawn_turn(sh.clone(), key.to_string(), Agent::Qa, target, prompt);
-    move_and_log(sh, key, Column::Qa).await;
+    let from = arrive(sh, key, lane).await;
+    after_steps(sh, key, lane, &from);
     Ok(())
 }
 
@@ -1539,113 +2072,350 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
             s
         }
     };
-    let findings: Vec<String> = out["findings"]
+    let commit = str_field(out, "reviewed_commit");
+    let found: Vec<prompts::Finding> = out["findings"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|f| f.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
+        .filter_map(prompts::Finding::from_json)
         .collect();
     let cfg = sh.config();
     let Some(run) = sh.get_run(key) else { return };
+    if !commit.is_empty() {
+        sh.update(key, |r| r.qa_commit = commit.clone());
+    }
 
-    if verdict == "pass" {
-        sh.update(key, |r| {
-            r.qa_summary = summary.clone();
-            r.findings.clear();
-            r.set_phase(Phase::Passed);
-            r.event("pass", format!("QA passed · round {}", r.round))
-                .detail = summary.clone();
+    // Handoff decides the verdict: only blockers send the work back.
+    let (mut blockers, minors): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.is_blocker());
+    // The findings that the user dismissed stay on the run until it ends.
+    let mut notes: Vec<String> = run
+        .notes
+        .iter()
+        .filter(|n| n.starts_with("You dismissed:"))
+        .cloned()
+        .chain(minors.iter().map(|f| format!("Minor: {}", f.text)))
+        .collect();
+    if blockers.is_empty() && minors.is_empty() && verdict != "pass" && verdict != "fail" {
+        blockers.push(prompts::Finding {
+            text: format!("The QA agent gave no verdict. Its reply: {}", reply.trim()),
+            severity: "blocker".into(),
+            ..Default::default()
         });
-        if cfg.automation.done_on_pass {
-            move_and_log(sh, key, Column::Done).await;
-            if let Ok(jira) = sh.jira() {
-                let impl_link = run
-                    .impl_thread
-                    .as_ref()
-                    .map(|t| t.link.clone())
-                    .unwrap_or_default();
-                let qa_link = sh
-                    .get_run(key)
-                    .and_then(|r| r.qa_thread.map(|t| t.link))
-                    .unwrap_or_default();
-                let branch = run
-                    .impl_thread
-                    .as_ref()
-                    .map(|t| t.branch.clone())
-                    .filter(|b| !b.is_empty())
-                    .unwrap_or(run.branch.clone());
-                let text =
-                    prompts::jira_pass_comment(run.round, &branch, &summary, &impl_link, &qa_link);
-                if let Err(e) = jira.add_comment(key, &text).await {
-                    sh.update(key, |r| {
-                        r.event("error", "Could not add the Jira comment").detail = e.to_string();
-                    });
-                }
+    }
+    // The user's decision wins: a repeat of a finding that the user
+    // dismissed does not go back.
+    let (again, rest): (Vec<_>, Vec<_>) = blockers.into_iter().partition(|f| {
+        f.repeat_of > 0
+            && run
+                .finding_info
+                .get(f.repeat_of as usize - 1)
+                .is_some_and(|p| !p.dismissed.is_empty())
+    });
+    blockers = rest;
+    if !again.is_empty() {
+        let items: Vec<String> = again.iter().map(|f| format!("Dismissed by you before: {}", f.text)).collect();
+        sh.update(key, |r| {
+            let e = r.event(
+                "info",
+                format!("QA repeated {} finding{} that you dismissed. They do not go back.", again.len(), if again.len() == 1 { "" } else { "s" }),
+            );
+            e.items = items;
+        });
+    }
+    if !blockers.is_empty()
+        && cfg.automation.review_findings
+        && let Some(decisions) = review_findings(sh, key, &run, &summary, &blockers).await
+    {
+        let mut keep = Vec::new();
+        let (mut noted, mut dropped) = (Vec::new(), Vec::new());
+        for (i, f) in blockers.into_iter().enumerate() {
+            match decisions.get(&(i + 1)) {
+                Some((d, why)) if d == "note" => noted.push(format!("{} (reviewer: {why})", f.text)),
+                Some((d, why)) if d == "drop" => dropped.push(format!("{} (reviewer: {why})", f.text)),
+                _ => keep.push(f),
             }
-        } else {
-            // Leave the ticket in QA for a person to review.
         }
-        if cfg.automation.open_pr_on_pass && sh.gitlab.lock().unwrap().is_some() {
-            if let Err(e) = open_mr(sh, key).await {
-                sh.update(key, |r| {
-                    r.mr_step = "error".into();
-                    r.mr_error = e.to_string();
-                    r.event("error", "Could not open the merge request").detail = e.to_string();
-                });
-            }
-        } else if cfg.automation.open_pr_on_pass
-            && let Some(t) = run.impl_thread.as_ref().filter(|t| !t.id.is_empty())
-        {
-            let res = sh.t3.send_no_wait(&t.id, &prompts::pr_message(key)).await;
-            sh.update(key, |r| match res {
-                Ok(()) => {
-                    r.event(
-                        "info",
-                        "Asked the implementation agent to open a pull request",
-                    );
-                }
-                Err(e) => {
-                    r.event("error", "Could not ask for a pull request").detail = e.to_string();
-                }
-            });
-        }
+        sh.update(key, |r| {
+            let e = r.event(
+                "info",
+                format!("Reviewer: {} go back, {} kept as notes, {} dropped", keep.len(), noted.len(), dropped.len()),
+            );
+            e.items = noted.iter().map(|n| format!("Note: {n}")).chain(dropped.iter().map(|d| format!("Dropped: {d}"))).collect();
+        });
+        notes.extend(noted.into_iter().map(|n| format!("Note: {n}")));
+        notes.extend(dropped.into_iter().map(|d| format!("Dropped: {d}")));
+        blockers = keep;
+    }
+
+    if blockers.is_empty() {
+        finish_pass(sh, key, &summary, notes, false).await;
         return;
     }
 
-    // Fail (or no verdict).
-    let findings = if findings.is_empty() && verdict != "fail" {
-        vec![format!(
-            "The QA agent gave no verdict. Its reply: {}",
-            reply.trim()
-        )]
-    } else {
-        findings
-    };
     let round = run.round;
-    let can_retry = cfg.automation.send_back_on_fail && round < cfg.automation.max_rounds;
+    let fail_lane = cfg.lane(&cfg.automation.after_fail).cloned();
+    let here = ticket_lane(sh, key);
+    let sends_back = fail_lane
+        .as_ref()
+        .is_some_and(|l| lane_starts(&cfg, &l.id, &here, step::START_AGENT));
+    // Stop rules: QA brings back a finding the developer disputed with no
+    // change (deadlock), or finds mostly new things instead of checking the
+    // last ones (drift). Both need a person.
+    let disputed_again: Vec<&prompts::Finding> = blockers
+        .iter()
+        .filter(|f| {
+            f.repeat_of > 0
+                && run
+                    .finding_info
+                    .get(f.repeat_of as usize - 1)
+                    .is_some_and(|p| p.reply.starts_with("won't fix"))
+        })
+        .collect();
+    let new = blockers.iter().filter(|f| f.repeat_of == 0).count();
+    let drift = round > 1 && new >= 2 && new * 2 > blockers.len();
+    let deadlock = !disputed_again.is_empty();
+    let can_retry = sends_back && round < cfg.automation.max_rounds && !drift && !deadlock;
+    let texts: Vec<String> = blockers.iter().map(|f| f.text.clone()).collect();
+    let n = texts.len();
     sh.update(key, |r| {
         r.qa_summary = summary.clone();
-        r.findings = findings.clone();
-        let e = r.event("fail", format!("QA failed · {} finding{}", findings.len(), if findings.len() == 1 { "" } else { "s" }));
+        r.findings = texts.clone();
+        r.finding_info = blockers.clone();
+        r.notes = notes.clone();
+        let e = r.event("fail", format!("QA failed · {n} finding{}", if n == 1 { "" } else { "s" }));
         e.detail = summary.clone();
-        e.items = findings.clone();
+        e.items = texts.clone();
+        if !notes.is_empty() {
+            let e = r.event("info", format!("{} note{} that do not go back", notes.len(), if notes.len() == 1 { "" } else { "s" }));
+            e.items = notes.clone();
+        }
         if !can_retry {
             r.set_phase(Phase::NeedsYou);
-            r.question = if cfg.automation.send_back_on_fail {
-                format!("QA failed {round} time(s). Read the findings, then send them back, start QA again, or take over.")
+            r.question = if deadlock {
+                "QA repeats a finding that the developer will not fix. Read both sides, then send the findings back, or mark the ticket done.".into()
+            } else if drift {
+                format!("In round {round}, QA found {new} new problems instead of checking the last ones. Send them back only if the ticket needs them, or mark the ticket done.")
+            } else if sends_back {
+                format!("QA failed {round} time(s). Read the findings, then send them back, start QA again, or mark the ticket done.")
             } else {
-                "QA failed. Read the findings, then send them back or take over.".into()
+                "QA failed. Read the findings, then send them back, or mark the ticket done.".into()
             };
         }
     });
-    if can_retry {
-        send_back(sh, key).await;
+    match fail_lane {
+        Some(l) if can_retry => send_back_in(sh, key, &l.id).await,
+        // A lane that does not start the agent (for example "Needs rework").
+        Some(l) if !sends_back => {
+            let from = arrive(sh, key, &l.id).await;
+            after_steps(sh, key, &l.id, &from);
+        }
+        _ => {}
     }
+}
+
+/// The finding reviewer: a short turn of a small model in "No project", with
+/// the ticket and the findings only. Returns the decision and reason for each
+/// finding number, or None when the turn fails (then every finding goes back).
+async fn review_findings(
+    sh: &S,
+    key: &str,
+    run: &Run,
+    summary: &str,
+    blockers: &[prompts::Finding],
+) -> Option<BTreeMap<usize, (String, String)>> {
+    let cfg = sh.config();
+    let ticket = match sh.ticket(key) {
+        Some(t) => t,
+        None => sh.jira().ok()?.issue(key).await.ok()?,
+    };
+    let fail = |why: String| {
+        sh.update(key, |r| {
+            r.event("error", "The finding reviewer failed, so every finding goes back").detail = why;
+        });
+        None
+    };
+    let project_id = match sh.t3.no_project_id() {
+        Ok(id) => id,
+        Err(e) => return fail(e.to_string()),
+    };
+    let label = sh.t3.harness_label(&cfg.agents.reviewer, "");
+    sh.update(key, |r| {
+        r.event("info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
+    });
+    let target = TurnTarget::Start {
+        project_id,
+        title: format!("{key} · check QA findings · round {}", run.round),
+        harness: cfg.agents.reviewer.clone(),
+        worktree_base: String::new(),
+        branch: String::new(),
+    };
+    let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
+    sh.live.lock().unwrap().insert(key.to_string());
+    let res = sh.t3.run_turn(&target, &msg, &prompts::review_schema()).await;
+    sh.live.lock().unwrap().remove(key);
+    let res = match res {
+        Ok(r) => r,
+        Err(e) => return fail(e.to_string()),
+    };
+    let Some(out) = res.output else {
+        return fail([res.error.trim(), res.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("no answer").to_string());
+    };
+    let map: BTreeMap<usize, (String, String)> = out["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            let n = d["finding"].as_u64()? as usize;
+            let decision = d["decision"].as_str()?.to_string();
+            Some((n, (decision, d["reason"].as_str().unwrap_or_default().trim().to_string())))
+        })
+        .collect();
+    if map.is_empty() {
+        return fail("The reviewer returned no decisions.".into());
+    }
+    Some(map)
+}
+
+/// The end of the QA rounds: QA passed, or the user said the ticket is done.
+/// The run passes, a draft merge request becomes ready, and the ticket goes
+/// to the lane after a pass (Done when that is "stay" and the user decided).
+async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_user: bool) {
+    let cfg = sh.config();
+    let Some(run) = sh.get_run(key) else { return };
+    sh.update(key, |r| {
+        if !by_user {
+            r.qa_summary = summary.to_string();
+        }
+        r.findings.clear();
+        r.finding_info.clear();
+        r.notes = notes.clone();
+        r.question.clear();
+        r.set_phase(Phase::Passed);
+        let e = if by_user {
+            r.event("pass", format!("Marked done by you after {} QA round{}", r.round, if r.round == 1 { "" } else { "s" }))
+        } else {
+            r.event("pass", format!("QA passed · round {}", r.round))
+        };
+        e.detail = if by_user { String::new() } else { summary.to_string() };
+        e.items = notes.clone();
+    });
+    mark_mr_ready(sh, key).await;
+    let target = match cfg.automation.after_pass.as_str() {
+        "" if by_user => cfg.lanes.iter().find(|l| l.id == "done").cloned(),
+        id => cfg.lane(id).cloned(),
+    };
+    let Some(lane) = target else { return };
+    let from = arrive(sh, key, &lane.id).await;
+    if let Ok(jira) = sh.jira() {
+        let impl_link = run.impl_thread.as_ref().map(|t| t.link.clone()).unwrap_or_default();
+        let branch = run
+            .impl_thread
+            .as_ref()
+            .map(|t| t.branch.clone())
+            .filter(|b| !b.is_empty())
+            .unwrap_or(run.branch.clone());
+        let text = if by_user {
+            prompts::jira_done_comment(cfg.git.attribution, run.round, &branch, &notes, &impl_link)
+        } else {
+            let qa_link = sh.get_run(key).and_then(|r| r.qa_thread.map(|t| t.link)).unwrap_or_default();
+            prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
+        };
+        if let Err(e) = jira.add_comment(key, &text).await {
+            sh.update(key, |r| {
+                r.event("error", "Could not add the Jira comment").detail = e.to_string();
+            });
+        }
+    }
+    after_steps(sh, key, &lane.id, &from);
+}
+
+/// The user says the ticket is done: no more QA rounds. Open findings stay
+/// on the run as notes.
+pub async fn mark_done(sh: &S, key: &str) -> Result<()> {
+    let run = sh
+        .get_run(key)
+        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    if sh.is_live(key) {
+        bail!("An agent is at work on {key}. Wait until it stops, then mark the ticket done.");
+    }
+    let mut notes = run.notes.clone();
+    notes.extend(run_findings(&run).iter().map(|f| {
+        if f.dismissed.is_empty() {
+            format!("Open finding: {}", f.text)
+        } else {
+            dismissed_note(f)
+        }
+    }));
+    finish_pass(sh, key, &run.qa_summary, notes, true).await;
+    Ok(())
+}
+
+/// A draft merge request (opened before QA) becomes ready for review.
+async fn mark_mr_ready(sh: &S, key: &str) {
+    let Some(mr) = sh.get_run(key).and_then(|r| r.mr).filter(|m| m.state == "opened" && m.draft) else {
+        return;
+    };
+    let Ok(gl) = sh.gitlab() else { return };
+    match gl.mark_ready(&mr).await {
+        Ok(m) => sh.update(key, |r| {
+            r.event("pr", format!("Merge request !{} is ready for review", m.iid)).detail = m.web_url.clone();
+            r.mr = Some(m);
+        }),
+        Err(e) => sh.update(key, |r| {
+            r.event("error", "Could not mark the merge request ready").detail = e.to_string();
+        }),
+    };
+}
+
+/// The run's open findings with their proof. Older runs keep only the texts.
+fn run_findings(run: &Run) -> Vec<prompts::Finding> {
+    if run.finding_info.is_empty() {
+        run.findings
+            .iter()
+            .map(|t| prompts::Finding { text: t.clone(), severity: "blocker".into(), ..Default::default() })
+            .collect()
+    } else {
+        run.finding_info.clone()
+    }
+}
+
+fn dismissed_note(f: &prompts::Finding) -> String {
+    format!("You dismissed: {} (your reason: {})", f.text, f.dismissed)
+}
+
+/// The user dismisses a finding (with a reason) or takes the dismissal back
+/// (`reason` is None). A dismissed finding does not go back to the developer,
+/// and QA must not report it again.
+pub fn dismiss_finding(sh: &S, key: &str, index: usize, reason: Option<String>) -> Result<()> {
+    let run = sh
+        .get_run(key)
+        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    if run.phase != Phase::NeedsYou {
+        bail!("You can dismiss a finding only when QA failed and the ticket waits for you.");
+    }
+    let mut list = run_findings(&run);
+    let f = list
+        .get_mut(index)
+        .ok_or_else(|| anyhow!("{key} has no finding {}.", index + 1))?;
+    f.dismissed = match reason {
+        None => String::new(),
+        Some(r) if r.trim().is_empty() => "no reason given".into(),
+        Some(r) => r.trim().to_string(),
+    };
+    sh.update(key, |r| {
+        r.findings = list.iter().map(|f| f.text.clone()).collect();
+        r.finding_info = list;
+    });
+    Ok(())
 }
 
 /// Sends the QA findings to the implementation thread for a new round.
 pub async fn send_back(sh: &S, key: &str) {
+    let lane = sh.config().agent_lane();
+    send_back_in(sh, key, &lane).await
+}
+
+async fn send_back_in(sh: &S, key: &str, lane: &str) {
     let Some(run) = sh.get_run(key) else { return };
     let Some(thread) = run.impl_thread.clone().filter(|t| !t.id.is_empty()) else {
         sh.update(key, |r| {
@@ -1663,14 +2433,30 @@ pub async fn send_back(sh: &S, key: &str) {
     } else {
         thread.branch.clone()
     };
-    let msg = prompts::findings_message(key, run.round, &branch, &run.findings, &run.qa_summary);
+    // The findings that the user dismissed stay out. They go last, so that
+    // the developer's numbers (1..n of the kept ones) match the run's list.
+    let (findings, dismissed): (Vec<_>, Vec<_>) = run_findings(&run).into_iter().partition(|f| f.dismissed.is_empty());
+    // With a merge request open, the fixes go to it.
+    let push = run.mr_early || run.mr.as_ref().is_some_and(|m| m.state == "opened");
+    let msg = prompts::findings_message(key, run.round, &branch, &findings, &run.qa_summary, push);
     sh.update(key, |r| {
         r.round = next;
         r.question.clear();
-        r.event(
+        r.notes.extend(dismissed.iter().map(dismissed_note));
+        r.finding_info = findings.iter().chain(dismissed.iter()).cloned().collect();
+        r.findings = r.finding_info.iter().map(|f| f.text.clone()).collect();
+        let e = r.event(
             "start",
             format!("Findings sent to the implementation agent · round {next}"),
         );
+        if !dismissed.is_empty() {
+            e.detail = format!(
+                "{} sent, {} dismissed by you",
+                findings.len(),
+                dismissed.len()
+            );
+            e.items = dismissed.iter().map(dismissed_note).collect();
+        }
     });
     spawn_turn(
         sh.clone(),
@@ -1681,10 +2467,39 @@ pub async fn send_back(sh: &S, key: &str) {
         },
         msg,
     );
-    move_and_log(sh, key, Column::InProgress).await;
+    let from = arrive(sh, key, lane).await;
+    after_steps(sh, key, lane, &from);
 }
 
 // ---------------------------------------------------------------- merge requests
+
+/// Opens a merge request for the run's branch. With GitLab connected, the
+/// agent pushes and Handoff opens it; else the agent opens it. Errors go on the run.
+async fn request_mr(sh: &S, key: &str) {
+    let Some(run) = sh.get_run(key) else { return };
+    if sh.gitlab.lock().unwrap().is_some() {
+        if let Err(e) = open_mr(sh, key).await {
+            sh.update(key, |r| {
+                r.mr_step = "error".into();
+                r.mr_error = e.to_string();
+                r.event("error", "Could not open the merge request").detail = e.to_string();
+            });
+        }
+    } else if let Some(t) = run.impl_thread.as_ref().filter(|t| !t.id.is_empty()) {
+        let res = sh.t3.send_no_wait(&t.id, &prompts::pr_message(key)).await;
+        sh.update(key, |r| match res {
+            Ok(()) => {
+                r.event(
+                    "info",
+                    "Asked the implementation agent to open a pull request",
+                );
+            }
+            Err(e) => {
+                r.event("error", "Could not ask for a pull request").detail = e.to_string();
+            }
+        });
+    }
+}
 
 /// Asks the implementation agent to push its branch, then opens a merge
 /// request in GitLab and links it in Jira. Errors after the start are
@@ -1698,7 +2513,15 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         bail!("An agent is still at work on {key}.");
     }
     if run.mr.as_ref().is_some_and(|m| m.state == "opened") {
-        bail!("{key} already has an open merge request.");
+        // Opened before QA: after a pass it becomes ready; else nothing to do.
+        if run.phase == Phase::Passed {
+            mark_mr_ready(sh, key).await;
+        } else {
+            sh.update(key, |r| {
+                r.event("info", "The merge request is already open");
+            });
+        }
+        return Ok(());
     }
     let thread = run
         .impl_thread
@@ -1785,10 +2608,14 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         if !qa_summary.trim().is_empty() {
             desc.push_str(&format!("**QA (round {}):** {}\n\n", run.round, qa_summary.trim()));
         }
-        desc.push_str("_Opened by Handoff._");
-        let mr = gl
-            .create_mr(&project, &pushed, &target, &format!("{key}: {summary}"), &desc)
-            .await?;
+        if sh.config().git.attribution {
+            desc.push_str("_Opened by Handoff._");
+        }
+        let desc = desc.trim_end();
+        // Before QA passes, a draft: it becomes ready after the pass.
+        let draft = sh.get_run(key).is_some_and(|r| r.phase != Phase::Passed);
+        let title = format!("{}{key}: {summary}", if draft { "Draft: " } else { "" });
+        let mr = gl.create_mr(&project, &pushed, &target, &title, desc).await?;
         Ok((gl.refresh(&mr).await.unwrap_or(mr), true))
     }
     .await;
@@ -1809,7 +2636,8 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 .detail = mr.web_url.clone();
             });
             if created && let Ok(jira) = sh.jira() {
-                let text = format!("Merge request (Handoff): {}", mr.web_url);
+                let credit = if sh.config().git.attribution { " (Handoff)" } else { "" };
+                let text = format!("Merge request{credit}: {}", mr.web_url);
                 if let Err(e) = jira.add_comment(key, &text).await {
                     sh.update(key, |r| {
                         r.event("error", "Could not add the MR link to Jira").detail = e.to_string();
@@ -1836,8 +2664,26 @@ pub async fn refresh_mrs(sh: &S) {
         .lock()
         .unwrap()
         .values()
-        .filter_map(|r| r.mr.clone().filter(|m| m.state == "opened").map(|m| (r.key.clone(), m)))
+        .filter_map(|r| {
+            r.mr.clone()
+                .filter(|m| m.state == "opened" || m.project_id == 0)
+                .map(|m| (r.key.clone(), m))
+        })
         .collect();
+    let found: Vec<(String, MergeRequest)> = sh
+        .found_mrs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(k, f)| f.mr.clone().filter(|m| m.state == "opened").map(|m| (k.clone(), m)))
+        .collect();
+    for (key, old) in found {
+        if let Ok(new) = gl.refresh(&old).await
+            && new != old
+        {
+            store_mr(sh, &key, new);
+        }
+    }
     for (key, old) in open {
         let Ok(new) = gl.refresh(&old).await else {
             continue;
@@ -1871,6 +2717,305 @@ pub async fn refresh_mrs(sh: &S) {
             r.mr = Some(new.clone());
         });
     }
+}
+
+/// The run's MR wins, unless it is closed and search found one that is not.
+fn pick_mr<'a>(run: Option<&'a MergeRequest>, found: Option<&'a MergeRequest>) -> Option<&'a MergeRequest> {
+    match (run, found) {
+        (Some(r), Some(f)) if r.state == "closed" && f.state != "closed" => Some(f),
+        (Some(r), _) => Some(r),
+        (None, f) => f,
+    }
+}
+
+/// The ticket's merge request, as the board shows it.
+fn ticket_mr(sh: &S, key: &str) -> Option<MergeRequest> {
+    let run = sh.get_run(key).and_then(|r| r.mr);
+    let found = sh.found_mrs.lock().unwrap().get(key).and_then(|f| f.mr.clone());
+    pick_mr(run.as_ref(), found.as_ref()).cloned()
+}
+
+/// Keeps a newer copy of a ticket's MR where it came from: the run or the search.
+fn store_mr(sh: &S, key: &str, mr: MergeRequest) {
+    let on_run = sh
+        .get_run(key)
+        .and_then(|r| r.mr)
+        .is_some_and(|m| m.project_id == mr.project_id && m.iid == mr.iid);
+    if on_run {
+        sh.update(key, |r| r.mr = Some(mr));
+    } else {
+        sh.found_mrs.lock().unwrap().insert(
+            key.to_string(),
+            FoundMr { mr: Some(mr), checked: std::time::Instant::now() },
+        );
+        sh.emit();
+    }
+}
+
+/// The MR that T3 Code links to a thread, as far as T3 Code knows it.
+fn mr_from_thread(p: &crate::t3::ThreadPr) -> MergeRequest {
+    MergeRequest {
+        project_path: p.repository.clone(),
+        iid: p.number,
+        web_url: p.url.clone(),
+        state: match p.state.as_str() {
+            "open" | "opened" => "opened".into(),
+            "merged" | "closed" => p.state.clone(),
+            _ => String::new(),
+        },
+        can_merge: true,
+        ..Default::default()
+    }
+}
+
+/// Keeps the merge request that T3 Code links to a run's thread on the run:
+/// an open one first, else the newest. Only ones on the connected GitLab.
+async fn adopt_thread_mrs(sh: &S, key: &str, mut prs: Vec<crate::t3::ThreadPr>) {
+    let gl = sh.gitlab().ok();
+    prs.retain(|p| gl.as_ref().is_none_or(|g| g.owns(&p.url)));
+    let Some(p) = prs
+        .iter()
+        .rev()
+        .find(|p| p.state != "merged" && p.state != "closed")
+        .or(prs.last())
+    else {
+        return;
+    };
+    let basic = mr_from_thread(p);
+    // Keep what the run knows when it is the same MR; refresh_mrs reads it again.
+    if sh
+        .get_run(key)
+        .and_then(|r| r.mr)
+        .is_some_and(|m| m.iid == basic.iid && m.project_path == basic.project_path && m.state != "closed")
+    {
+        return;
+    }
+    let mr = match &gl {
+        Some(g) => g.refresh(&basic).await.unwrap_or(basic),
+        None => basic,
+    };
+    let n = mr.iid;
+    let url = mr.web_url.clone();
+    sh.update(key, |r| {
+        r.mr = Some(mr);
+        r.event("pr", format!("Merge request !{n}: linked to the agent's thread in T3 Code")).detail = url;
+    });
+}
+
+/// Finds the merge request of each ticket on the board.
+/// 1. A run's threads: T3 Code links the merge requests that an agent opens
+///    to its thread. Handoff keeps the MR on the run.
+/// 2. Tickets with no thread: GitLab search for the key.
+///
+/// Threads are read each time; GitLab search runs at most every 10 minutes
+/// per ticket (30 after a find).
+pub async fn discover_mrs(sh: &S) {
+    let gl = sh.gitlab().ok();
+    let keys: Vec<String> = sh.tickets.lock().unwrap().iter().map(|t| t.key.clone()).collect();
+    let mut changed = false;
+    for key in keys {
+        let run = sh.get_run(&key);
+        if run.as_ref().and_then(|r| r.mr.as_ref()).is_some_and(|m| m.state != "closed") {
+            continue;
+        }
+        let threads: Vec<String> = run
+            .iter()
+            .flat_map(|r| [r.impl_thread.as_ref(), r.qa_thread.as_ref()])
+            .flatten()
+            .map(|t| t.id.clone())
+            .filter(|id| !id.is_empty())
+            .collect();
+        // Threads are local and cheap to read: every time. GitLab search: seldom.
+        let due = !threads.is_empty()
+            || sh.found_mrs.lock().unwrap().get(&key).is_none_or(|f| {
+                let wait = if f.mr.is_some() { 30 * 60 } else { 10 * 60 };
+                f.checked.elapsed() > std::time::Duration::from_secs(wait)
+            });
+        if !due {
+            continue;
+        }
+        let mut pick: Option<MergeRequest> = None;
+        if !threads.is_empty() {
+            let mut prs = Vec::new();
+            for id in &threads {
+                if let Ok(st) = sh.t3.thread_show(id).await {
+                    prs.extend(st.pull_requests);
+                }
+            }
+            adopt_thread_mrs(sh, &key, prs).await;
+        } else if let Some(g) = &gl {
+            // No thread to ask: search GitLab. It cannot be reached (for example, no VPN): try next time.
+            let Ok(list) = g.find_mrs_for_key(&key).await else { break };
+            pick = list
+                .iter()
+                .find(|m| m.state == "opened")
+                .or_else(|| list.iter().find(|m| m.state == "merged"))
+                .cloned();
+            if let Some(m) = pick.take() {
+                pick = Some(if m.state == "opened" { g.refresh(&m).await.unwrap_or(m) } else { m });
+            }
+        }
+        let before = sh.found_mrs.lock().unwrap().insert(
+            key.clone(),
+            FoundMr { mr: pick.clone(), checked: std::time::Instant::now() },
+        );
+        changed |= before.and_then(|f| f.mr) != pick;
+    }
+    if changed {
+        sh.emit();
+    }
+}
+
+/// Asks the ticket's developer agent to fix its merge request: the failed
+/// pipeline (`pipeline`) or the merge conflicts (`conflicts`). One agent turn;
+/// QA does not run again after it.
+pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
+    let run = sh
+        .get_run(key)
+        .ok_or_else(|| anyhow!("No agent run for {key}, so no agent can fix it."))?;
+    if sh.is_live(key) {
+        bail!("An agent is at work on {key}. Wait until it stops.");
+    }
+    if !matches!(run.phase, Phase::Passed | Phase::ImplDone | Phase::NeedsYou) {
+        bail!("The work on {key} is not complete. Fix the merge request when the agent is done.");
+    }
+    let thread = run
+        .impl_thread
+        .clone()
+        .filter(|t| !t.id.is_empty())
+        .ok_or_else(|| anyhow!("The developer agent's thread of {key} is unknown."))?;
+    let gl = sh.gitlab()?;
+    let old = ticket_mr(sh, key).ok_or_else(|| anyhow!("{key} has no merge request."))?;
+    let mr = gl.refresh(&old).await?;
+    store_mr(sh, key, mr.clone());
+    if mr.state != "opened" {
+        bail!("Merge request !{} is {} now.", mr.iid, mr.state);
+    }
+    let branch = match thread.branch.as_str() {
+        "" if !mr.source_branch.is_empty() => mr.source_branch.clone(),
+        "" => run.branch.clone(),
+        b => b.to_string(),
+    };
+    let (msg, text, items) = match what {
+        "pipeline" => {
+            if mr.pipeline_status != "failed" {
+                bail!("The pipeline of !{} did not fail.", mr.iid);
+            }
+            let jobs = gl.failed_jobs(&mr).await.unwrap_or_default();
+            let items = jobs.iter().map(|j| format!("{} ({})", j.name, j.stage)).collect();
+            (
+                prompts::fix_pipeline_message(key, &mr, &branch, &jobs),
+                format!("Fixing the pipeline of merge request !{}", mr.iid),
+                items,
+            )
+        }
+        "conflicts" => {
+            if !mr.has_conflicts {
+                bail!("Merge request !{} has no conflicts.", mr.iid);
+            }
+            (
+                prompts::fix_conflicts_message(key, &mr, &branch),
+                format!("Fixing the merge conflicts of merge request !{} with {}", mr.iid, mr.target_branch),
+                vec![],
+            )
+        }
+        _ => bail!("Unknown fix: {what}."),
+    };
+    sh.update(key, |r| {
+        r.fixing = what.to_string();
+        r.fix_from = Some(r.phase);
+        r.set_phase(Phase::Implementing);
+        let e = r.event("start", text);
+        e.detail = mr.web_url.clone();
+        e.items = items;
+    });
+    spawn_turn(sh.clone(), key.to_string(), Agent::Implement, TurnTarget::Send { thread_id: thread.id }, msg);
+    Ok(())
+}
+
+/// What the user does with a ticket's merge request: `merge`, `auto` (merge
+/// when the pipeline passes), `train`, `rebase`, `cancel` (auto-merge) or `ready`.
+pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
+    let gl = sh.gitlab()?;
+    let old = ticket_mr(sh, key).ok_or_else(|| anyhow!("{key} has no merge request."))?;
+    // Read it again: the merge calls send the head commit that GitLab has now.
+    let mr = gl.refresh(&old).await?;
+    if mr.state != "opened" {
+        store_mr(sh, key, mr.clone());
+        bail!("Merge request !{} is {} now.", mr.iid, mr.state);
+    }
+    let n = mr.iid;
+    let target = mr.target_branch.clone();
+    let text = match action {
+        "merge" => {
+            gl.merge(&mr, false).await?;
+            String::new()
+        }
+        "auto" => {
+            gl.merge(&mr, true).await?;
+            format!("Merge request !{n} merges into {target} when its pipeline passes")
+        }
+        "train" => {
+            let wait = mr.pipeline_status != "success";
+            gl.add_to_train(&mr, wait).await?;
+            if wait {
+                format!("Merge request !{n} goes on the merge train when its pipeline passes")
+            } else {
+                format!("Merge request !{n} is on the merge train")
+            }
+        }
+        "rebase" => {
+            if sh.is_live(key) {
+                bail!("An agent is at work on this branch. Rebase after it stops, or its next push fails.");
+            }
+            gl.rebase(&mr).await?;
+            format!("Merge request !{n}: rebased onto {target}")
+        }
+        "retry" => {
+            gl.retry_pipeline(&mr).await?;
+            format!("Pipeline of merge request !{n} started again")
+        }
+        "cancel" => {
+            gl.cancel_auto_merge(&mr).await?;
+            format!("Auto-merge of merge request !{n} canceled")
+        }
+        "ready" => {
+            gl.mark_ready(&mr).await?;
+            format!("Merge request !{n} is ready for review")
+        }
+        _ => bail!("Unknown merge request action: {action}."),
+    };
+    let mut new = gl.refresh(&mr).await.unwrap_or(mr.clone());
+    if action == "rebase" {
+        // GitLab rebases in the background.
+        for _ in 0..20 {
+            if !new.rebase_in_progress {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            new = gl.refresh(&mr).await.unwrap_or(new);
+        }
+        if !new.merge_error.is_empty() && new.sha == mr.sha {
+            let why = new.merge_error.clone();
+            store_mr(sh, key, new);
+            bail!("GitLab could not rebase merge request !{n}: {why}");
+        }
+    }
+    let text = if action == "merge" {
+        if new.state == "merged" {
+            format!("You merged merge request !{n} into {target}")
+        } else {
+            format!("GitLab merges merge request !{n} into {target}")
+        }
+    } else {
+        text
+    };
+    let url = new.web_url.clone();
+    sh.update(key, |r| {
+        r.event("pr", text).detail = url;
+    });
+    store_mr(sh, key, new);
+    Ok(())
 }
 
 pub async fn answer(sh: &S, key: &str, text: &str) -> Result<()> {
@@ -1975,6 +3120,9 @@ pub async fn retry(sh: &S, key: &str) -> Result<()> {
     }
     match run.phase {
         Phase::NeedsYou => {
+            if run_findings(&run).iter().all(|f| !f.dismissed.is_empty()) {
+                bail!("You dismissed all findings of {key}. Mark the ticket done, or run QA again.");
+            }
             send_back(sh, key).await;
             Ok(())
         }
@@ -2135,6 +3283,8 @@ pub fn start_loops(sh: S) {
         restore_gitlab(&sh1).await;
         *sh1.starting.lock().unwrap() = false;
         sh1.emit();
+        let sh2 = sh1.clone();
+        tauri::async_runtime::spawn(async move { discover_mrs(&sh2).await });
         let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(6)).await;
@@ -2167,6 +3317,7 @@ pub fn start_loops(sh: S) {
             // GitLab merge requests every 60 s.
             if tick.is_multiple_of(10) {
                 refresh_mrs(&sh1).await;
+                discover_mrs(&sh1).await;
             }
             // Jira every 60 s.
             if tick.is_multiple_of(10) && sh1.jira.lock().unwrap().is_some() {
@@ -2181,6 +3332,7 @@ pub fn start_loops(sh: S) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Lane;
 
     fn t(status: &str, cat: &str, labels: &[&str]) -> Ticket {
         Ticket {
@@ -2194,6 +3346,8 @@ mod tests {
             project_name: String::new(),
             labels: labels.iter().map(|s| s.to_string()).collect(),
             components: vec![],
+            reporter: String::new(),
+            created: String::new(),
             updated: String::new(),
             url: String::new(),
             description: String::new(),
@@ -2201,32 +3355,99 @@ mod tests {
     }
 
     #[test]
-    fn columns() {
+    fn lanes() {
         let mut cfg = Config::default();
-        assert_eq!(column_for(&t("To Do", "new", &[]), &cfg), Column::Todo);
-        assert_eq!(
-            column_for(&t("In Progress", "indeterminate", &[]), &cfg),
-            Column::InProgress
-        );
-        assert_eq!(
-            column_for(&t("In Review", "indeterminate", &[]), &cfg),
-            Column::Qa
-        );
-        assert_eq!(column_for(&t("QA", "indeterminate", &[]), &cfg), Column::Qa);
-        assert_eq!(
-            column_for(&t("In Progress", "indeterminate", &["agent-qa"]), &cfg),
-            Column::Qa
-        );
-        assert_eq!(
-            column_for(&t("Done", "done", &["agent-qa"]), &cfg),
-            Column::Done
-        );
-        cfg.status_columns
-            .insert("in review".into(), Column::InProgress);
-        assert_eq!(
-            column_for(&t("In Review", "indeterminate", &[]), &cfg),
-            Column::InProgress
-        );
+        let lane = |t: &Ticket, cfg: &Config| lane_for(t, cfg);
+        assert_eq!(lane(&t("To Do", "new", &[]), &cfg), "todo");
+        assert_eq!(lane(&t("In Progress", "indeterminate", &[]), &cfg), "inProgress");
+        assert_eq!(lane(&t("In Review", "indeterminate", &[]), &cfg), "qa");
+        assert_eq!(lane(&t("QA", "indeterminate", &[]), &cfg), "qa");
+        assert_eq!(lane(&t("In Progress", "indeterminate", &["agent-qa"]), &cfg), "qa");
+        // Done in Jira wins over a lane label.
+        assert_eq!(lane(&t("Done", "done", &["agent-qa"]), &cfg), "done");
+        cfg.lanes[1].statuses.push("in review".into());
+        assert_eq!(lane(&t("In Review", "indeterminate", &[]), &cfg), "inProgress");
+        // A user lane with its own status, and one marked by a label.
+        cfg.lanes.insert(1, Lane { id: "blocked".into(), name: "Blocked".into(), statuses: vec!["blocked".into()], ..Default::default() });
+        cfg.lanes.insert(2, Lane { id: "wait".into(), name: "Waiting".into(), label: "waiting".into(), ..Default::default() });
+        assert_eq!(lane(&t("Blocked", "indeterminate", &[]), &cfg), "blocked");
+        assert_eq!(lane(&t("To Do", "new", &["Waiting"]), &cfg), "wait");
         assert!(!is_qa_name("Quality gate"));
+    }
+
+    #[test]
+    fn thread_links_open_outside_t3() {
+        let env = "332d863d-0c66-49bf-a912-d6f00e9281eb";
+        let md = format!("[AP-1 · Fix (it)](t3-thread://v2/{env}/mcp:launch:dc0d7c63)");
+        let want = format!("https://app.t3.codes/threads/{env}/mcp%3Alaunch%3Adc0d7c63");
+        assert_eq!(thread_url(&md, "", ""), want);
+        assert_eq!(thread_url(&format!("<t3-thread://v2/{env}/mcp%3Alaunch%3Adc0d7c63>"), "", ""), want);
+        assert_eq!(thread_url("t3-thread://v1/mcp:launch:dc0d7c63", env, ""), want);
+        assert_eq!(thread_url("", env, "mcp:launch:dc0d7c63"), want);
+        let web = "https://app.t3.codes/threads/a/mcp%3Ab";
+        assert_eq!(thread_url(web, "", ""), web);
+        assert_eq!(thread_url("t3-thread://v1/x", "", ""), "");
+        assert_eq!(
+            thread_app_link(&want).as_deref(),
+            Some(format!("t3code://threads/{env}/mcp%3Alaunch%3Adc0d7c63").as_str())
+        );
+        assert_eq!(thread_app_link("https://example.com/threads/a/b"), None);
+        assert_eq!(thread_app_link("https://app.t3.codes/threads/a"), None);
+        // Bad escapes and other text stay as they are.
+        assert_eq!(percent_decode("a%zzé%4"), "a%zzé%4");
+    }
+
+    fn tr(to: &str, cat: &str) -> Transition {
+        Transition { id: to.into(), name: to.into(), to_status: to.into(), to_category: cat.into() }
+    }
+
+    #[test]
+    fn picks_a_work_status_not_a_parking_one() {
+        let cfg = Config::default();
+        let ip = cfg.lane("inProgress").unwrap();
+        let pick = |list: &[Transition], remembered: &str| {
+            pick_transition(list, ip, remembered, &cfg).map(|t| t.to_status.clone())
+        };
+        // A real workflow from a review status: no way back to In Dev.
+        let from_review = [
+            tr("Eng Review", "indeterminate"),
+            tr("Rechazado", "done"),
+            tr("Blocked", "indeterminate"),
+            tr("Pending Support", "indeterminate"),
+            tr("Ready for Release", "indeterminate"),
+            tr("Codegen Plan", "indeterminate"),
+            tr("Selected for Development", "new"),
+        ];
+        assert_eq!(pick(&from_review, "In Dev"), None);
+        // Blocked comes first, but In Dev is the work status.
+        let from_blocked = [tr("Blocked/Hold", "indeterminate"), tr("Pending Support", "indeterminate"), tr("In Dev", "indeterminate")];
+        assert_eq!(pick(&from_blocked, "").as_deref(), Some("In Dev"));
+        // The remembered status wins over another work status.
+        let two = [tr("In Progress", "indeterminate"), tr("Fixing", "indeterminate"), tr("In Dev", "indeterminate")];
+        assert_eq!(pick(&two, "In Dev").as_deref(), Some("In Dev"));
+        assert_eq!(pick(&two, "").as_deref(), Some("In Progress"));
+        // A status the lane lists is fine even when it parks.
+        let mut cfg2 = cfg.clone();
+        cfg2.lanes[1].statuses.push("blocked".into());
+        let ip2 = cfg2.lane("inProgress").unwrap();
+        assert_eq!(pick_transition(&from_review, ip2, "", &cfg2).map(|t| t.to_status.as_str()), Some("Blocked"));
+        // Done: not Rejected.
+        let done = cfg.lane("done").unwrap();
+        let to_done = [tr("Rechazado", "done"), tr("Finalizada", "done")];
+        assert_eq!(pick_transition(&to_done, done, "", &cfg).map(|t| t.to_status.as_str()), Some("Finalizada"));
+    }
+
+    #[test]
+    fn a_held_card_shows_in_its_lane_until_jira_changes() {
+        let cfg = Config::default();
+        let review = t("Eng Review", "indeterminate", &[]);
+        let mut run = Run { hold_lane: "inProgress".into(), hold_status: "Eng Review".into(), ..Default::default() };
+        assert_eq!(board_lane(&review, Some(&run), &cfg), "inProgress");
+        assert_eq!(board_lane(&review, None, &cfg), "qa");
+        // Someone changed the status in Jira: Jira wins.
+        assert_eq!(board_lane(&t("In Testing", "indeterminate", &[]), Some(&run), &cfg), "qa");
+        assert_eq!(board_lane(&t("Eng Review", "done", &[]), Some(&run), &cfg), "done");
+        run.hold_lane.clear();
+        assert_eq!(board_lane(&review, Some(&run), &cfg), "qa");
     }
 }

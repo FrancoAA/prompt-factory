@@ -82,6 +82,21 @@ pub struct ThreadState {
     pub worktree_path: String,
     pub link: String,
     pub last_assistant: String,
+    /// The pull and merge requests that T3 Code links to the thread.
+    pub pull_requests: Vec<ThreadPr>,
+}
+
+/// A pull or merge request that T3 Code links to a thread.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPr {
+    pub host: String,
+    /// The project path, for example `group/app`.
+    pub repository: String,
+    pub number: u64,
+    pub url: String,
+    /// What T3 Code knows: open | merged | closed, or "" when it does not know.
+    pub state: String,
 }
 
 impl ThreadState {
@@ -800,6 +815,19 @@ impl T3 {
             worktree_path: str_of(&t["worktreePath"]),
             link: str_of(&t["link"]),
             last_assistant,
+            pull_requests: t["pullRequests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| ThreadPr {
+                    host: str_of(&p["host"]),
+                    repository: str_of(&p["repository"]),
+                    number: p["number"].as_u64().unwrap_or(0),
+                    url: str_of(&p["url"]),
+                    state: str_of(&p["state"]),
+                })
+                .filter(|p| p.number > 0 && !p.repository.is_empty())
+                .collect(),
         })
     }
 

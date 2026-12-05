@@ -37,6 +37,9 @@ pub struct Ticket {
     pub project_name: String,
     pub labels: Vec<String>,
     pub components: Vec<String>,
+    /// The reporter's display name. Empty when Jira has no reporter.
+    pub reporter: String,
+    pub created: String,
     pub updated: String,
     pub url: String,
     pub description: String,
@@ -107,7 +110,7 @@ pub struct StatusInfo {
 }
 
 const FIELDS: &str =
-    "summary,status,issuetype,priority,project,labels,components,updated,description";
+    "summary,status,issuetype,priority,project,labels,components,reporter,created,updated,description";
 
 impl Jira {
     pub fn new(site: &str, email: &str, token: &str) -> Result<Self> {
@@ -511,6 +514,8 @@ impl Jira {
                 .map(|c| s(&c["name"]))
                 .filter(|n| !n.is_empty())
                 .collect(),
+            reporter: s(&f["reporter"]["displayName"]),
+            created: s(&f["created"]),
             updated: s(&f["updated"]),
             description: rich_text(&f["description"]),
         }

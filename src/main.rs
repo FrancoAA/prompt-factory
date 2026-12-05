@@ -1,6 +1,7 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod config;
 mod engine;
 mod files;
@@ -8,8 +9,9 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod t3;
+mod web;
 
-use config::{BoardFilter, Column, Config};
+use config::{BoardFilter, Config};
 use engine::{DispatchRequest, Draft, S, Shared, Snapshot};
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -59,23 +61,28 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         jql_changed = cur.jql != config.jql;
         // The Jira and GitLab connections and the board filter have their own commands.
         // So do the harnesses chosen per linked environment (start dialog).
-        let (jira, gitlab, filter, remote) = (
+        // Web access too (Settings → Web access applies at once).
+        let (jira, gitlab, filter, remote, web) = (
             cur.jira.clone(),
             cur.gitlab.clone(),
             cur.filter.clone(),
             cur.remote_agents.clone(),
+            cur.web.clone(),
         );
+        // A deleted action's secret goes too.
+        for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
+            config::delete_secret(config::Vault::Action, &gone.id);
+        }
         *cur = config;
         cur.jira = jira;
         cur.gitlab = gitlab;
         cur.filter = filter;
         cur.remote_agents = remote;
+        cur.web = web;
         if cur.jql.trim().is_empty() {
             cur.jql = config::default_jql();
         }
-        if cur.automation.max_rounds == 0 {
-            cur.automation.max_rounds = 1;
-        }
+        cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
         // A template equal to the default is saved as "default".
         let same = |a: &str, b: &str| a.trim() == b.trim();
         if same(&cur.prompts.implement, prompts::DEFAULT_IMPLEMENT) {
@@ -84,11 +91,7 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         if same(&cur.prompts.qa, prompts::DEFAULT_QA) {
             cur.prompts.qa.clear();
         }
-        cur.status_columns = cur
-            .status_columns
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), *v))
-            .collect();
+        cur.normalize();
         cur.save().map_err(err)?;
     }
     if jql_changed && sh.jira.lock().unwrap().is_some() {
@@ -244,9 +247,17 @@ async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: S
     let jira = sh.jira().map_err(err)?;
     let ticket = jira.issue(&key).await.map_err(err)?;
     let comments = jira.comments(&key, 5).await.unwrap_or_default();
-    let branch = prompts::branch_name(&ticket.key, &ticket.summary);
+    let git = sh.config().git;
+    let branch = prompts::branch_name(&git.branch_prefix, &ticket.key, &ticket.summary);
     if kind == "qa" {
-        let findings = ["(Example) The empty state does not show when a filter hides all results.".to_string()];
+        let findings = [prompts::Finding {
+            text: "(Example) The empty state does not show when a filter hides all results.".into(),
+            severity: "blocker".into(),
+            requirement: "(Example) Show the empty state when there are no results.".into(),
+            evidence: "(Example) Filter by a label that no item has: the list is blank.".into(),
+            reply: "fixed".into(),
+            ..Default::default()
+        }];
         let ctx = prompts::QaContext {
             ticket: &ticket,
             comments: &comments,
@@ -256,6 +267,7 @@ async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: S
             impl_summary: "(Example) Added the change and a test. All tests pass.",
             round: 2,
             previous_findings: &findings,
+            last_reviewed: "(example SHA)",
             own_worktree_from: "",
         };
         let full = prompts::qa_prompt(&ctx, &template);
@@ -264,7 +276,7 @@ async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: S
     }
     Ok(PromptPreview {
         body: prompts::implement_brief(&ticket, &comments, &template),
-        fixed: prompts::workflow_find_repo(&ticket.key, &ticket.project_key, &ticket.project_name, &branch)
+        fixed: prompts::workflow_find_repo(&ticket.key, &ticket.project_key, &ticket.project_name, &branch, git.attribution)
             .trim()
             .to_string(),
     })
@@ -301,9 +313,71 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-async fn move_ticket(sh: State<'_, S>, key: String, column: Column) -> Res<Snapshot> {
-    engine::move_to(&sh, &key, column).await.map_err(err)?;
+async fn move_ticket(sh: State<'_, S>, key: String, lane: String) -> Res<Snapshot> {
+    engine::enter_lane(&sh, &key, &lane).await.map_err(err)?;
     Ok(sh.snapshot())
+}
+
+/// Runs a custom action for the ticket now (ticket panel ⋯ menu).
+#[tauri::command]
+fn run_action(sh: State<'_, S>, key: String, action: String) -> Res<Snapshot> {
+    actions::run_by_hand(&sh, &key, &action).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Saves the user's answers to a readiness check's questions (ticket panel).
+#[tauri::command]
+async fn answer_questions(
+    sh: State<'_, S>,
+    key: String,
+    run_id: String,
+    answers: Vec<String>,
+    check_again: bool,
+    to_jira: bool,
+) -> Res<Snapshot> {
+    actions::answer(&sh, &key, &run_id, answers, check_again, to_jira).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionInfo {
+    /// Placeholders for agent prompts, webhook bodies and comments.
+    placeholders: Vec<PlaceholderInfo>,
+    /// Environment variables of shell commands.
+    shell_vars: &'static [&'static str],
+    /// Actions that have a secret header value saved.
+    secrets: Vec<String>,
+}
+
+/// What Settings → Actions shows next to the editors.
+#[tauri::command]
+fn action_info(sh: State<'_, S>) -> ActionInfo {
+    let mut placeholders: Vec<PlaceholderInfo> = prompts::PLACEHOLDERS
+        .iter()
+        .filter(|p| !p.qa_only)
+        .map(|p| PlaceholderInfo { name: p.name, help: p.help, qa_only: false })
+        .collect();
+    placeholders.extend(actions::PLACEHOLDERS.iter().map(|(name, help)| PlaceholderInfo { name, help, qa_only: false }));
+    let secrets = sh
+        .config()
+        .actions
+        .iter()
+        .filter(|a| !a.secret_header.is_empty() && config::load_secret(config::Vault::Action, &a.id).is_some())
+        .map(|a| a.id.clone())
+        .collect();
+    ActionInfo { placeholders, shell_vars: actions::SHELL_VARS, secrets }
+}
+
+/// Saves (or, with an empty value, deletes) the secret header value of a webhook action.
+#[tauri::command]
+fn set_action_secret(id: String, value: String) -> Res<()> {
+    if value.trim().is_empty() {
+        config::delete_secret(config::Vault::Action, &id);
+        Ok(())
+    } else {
+        config::store_secret(config::Vault::Action, &id, value.trim()).map_err(err)
+    }
 }
 
 #[tauri::command]
@@ -315,6 +389,34 @@ async fn start_qa(sh: State<'_, S>, key: String) -> Res<Snapshot> {
 #[tauri::command]
 async fn retry_run(sh: State<'_, S>, key: String) -> Res<Snapshot> {
     engine::retry(&sh, &key).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The user dismisses a QA finding with a reason, or takes it back (no reason).
+#[tauri::command]
+fn dismiss_finding(sh: State<'_, S>, key: String, index: usize, reason: Option<String>) -> Res<Snapshot> {
+    engine::dismiss_finding(&sh, &key, index, reason).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Merge, rebase, merge train and more on the ticket's merge request.
+#[tauri::command]
+async fn mr_action(sh: State<'_, S>, key: String, action: String) -> Res<Snapshot> {
+    engine::mr_action(&sh, &key, &action).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The developer agent fixes the merge request's pipeline or conflicts.
+#[tauri::command]
+async fn fix_mr(sh: State<'_, S>, key: String, what: String) -> Res<Snapshot> {
+    engine::fix_mr(&sh, &key, &what).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The user says the ticket is done: no more QA rounds.
+#[tauri::command]
+async fn mark_done(sh: State<'_, S>, key: String) -> Res<Snapshot> {
+    engine::mark_done(&sh, &key).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -424,12 +526,46 @@ async fn unlink_environment(sh: State<'_, S>, id: String) -> Res<String> {
     sh.t3.unlink_environment(&id).await.map_err(err)
 }
 
-#[tauri::command]
-fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
+/// A link to open: a T3 thread link from an agent becomes T3's hosted link.
+/// Only web links. The browser (web access) opens the result itself.
+fn resolve_link(url: String) -> Res<String> {
+    let url = if url.contains("t3-thread://") {
+        engine::thread_url(&url, "", "")
+    } else {
+        url
+    };
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only web links can be opened.".into());
     }
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
+    let url = resolve_link(url)?;
+    // A T3 thread: open it in the T3 Code app. The web link is the fallback
+    // when no app takes the t3code:// scheme.
+    if let Some(link) = engine::thread_app_link(&url)
+        && t3_app_takes_links()
+        && app.opener().open_url(link, None::<&str>).is_ok()
+    {
+        return Ok(());
+    }
     app.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+/// True when an app takes `t3code://` links. The opener only starts the
+/// system launcher, so it cannot tell when no app takes the link. On Linux
+/// ask xdg-mime; elsewhere the T3 Code app registers the scheme when installed.
+fn t3_app_takes_links() -> bool {
+    if cfg!(target_os = "linux") {
+        std::process::Command::new("xdg-mime")
+            .args(["query", "default", "x-scheme-handler/t3code"])
+            .output()
+            .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    } else {
+        true
+    }
 }
 
 /// Opens a local folder (an agent's worktree) in the file manager.
@@ -486,6 +622,108 @@ fn notify(app: tauri::AppHandle, key: String, title: String, body: String) {
     });
 }
 
+/// Settings → Web access. Only the window can change it, not a browser.
+#[tauri::command]
+fn web_status(sh: State<'_, S>) -> web::WebStatus {
+    web::status(&sh)
+}
+
+#[tauri::command]
+async fn set_web(sh: State<'_, S>, enabled: bool, address: String, port: u16) -> Res<web::WebStatus> {
+    let address = address.trim().to_string();
+    if address.parse::<std::net::IpAddr>().is_err() {
+        return Err("Use an IP address, for example 0.0.0.0 or 127.0.0.1.".into());
+    }
+    if port < 1024 {
+        return Err("Use a port from 1024 to 65535.".into());
+    }
+    {
+        let mut c = sh.config.lock().unwrap();
+        c.web = config::WebSettings { enabled, address, port };
+        c.save().map_err(err)?;
+    }
+    web::apply(&sh).await;
+    Ok(web::status(&sh))
+}
+
+/// A new access token: browsers with the old one must sign in again.
+#[tauri::command]
+fn new_web_token(sh: State<'_, S>) -> Res<web::WebStatus> {
+    web::new_token().map_err(err)?;
+    Ok(web::status(&sh))
+}
+
+fn arg<T: serde::de::DeserializeOwned>(a: &serde_json::Value, name: &str) -> Res<T> {
+    serde_json::from_value(a.get(name).cloned().unwrap_or(serde_json::Value::Null))
+        .map_err(|e| format!("Bad value for {name}: {e}"))
+}
+
+fn out<T: serde::Serialize>(v: T) -> Res<serde_json::Value> {
+    serde_json::to_value(v).map_err(err)
+}
+
+/// A command from a browser (web access): the same functions as the window,
+/// with the same argument names. Commands that act on this computer's
+/// desktop (open a file, a folder or a link, notifications) and the web
+/// access settings are not here.
+async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> Res<serde_json::Value> {
+    let st = || app.state::<S>();
+    let key = || arg::<String>(&a, "key");
+    match cmd {
+        "get_state" => out(get_state(st())),
+        "prompt_defaults" => out(prompt_defaults()),
+        "preview_prompt" => out(preview_prompt(st(), arg(&a, "kind")?, arg(&a, "template")?, key()?).await?),
+        "app_info" => out(app_info()),
+        "ticket_details" => out(ticket_details(st(), key()?).await?),
+        "add_comment" => out(add_comment(st(), key()?, arg(&a, "text")?, arg(&a, "replyTo")?).await?),
+        "delete_comment" => out(delete_comment(st(), key()?, arg(&a, "id")?).await?),
+        "forward_comment" => out(forward_comment(st(), key()?, arg(&a, "author")?, arg(&a, "text")?).await?),
+        "connect_jira" => out(connect_jira(st(), arg(&a, "site")?, arg(&a, "email")?, arg(&a, "token")?).await?),
+        "disconnect_jira" => out(disconnect_jira(st())),
+        "refresh" => out(refresh(st()).await?),
+        "save_settings" => out(save_settings(st(), arg(&a, "config")?).await?),
+        "list_projects" => out(list_projects(st())?),
+        "list_branches" => out(list_branches(st(), arg(&a, "root")?).await?),
+        "list_harnesses" => out(list_harnesses(st())),
+        "t3_theme" => out(t3_theme(st())),
+        "jira_statuses" => out(jira_statuses(st()).await?),
+        "draft_dispatch" => out(draft_dispatch(st(), key()?).await?),
+        "dispatch" => out(dispatch(st(), arg(&a, "req")?).await?),
+        "answer_agent" => out(answer_agent(st(), key()?, arg(&a, "text")?).await?),
+        "move_ticket" => out(move_ticket(st(), key()?, arg(&a, "lane")?).await?),
+        "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
+        "answer_questions" => out(answer_questions(
+            st(),
+            key()?,
+            arg(&a, "runId")?,
+            arg(&a, "answers")?,
+            arg(&a, "checkAgain")?,
+            arg(&a, "toJira")?,
+        )
+        .await?),
+        "action_info" => out(action_info(st())),
+        "set_action_secret" => out(set_action_secret(arg(&a, "id")?, arg(&a, "value")?)?),
+        "start_qa" => out(start_qa(st(), key()?).await?),
+        "retry_run" => out(retry_run(st(), key()?).await?),
+        "mark_done" => out(mark_done(st(), key()?).await?),
+        "dismiss_finding" => out(dismiss_finding(st(), key()?, arg(&a, "index")?, arg(&a, "reason")?)?),
+        "mr_action" => out(mr_action(st(), key()?, arg(&a, "action")?).await?),
+        "fix_mr" => out(fix_mr(st(), key()?, arg(&a, "what")?).await?),
+        "forget_run" => out(forget_run(st(), key()?)),
+        "set_filter" => out(set_filter(st(), arg(&a, "filter")?).await?),
+        "connect_gitlab" => out(connect_gitlab(st(), arg(&a, "url")?, arg(&a, "token")?).await?),
+        "disconnect_gitlab" => out(disconnect_gitlab(st())),
+        "open_mr" => out(open_mr(st(), key()?).await?),
+        "list_environments" => out(list_environments(st()).await?),
+        "cached_environment_harnesses" => out(cached_environment_harnesses()),
+        "environment_harnesses" => out(environment_harnesses(st(), arg(&a, "id")?, arg(&a, "refresh")?).await?),
+        "link_environment" => out(link_environment(st(), arg(&a, "url")?, arg(&a, "code")?, arg(&a, "access")?).await?),
+        "unlink_environment" => out(unlink_environment(st(), arg(&a, "id")?).await?),
+        "resolve_link" => out(resolve_link(arg(&a, "url")?)?),
+        _ => Err(format!("\"{cmd}\" works only in the Handoff window.")),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -500,6 +738,8 @@ fn main() {
         .setup(|app| {
             let shared: S = Arc::new(Shared::new(app.handle().clone()));
             app.manage(shared.clone());
+            let web = shared.clone();
+            tauri::async_runtime::spawn(async move { web::apply(&web).await });
             engine::start_loops(shared);
             Ok(())
         })
@@ -529,8 +769,16 @@ fn main() {
             dispatch,
             answer_agent,
             move_ticket,
+            run_action,
+            answer_questions,
+            action_info,
+            set_action_secret,
             start_qa,
             retry_run,
+            mark_done,
+            dismiss_finding,
+            mr_action,
+            fix_mr,
             forget_run,
             set_filter,
             connect_gitlab,
@@ -542,6 +790,9 @@ fn main() {
             link_environment,
             unlink_environment,
             open_url,
+            web_status,
+            set_web,
+            new_web_token,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Handoff");
