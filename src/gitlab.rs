@@ -1,5 +1,5 @@
 //! GitLab REST client (v4) with a personal or project access token.
-//! Handoff uses it to open a merge request when QA passes, to find the merge
+//! Prompt Factory uses it to open a merge request when QA passes, to find the merge
 //! request of a ticket, to show its state, pipeline and approvals, and to
 //! merge, rebase or add it to the merge train.
 
@@ -158,7 +158,7 @@ impl GitLab {
             bail!("Enter the access token.");
         }
         let http = reqwest::Client::builder()
-            .user_agent("handoff-desktop/0.1")
+            .user_agent("prompt-factory/0.1")
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self { http, base, token, trains: Default::default() })
@@ -565,7 +565,7 @@ fn merge_error(e: anyhow::Error, what: &str) -> anyhow::Error {
     let why = if s.contains("405") || s.contains("406") || s.contains("422") {
         "GitLab says that it cannot do this now. Check the merge request in GitLab."
     } else if s.contains("409") {
-        "The branch changed after Handoff read it. Wait for the next refresh, then try again."
+        "The branch changed after Prompt Factory read it. Wait for the next refresh, then try again."
     } else if s.contains("401") || s.contains("403") {
         "Your GitLab user does not have permission."
     } else {

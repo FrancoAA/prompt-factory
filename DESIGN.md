@@ -1,5 +1,5 @@
 ---
-name: Handoff
+name: Prompt Factory
 description: A Jira kanban that hands tickets to T3 Code agents, dressed as part of T3 Code.
 colors:
   canvas: "#0a0a0a"
@@ -115,11 +115,11 @@ components:
     rounded: "{rounded.dialog}"
 ---
 
-# Design System: Handoff
+# Design System: Prompt Factory
 
 ## Overview
 
-**North star: part of T3 Code.** Handoff must feel like a panel of T3 Code, not a separate product (user decision, 2026-12-03). It copies T3 Code's geometry, type, controls and shell, and by default it wears the user's current T3 Code theme. Settings → Appearance can give Handoff its own theme, mode, contrast, fonts and the compact view (user decision, 2026-12-05).
+**North star: part of T3 Code.** Prompt Factory must feel like a panel of T3 Code, not a separate product (user decision, 2026-12-03). It copies T3 Code's geometry, type, controls and shell, and by default it wears the user's current T3 Code theme. Settings → Appearance can give Prompt Factory its own theme, mode, contrast, fonts and the compact view (user decision, 2026-12-05).
 
 Mode is Operate: a dense desktop tool the user checks many times a day. Scanability and one clear next step beat expression. Colour carries agent state only.
 
@@ -140,7 +140,7 @@ Muted text inside dialogs, menus and toasts uses `--text-muted-overlay`, solved 
 
 ## Typography
 
-Two families, both shipped in `ui/fonts` (SIL OFL 1.1), so Handoff looks the same on every machine. Sans: as in T3 Code, the Apple system font on macOS and Inter everywhere else (`--font-sans`). Inter comes first in the stack, because WebKit reads `-apple-system` as the system font on every OS; `data-os="mac"` puts SF first on macOS. Mono: JetBrains Mono, for ticket keys, branch names, paths, JQL and prompt templates, always with ligatures off, so `!=` and `>=` show as the user types them. The user's T3 `fontFamilySans` and `fontFamilyCode` win when set.
+Two families, both shipped in `ui/fonts` (SIL OFL 1.1), so Prompt Factory looks the same on every machine. Sans: as in T3 Code, the Apple system font on macOS and Inter everywhere else (`--font-sans`). Inter comes first in the stack, because WebKit reads `-apple-system` as the system font on every OS; `data-os="mac"` puts SF first on macOS. Mono: JetBrains Mono, for ticket keys, branch names, paths, JQL and prompt templates, always with ligatures off, so `!=` and `>=` show as the user types them. The user's T3 `fontFamilySans` and `fontFamilyCode` win when set.
 
 Fixed px scale for dense UI. Contrast comes from size and weight, never from new colours:
 
@@ -172,7 +172,7 @@ Mostly flat with 1px borders, as in T3. Shadows only for things that float: menu
 
 ## Logo
 
-The logo is a tired cat in a tie next to a factory, with a terminal prompt in a speech bubble (black line art, user's design, 2026-12-05). The app icons (`icons/`) put it on a white rounded tile; `ui/favicon.png` is the same tile for browsers. In the UI (`.brand-mark`: sidebar, connect screen, About, the web sign-in page) it is a mask (`ui/logo.png`) filled with the text colour, so it follows the theme. Sizes under 64px use a copy with thicker lines, so the cat stays readable. Don't put the logo on an accent tile or recolour it with the accent.
+The logo is a tired cat in a tie next to a factory, with a terminal prompt in a speech bubble (black line art, user's design, 2026-12-05). The app icons (`icons/`) put it on a white rounded tile; `ui/favicon.png` is the same tile for browsers. It does not look good small, so the sidebar shows only the name (user decision, 2026-12-05). The board shows it large behind the lanes: `.board-area::before`, a mask (`ui/board-logo.png`) in the theme's text colour at 5% opacity, centred, at most 440px, fixed while the lanes scroll. The connect screen (56px), About (44px) and the web sign-in page (40px) use `.brand-mark`, a mask (`ui/logo.png`, thicker lines) in the text colour. Don't put the logo on an accent tile or recolour it with the accent.
 
 ## Shapes
 
@@ -187,13 +187,13 @@ Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status c
 - **Composer**: full only when the agent waits for an answer. In other quiet states a dashed row "Message the agent…" opens it, with one hint per state. Not on the Ticket tab. Sending clears and locks it; on an error the text comes back.
 - **Buttons that call the backend** show a spinner and cannot be clicked again until the call ends. Error toasts name the action: "Could not start QA for DEMO-4".
 - **Confirm dialog**: the app's own (never the webview's `confirm()`), with a `danger-outline` button for destructive actions. Dialogs with edits ask before they close. A dialog with a form or a scrolling body has a × in its header and a line under the header; × does the same as Cancel.
-- **Toasts**: at most 3. A toast for a ticket that waits for you stays until a click, and the click opens the ticket. When the window is not in focus, the same goes to a desktop notification, and the window title shows the count, "(2) Handoff".
+- **Toasts**: at most 3. A toast for a ticket that waits for you stays until a click, and the click opens the ticket. When the window is not in focus, the same goes to a desktop notification, and the window title shows the count, "(2) Prompt Factory".
 - **Tabs**: T3 ToggleGroup (segmented, raised active item). A count pill shows the number of comments.
 - **Resize edge**: an 8px hit area on the panel's left edge; a 2px focus-colour line shows on hover, focus and drag. It is a `separator` with arrow keys.
 - **Jira text** (`.rich`): line breaks kept, links clickable, images in their place (max 320px high, click to view). A file that is no image is a small chip.
 - **Attachments**: images as 112px tiles with the file name under the thumbnail; other files as rows with name and size. A file that cannot load shows "No preview", never a broken-image icon.
 - **Comment**: 22px initials avatar, name, "You" badge on your own, date; the body indented under the name; then quiet actions (Reply, Send to agent or Start agent with this; icon buttons for Copy, Open in Jira, Delete). The Jira comment box is the composer card with a reply chip; `Ctrl+Enter` posts, because Jira comments often have several lines.
-- **Prompt template editor** (Settings → Prompts): heading with a "Changed" badge and **Reset to default**; a row of mono placeholder chips (click inserts at the cursor, the tooltip says what it gives); a mono textarea; warnings in the warning tone under it (unknown placeholder, a missing part that Handoff adds); **Preview** shows the message for a real ticket in a code block, then the fixed part in a dashed, dimmed block, because the user cannot change it.
+- **Prompt template editor** (Settings → Prompts): heading with a "Changed" badge and **Reset to default**; a row of mono placeholder chips (click inserts at the cursor, the tooltip says what it gives); a mono textarea; warnings in the warning tone under it (unknown placeholder, a missing part that Prompt Factory adds); **Preview** shows the message for a real ticket in a code block, then the fixed part in a dashed, dimmed block, because the user cannot change it.
 - **Image viewer**: wide dialog, the image on a checkerboard, round previous and next buttons, "Open in image app" in the footer.
 - **Filter chips** (bar under the top bar): 28px, control radius, dashed border when off; solid border and neutral fill when on (not the accent: the accent means "an agent works"), with the value in the label ("Label: payments"). The Jira-query chips (Updated, Open sprints) come first, then a thin rule, then the board chips. While Jira loads again, the bar label says "Loading from Jira…". Each list chip opens a menu with check boxes and counts; "Updated" uses radio marks. The **Merge request** chip has fixed options in a fixed order (Open, Draft, Merged, Merged not Done in Jira, Closed, No merge request, Not checked yet), shows only the options that have tickets, uses "MR" and short names in its label when on, and hides when no ticket was checked. "Clear all" shows when a filter or a search is on, and clears both. No match: one message over the whole board with **Clear search** / **Clear filters**. The bar ends (right-aligned) with the Jira sync: "Synced 1m ago" in muted tabular numerals and a 26px refresh icon button; "Syncing…" with a spinner, or "Sync failed" in the error tone with the reason as a tooltip.
 - **Lane head**: lane icon (built-in lanes keep their colours; a user lane takes the icon of its first step, muted), name, count, then a ⋯ button that shows on hover or focus (always on touch). With the panel docked, the button floats over the end of the head, so a hidden button does not take the name's space. Its menu: Edit lane…, Move left, Move right, and Delete lane (user lanes only, with the confirm dialog). During a drag the head shows what a drop does for a card from the drag's lane: the first step that applies, plus "+ N more" ("Start an agent", "Run Notify team + 1 more", "Move to Blocked").
@@ -219,7 +219,7 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 | QA off, agent done | Ready for QA |
 | QA passed | QA passed |
 | You marked it done | Marked done |
-| QA failed, Handoff stopped | QA failed · N findings (the card says why it stopped) |
+| QA failed, Prompt Factory stopped | QA failed · N findings (the card says why it stopped) |
 | Error | Agent run failed |
 
 ## Accessibility
@@ -236,5 +236,5 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 - Do keep one primary action per state card.
 - Don't add a second family or a display face.
 - Don't put borders on timeline detail blocks; the user's theme borders are strong.
-- Do keep *Same as T3 Code* as the default theme; a Handoff theme is a choice the user makes.
+- Do keep *Same as T3 Code* as the default theme; a Prompt Factory theme is a choice the user makes.
 - Don't put a theme in the code; add a JSON file to `themes/`.

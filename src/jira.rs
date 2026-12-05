@@ -128,7 +128,7 @@ impl Jira {
             format!("Bearer {}", token.trim())
         };
         let http = reqwest::Client::builder()
-            .user_agent("handoff-desktop/0.1")
+            .user_agent("prompt-factory/0.1")
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self {

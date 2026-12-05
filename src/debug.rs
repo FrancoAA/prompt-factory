@@ -1,4 +1,4 @@
-//! Debug mode: `handoff --debug` or `HANDOFF_DEBUG=1`.
+//! Debug mode: `prompt-factory --debug` or `HANDOFF_DEBUG=1`.
 //!
 //! - Its own profile (`handoff-debug` folders), so it never changes the daily
 //!   settings and runs, and both can run at the same time. The first start
@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 
 static ON: OnceLock<bool> = OnceLock::new();
 
-/// True when Handoff started in debug mode.
+/// True when Prompt Factory started in debug mode.
 pub fn on() -> bool {
     *ON.get().unwrap_or(&false)
 }
@@ -41,7 +41,7 @@ pub fn init() {
     log(
         "app",
         &format!(
-            "Handoff {} ({}) started in debug mode. Config: {}. Data: {}.",
+            "Prompt Factory {} ({}) started in debug mode. Config: {}. Data: {}.",
             env!("CARGO_PKG_VERSION"),
             if cfg!(debug_assertions) { "debug build" } else { "release build" },
             crate::config::app_config_dir().display(),

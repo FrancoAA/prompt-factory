@@ -109,7 +109,7 @@ impl Default for Agents {
 pub struct Automation {
     /// When the implementation agent finishes. A lane that starts QA runs the QA agent.
     pub after_agent: String,
-    /// When QA passes. Handoff also adds a Jira comment with the QA summary.
+    /// When QA passes. Prompt Factory also adds a Jira comment with the QA summary.
     pub after_pass: String,
     /// When QA fails. A lane that starts the agent sends the findings back.
     pub after_fail: String,
@@ -199,11 +199,11 @@ pub struct Lane {
     pub statuses: Vec<String>,
     /// The Jira status to set when a card moves here. Empty: any status of the lane.
     pub drop_status: String,
-    /// Tickets with this label show here. Handoff adds it when it moves a card
+    /// Tickets with this label show here. Prompt Factory adds it when it moves a card
     /// here and Jira has no status for the lane, and removes it when the card leaves.
     pub label: String,
     /// What runs when a card enters the lane (a drop, "Move to", or the agent
-    /// pipeline), in order. A Jira status change made outside Handoff runs nothing.
+    /// pipeline), in order. A Jira status change made outside Prompt Factory runs nothing.
     pub actions: Vec<LaneStep>,
     #[serde(skip_serializing)]
     pub action: Option<LaneAction>,
@@ -247,7 +247,7 @@ pub struct CustomAction {
     pub timeout_minutes: u32,
     // Webhook: an HTTP POST.
     pub url: String,
-    /// JSON body with placeholders. Empty: Handoff's own JSON of the ticket.
+    /// JSON body with placeholders. Empty: Prompt Factory's own JSON of the ticket.
     pub body: String,
     /// Header name for the secret (for example Authorization). The value is in the keyring.
     pub secret_header: String,
@@ -324,10 +324,10 @@ impl Default for WebSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitSettings {
-    /// Put before each new agent branch name, for example `handoff/` or `jdoe/`.
+    /// Put before each new agent branch name, for example `factory/` or `jdoe/`.
     /// Empty means no prefix.
     pub branch_prefix: String,
-    /// Credit Handoff and the agents: "Handoff" in Jira comments and merge
+    /// Credit Prompt Factory and the agents: "Prompt Factory" in Jira comments and merge
     /// requests, and the agents' own credit lines (Co-Authored-By trailers,
     /// "Generated with" lines) in commits and pull requests. Off by default.
     pub attribution: bool,
@@ -335,12 +335,12 @@ pub struct GitSettings {
 
 impl Default for GitSettings {
     fn default() -> Self {
-        Self { branch_prefix: "handoff/".into(), attribution: false }
+        Self { branch_prefix: "factory/".into(), attribution: false }
     }
 }
 
 /// Settings → Appearance. The same choices as T3 Code's Appearance page,
-/// where Handoff has the surface for them, and the compact view.
+/// where Prompt Factory has the surface for them, and the compact view.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Appearance {
@@ -348,11 +348,11 @@ pub struct Appearance {
     /// the theme that T3 Code uses.
     pub theme: String,
     /// `system`, `light` or `dark`, for a theme that has both. Not used when
-    /// Handoff follows T3 Code.
+    /// Prompt Factory follows T3 Code.
     pub mode: String,
     /// 50 to 200 percent: the contrast of borders and muted text.
     pub contrast: u32,
-    /// Font families. Empty: T3 Code's font, else Handoff's.
+    /// Font families. Empty: T3 Code's font, else Prompt Factory's.
     pub font_sans: String,
     pub font_mono: String,
     /// 12 to 20. 16 is the normal size; the desktop app zooms by size / 16.
@@ -479,7 +479,7 @@ pub struct Config {
     pub appearance: Appearance,
 }
 
-/// The user's prompt templates. Empty means Handoff's default, so a better
+/// The user's prompt templates. Empty means Prompt Factory's default, so a better
 /// default in a later version reaches the users who did not change it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]

@@ -505,11 +505,11 @@ pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa_passed
     let why = if qa_passed {
         format!("QA passed for {key}.")
     } else {
-        format!("Handoff opens a draft merge request for {key} before QA.")
+        format!("Prompt Factory opens a draft merge request for {key} before QA.")
     };
     let ask = format!(
         "{why}{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
-Do not open a merge request; Handoff opens it. Do not change the code. \
+Do not open a merge request; Prompt Factory opens it. Do not change the code. \
 Report `pushed` with the output of `git remote get-url origin` and the branch, or `failed` with the error."
     );
     if remote {
@@ -931,7 +931,7 @@ pub fn fix_pipeline_message(key: &str, mr: &crate::gitlab::MergeRequest, branch:
         url = if mr.pipeline_url.is_empty() { &mr.web_url } else { &mr.pipeline_url },
     );
     if jobs.is_empty() {
-        s.push_str("Handoff could not read the failed jobs. Find them in GitLab, or run the project's checks (lint, types, tests, build) to find the failure.\n");
+        s.push_str("Prompt Factory could not read the failed jobs. Find them in GitLab, or run the project's checks (lint, types, tests, build) to find the failure.\n");
     } else {
         s.push_str("\n## Failed jobs\n");
         for j in jobs {
@@ -1060,7 +1060,7 @@ pub fn jira_pass_comment(
 ) -> String {
     let mut s = format!(
         "QA passed ({}round {round}).\n\n{}\n\nBranch: {branch}",
-        if credit { "Handoff, " } else { "" },
+        if credit { "Prompt Factory, " } else { "" },
         qa_summary.trim()
     );
     if !impl_link.is_empty() {
@@ -1072,11 +1072,11 @@ pub fn jira_pass_comment(
     s
 }
 
-/// The Jira comment when the user marks a ticket done in Handoff.
+/// The Jira comment when the user marks a ticket done in Prompt Factory.
 pub fn jira_done_comment(credit: bool, round: u32, branch: &str, notes: &[String], impl_link: &str) -> String {
     let mut s = format!(
         "Marked done by hand{} after {round} QA round(s).\n\nBranch: {branch}",
-        if credit { " in Handoff" } else { "" }
+        if credit { " in Prompt Factory" } else { "" }
     );
     if !impl_link.is_empty() {
         s.push_str(&format!("\nImplementation thread: {impl_link}"));
@@ -1094,7 +1094,7 @@ pub fn jira_done_comment(credit: bool, round: u32, branch: &str, notes: &[String
 pub fn jira_no_change_comment(credit: bool, summary: &str, impl_link: &str) -> String {
     let mut s = format!(
         "Marked done by hand{}: no code change was needed.",
-        if credit { " in Handoff" } else { "" }
+        if credit { " in Prompt Factory" } else { "" }
     );
     if !summary.trim().is_empty() {
         s.push_str(&format!("\n\n{}", summary.trim()));
@@ -1322,9 +1322,9 @@ mod tests {
 
     #[test]
     fn credit_lines_follow_the_setting() {
-        assert!(jira_pass_comment(true, 1, "b", "ok", "", "").starts_with("QA passed (Handoff, round 1)."));
+        assert!(jira_pass_comment(true, 1, "b", "ok", "", "").starts_with("QA passed (Prompt Factory, round 1)."));
         assert!(jira_pass_comment(false, 1, "b", "ok", "", "").starts_with("QA passed (round 1)."));
-        assert!(jira_done_comment(true, 2, "b", &[], "").starts_with("Marked done by hand in Handoff after 2"));
+        assert!(jira_done_comment(true, 2, "b", &[], "").starts_with("Marked done by hand in Prompt Factory after 2"));
         assert!(jira_done_comment(false, 2, "b", &[], "").starts_with("Marked done by hand after 2"));
         assert!(jira_no_change_comment(false, "Fixed by abc1234.", "").starts_with("Marked done by hand: no code change"));
     }

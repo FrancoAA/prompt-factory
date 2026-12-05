@@ -10,11 +10,11 @@ web
 
 ## Users
 
-One developer who has Jira tickets assigned to them and runs coding agents in T3 Code on the same machine. They keep Handoff open next to T3 Code during the work day, look at it often, and act on a ticket when an agent needs them.
+One developer who has Jira tickets assigned to them and runs coding agents in T3 Code on the same machine. They keep Prompt Factory open next to T3 Code during the work day, look at it often, and act on a ticket when an agent needs them.
 
 ## Product Purpose
 
-Handoff shows the user's assigned Jira tickets as a kanban board and hands tickets to T3 Code agents. Dragging a ticket to In Progress starts an implementation agent. When it finishes, a second agent does QA. Handoff moves the ticket in Jira at each step. Success: the user only acts when an agent asks a question or QA fails.
+Prompt Factory shows the user's assigned Jira tickets as a kanban board and hands tickets to T3 Code agents. Dragging a ticket to In Progress starts an implementation agent. When it finishes, a second agent does QA. Prompt Factory moves the ticket in Jira at each step. Success: the user only acts when an agent asks a question or QA fails.
 
 ## Positioning
 
@@ -23,7 +23,7 @@ It is a thin control surface over two tools the user already has: Jira (the work
 ## Operating Context
 
 - Jira Cloud (API token) or Data Center (personal access token).
-- T3 Code runs locally; Handoff calls the `t3` CLI and reads T3 Code's data in `~/.t3`.
+- T3 Code runs locally; Prompt Factory calls the `t3` CLI and reads T3 Code's data in `~/.t3`.
 - There is no mapping from Jira projects to repositories. By default the agent finds the repository itself.
 
 ## Capabilities and Constraints
@@ -34,7 +34,7 @@ It is a thin control surface over two tools the user already has: Jira (the work
 
 ## Brand Commitments
 
-- Handoff must look like part of T3 Code: T3 Code's type, controls and density, and the user's current T3 Code theme colours (read at start from `~/.t3/userdata`), with the stock T3 Code palette as the fallback. (User decision, 2026-12-03.)
+- Prompt Factory must look like part of T3 Code: T3 Code's type, controls and density, and the user's current T3 Code theme colours (read at start from `~/.t3/userdata`), with the stock T3 Code palette as the fallback. (User decision, 2026-12-03.)
 - Layout follows T3 Code's shell: a left sidebar and a slim header over the main area. (User decision, 2026-12-03.)
 - The user writes in ASD-STE100 Simplified Technical English; UI copy follows it.
 

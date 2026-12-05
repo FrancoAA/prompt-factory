@@ -5,7 +5,7 @@
 //! main.rs), and `GET /api/events` streams each snapshot as a server-sent
 //! event. Jira files come from `/files/<id>`.
 //!
-//! The page gives full control of Handoff, so each request needs the access
+//! The page gives full control of Prompt Factory, so each request needs the access
 //! token. The access link (`/?token=…`) puts it in an HttpOnly cookie. POST
 //! requests from other origins are refused. A new token signs out all browsers.
 
@@ -308,7 +308,7 @@ async fn index(Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> 
             return set_cookie();
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-        return login_page("This access link is not valid any more. Copy a new one from Handoff → Settings → Web access.");
+        return login_page("This access link is not valid any more. Copy a new one from Prompt Factory → Settings → Web access.");
     }
     if signed_in(&headers) {
         return asset_named("index.html");
@@ -341,7 +341,7 @@ fn login_page(error: &str) -> Response {
     };
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Handoff</title><link rel="icon" type="image/png" href="/favicon.png"><style>
+<title>Prompt Factory</title><link rel="icon" type="image/png" href="/favicon.png"><style>
 :root {{ --bg:#f6f6f7; --card:#fff; --text:#18181b; --muted:#6b6b75; --line:#e2e2e6; --accent:#3b5bdb; --err:#c92a2a; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#111113; --card:#1a1a1d; --text:#ececef; --muted:#9a9aa3; --line:#2c2c31; --accent:#7c93f5; --err:#ff8787; }} }}
 * {{ box-sizing:border-box; }}
@@ -355,8 +355,8 @@ button {{ margin-top:14px; width:100%; padding:9px; border:0; border-radius:8px;
 .err {{ color:var(--err); margin:12px 0 0; }}
 </style></head><body><main>
 <span class="mark" aria-hidden="true"></span>
-<h1>Sign in to Handoff</h1>
-<p>Open the access link from Handoff → Settings → Web access, or paste the link or its token here.</p>
+<h1>Sign in to Prompt Factory</h1>
+<p>Open the access link from Prompt Factory → Settings → Web access, or paste the link or its token here.</p>
 <form method="post" action="/login"><label for="t">Access link or token</label>
 <input id="t" name="token" type="password" autocomplete="off" autofocus required>
 <button type="submit">Sign in</button></form>{error}
@@ -478,6 +478,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("theme.js", "text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
     ("styles.css", "text/css; charset=utf-8", include_bytes!("../ui/styles.css")),
     ("logo.png", "image/png", include_bytes!("../ui/logo.png")),
+    ("board-logo.png", "image/png", include_bytes!("../ui/board-logo.png")),
     ("favicon.png", "image/png", include_bytes!("../ui/favicon.png")),
     ("fonts/inter-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-wght-normal.woff2")),
     ("fonts/inter-latin-ext-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-ext-wght-normal.woff2")),

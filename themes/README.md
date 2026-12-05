@@ -1,12 +1,12 @@
 # Themes
 
-Each file here is one Handoff theme. Handoff does not build themes into the app: it reads JSON files from three folders, and the first file with an id wins.
+Each file here is one Prompt Factory theme. Prompt Factory does not build themes into the app: it reads JSON files from three folders, and the first file with an id wins.
 
 1. Your themes: `~/.config/handoff/themes/` (Settings → Appearance → **Open themes folder**).
-2. Handoff's themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files of this folder there.
+2. Prompt Factory's themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files of this folder there.
 3. T3 Code's custom themes: `~/.t3/userdata/themes/`.
 
-The theme's id is the file name without `.json`: letters, digits, `-` and `_`. To change a theme of Handoff, copy its file to your folder with the same name and change the copy. Settings → Appearance shows a new file when you open the page or click **Read the files again**. If a file is not a theme, the page says why.
+The theme's id is the file name without `.json`: letters, digits, `-` and `_`. To change a theme of Prompt Factory, copy its file to your folder with the same name and change the copy. Settings → Appearance shows a new file when you open the page or click **Read the files again**. If a file is not a theme, the page says why.
 
 ## Format
 
@@ -26,7 +26,7 @@ The theme's id is the file name without `.json`: letters, digits, `-` and `_`. T
 
 A role that the file does not give comes from the T3 Code theme (`t3-code.json`) of the same appearance, so a small file is enough. The roles are T3 Code's:
 
-| Role | Use in Handoff |
+| Role | Use in Prompt Factory |
 |---|---|
 | `canvas`, `surface`, `surfaceRaised`, `surfaceOverlay` | Backgrounds: the board, cards, the panel, dialogs and menus |
 | `text`, `textMuted`, `placeholder`, `iconMuted` | Text and icons |
@@ -40,7 +40,7 @@ A role that the file does not give comes from the T3 Code theme (`t3-code.json`)
 
 ### T3 Code custom themes
 
-A T3 Code custom theme file also works. It has a `canvas` and an `accent`, and Handoff makes the palette from them the same way as T3 Code. Its `colors` change single roles.
+A T3 Code custom theme file also works. It has a `canvas` and an `accent`, and Prompt Factory makes the palette from them the same way as T3 Code. Its `colors` change single roles.
 
 ```json
 { "name": "Night", "appearance": "dark", "canvas": "#101418", "accent": "#7aa2f7", "colors": { "border": "#2a3038" } }

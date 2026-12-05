@@ -51,7 +51,7 @@ pub struct ActionRun {
     pub answers: Vec<String>,
 }
 
-/// The questions of readiness checks that the user answered in Handoff, for
+/// The questions of readiness checks that the user answered in Prompt Factory, for
 /// the ticket, oldest first: (question, answer). A question asked again keeps
 /// its newest answer.
 pub fn user_answers(sh: &S, key: &str) -> Vec<(String, String)> {
@@ -93,7 +93,7 @@ pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check
     if to_jira && !pairs.is_empty() {
         let text = format!(
             "Answers to the questions from {name}{}:\n{}",
-            if sh.config().git.attribution { " (given in Handoff)" } else { "" },
+            if sh.config().git.attribution { " (given in Prompt Factory)" } else { "" },
             pairs.iter().map(|(q, a)| format!("- {q}\n  {a}")).collect::<Vec<_>>().join("\n")
         );
         sh.jira()?.add_comment(key, &text).await?;
@@ -108,7 +108,7 @@ fn log_path() -> std::path::PathBuf {
     app_data_dir().join("action-runs.json")
 }
 
-/// The saved log. Runs that were at work when Handoff stopped have no waiter now.
+/// The saved log. Runs that were at work when Prompt Factory stopped have no waiter now.
 pub fn load_log() -> Vec<ActionRun> {
     let mut log: Vec<ActionRun> = std::fs::read_to_string(log_path())
         .ok()
@@ -117,7 +117,7 @@ pub fn load_log() -> Vec<ActionRun> {
     for r in log.iter_mut().filter(|r| r.state == "running") {
         r.state = "failed".into();
         r.finished = now();
-        r.detail = "Handoff stopped before the action finished.".into();
+        r.detail = "Prompt Factory stopped before the action finished.".into();
     }
     log
 }
@@ -239,7 +239,7 @@ impl Context {
         self.vars.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v.as_str())
     }
 
-    /// Handoff's own JSON of the ticket: the webhook body and `$HANDOFF_JSON`.
+    /// Prompt Factory's own JSON of the ticket: the webhook body and `$HANDOFF_JSON`.
     fn payload(&self, action: &str) -> Value {
         let v = |k: &str| self.get(k).to_string();
         json!({
@@ -355,7 +355,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         } else {
             format!("\n\nInformation needed before the work can start:\n{}", missing.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n"))
         };
-        let credit = if sh.config().git.attribution { " (Handoff action)" } else { "" };
+        let credit = if sh.config().git.attribution { " (Prompt Factory action)" } else { "" };
         let text = format!("{}{credit}\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
         let res = match sh.jira() {
             Ok(j) => j.add_comment(key, &text).await,
@@ -521,7 +521,7 @@ async fn webhook(a: &CustomAction, ctx: &Context) -> (&'static str, String, Stri
         Ok(c) => c,
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
-    let mut req = http.post(url).json(&body).header("User-Agent", "Handoff");
+    let mut req = http.post(url).json(&body).header("User-Agent", "prompt-factory/0.1");
     if !a.secret_header.is_empty() {
         match load_secret(Vault::Action, &a.id) {
             Some(v) => req = req.header(a.secret_header.as_str(), v),

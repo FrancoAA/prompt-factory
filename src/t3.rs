@@ -553,7 +553,7 @@ impl T3 {
 
     // ---------- theme ----------
 
-    /// The T3 Code theme the user picked, so Handoff can wear the same colours.
+    /// The T3 Code theme the user picked, so Prompt Factory can wear the same colours.
     /// `file` is the theme file for a custom theme; built-in themes have none.
     pub fn theme(&self) -> Value {
         let read = |path: PathBuf| -> Value {
@@ -782,7 +782,7 @@ impl T3 {
     ) -> Result<EnvHarnesses> {
         let target = TurnTarget::Start {
             project_id: self.no_project_id()?,
-            title: format!("Handoff · read harnesses on {env_label}"),
+            title: format!("Prompt Factory · read harnesses on {env_label}"),
             harness: scout.clone(),
             worktree_base: String::new(),
             branch: String::new(),

@@ -1,11 +1,11 @@
 "use strict";
 
-/** True in a browser (Settings → Web access), false in the Handoff window. */
+/** True in a browser (Settings → Web access), false in the Prompt Factory window. */
 const WEB = !window.__TAURI__;
 const T = window.__TAURI__ || webBridge();
 /**
- * Debug mode (`handoff --debug`): boot() fills this from debug_info. Then each
- * command, its time and its error, and each UI error go to the Handoff log.
+ * Debug mode (`prompt-factory --debug`): boot() fills this from debug_info. Then each
+ * command, its time and its error, and each UI error go to the Prompt Factory log.
  */
 let DEBUG = null;
 // Frequent calls that say nothing about a problem when they work.
@@ -60,7 +60,7 @@ for (const [name, level] of [["error", "error"], ["warn", "info"]]) {
     debugLine(level, `console.${name}: ${a.map((x) => (x instanceof Error ? errText(x) : x && typeof x === "object" ? debugArgs(x).trim() : String(x))).join(" ")}`);
   };
 }
-/** Where Handoff keeps tokens: the keyring, or the file of debug mode. */
+/** Where Prompt Factory keeps tokens: the keyring, or the file of debug mode. */
 const secretHome = () => (DEBUG?.on ? "credentials.json (debug mode)" : "the system keyring");
 
 /**
@@ -74,9 +74,9 @@ function webBridge() {
   const fire = (name, payload) => (handlers[name] || []).forEach((f) => f({ payload }));
   // Desktop-only commands: the browser does them itself, or cannot.
   const local = {
-    set_attention: ({ count }) => void (document.title = count > 0 ? `(${count}) Handoff` : "Handoff"),
+    set_attention: ({ count }) => void (document.title = count > 0 ? `(${count}) Prompt Factory` : "Prompt Factory"),
     notify: () => {},
-    open_path: () => Promise.reject("Folders open only in the Handoff window, on the computer that runs Handoff."),
+    open_path: () => Promise.reject("Folders open only in the Prompt Factory window, on the computer that runs Prompt Factory."),
   };
   async function call(cmd, args) {
     if (local[cmd]) return local[cmd](args || {});
@@ -89,14 +89,14 @@ function webBridge() {
         credentials: "same-origin",
       });
     } catch (_) {
-      throw "Handoff does not answer. Make sure that it runs on its computer.";
+      throw "Prompt Factory does not answer. Make sure that it runs on its computer.";
     }
     if (res.status === 401) {
       location.reload();
       throw "Sign in again.";
     }
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw typeof data === "string" ? data : `Handoff answered with error ${res.status}.`;
+    if (!res.ok) throw typeof data === "string" ? data : `Prompt Factory answered with error ${res.status}.`;
     return data;
   }
   function connect() {
@@ -105,13 +105,13 @@ function webBridge() {
     es.onopen = () => {
       if (!lost) return;
       lost = false;
-      toast("Connected to Handoff again", "", "good");
+      toast("Connected to Prompt Factory again", "", "good");
       call("get_state").then((s) => fire("snapshot", s)).catch(() => {});
     };
     es.onerror = () => {
       if (!lost) {
         lost = true;
-        toast("Lost the connection to Handoff", "The page tries again. The Handoff window must stay open.", "warn");
+        toast("Lost the connection to Prompt Factory", "The page tries again. The Prompt Factory window must stay open.", "warn");
       }
       // A stream that the server ended (stop, new token) does not come back by itself.
       if (es.readyState !== EventSource.CLOSED) return;
@@ -672,7 +672,7 @@ function needsYouList() {
     .filter(([, r]) => r && NEEDS_YOU.has(r.phase))
     .sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
 }
-/** The window title shows the count: "(2) Handoff". */
+/** The window title shows the count: "(2) Prompt Factory". */
 function syncAttention() {
   const n = snap?.connected ? needsYouList().length : 0;
   if (n === ui.lastAttention) return;
@@ -941,7 +941,7 @@ function mrBoxHtml(t, r, mr) {
   const acts = [];
   if (basic)
     why = snap.gitlab
-      ? "Handoff cannot read this merge request in GitLab. Check that GitLab can be reached (VPN) and that your token can see the project."
+      ? "Prompt Factory cannot read this merge request in GitLab. Check that GitLab can be reached (VPN) and that your token can see the project."
       : "Connect GitLab to see the pipeline and the approvals, and to merge, rebase or use the merge train here.";
   else if (open) {
     // The developer agent can fix the branch when its work is complete.
@@ -1094,7 +1094,7 @@ const MR_KINDS = [
   ["mergedNotDone", "Merged, not Done in Jira", "The merge request is merged, but the ticket is not in a Done status in Jira. Move it to Done.", "Merged, not Done"],
   ["closed", "Closed", "The merge request was closed without a merge"],
   ["none", "No merge request", "No agent thread and no GitLab search found a merge request for the ticket"],
-  ["unknown", "Not checked yet", "Handoff did not search GitLab for this ticket yet, or GitLab is not connected"],
+  ["unknown", "Not checked yet", "Prompt Factory did not search GitLab for this ticket yet, or GitLab is not connected"],
 ];
 const MR_KIND_LABEL = Object.fromEntries(MR_KINDS.map(([v, l]) => [v, l]));
 let mrUnknownSet = { from: null, set: new Set() };
@@ -2267,7 +2267,7 @@ function stateCard(t, r) {
           title: runLine(r),
           html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
           sum: "Why the agent changed nothing",
-          text: "The agent committed nothing, so Handoff did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
+          text: "The agent committed nothing, so Prompt Factory did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
           actions: [{ act: "done", label: "Mark as done", icon: "checkCircle" }],
         };
       if (r.pendingRequests > 0)
@@ -2300,7 +2300,7 @@ function stateCard(t, r) {
       const branchText = `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`;
       const title = `${runLine(r)}${r.round > 1 ? ` in round ${r.round}` : ""}`;
       if (r.mrStep === "pushing")
-        return { tone: "pass", icon: spin, title, text: "The agent pushes the branch. Then Handoff opens the merge request.", actions: [] };
+        return { tone: "pass", icon: spin, title, text: "The agent pushes the branch. Then Prompt Factory opens the merge request.", actions: [] };
       const canMr = snap.gitlab && r.implThread?.id;
       if (r.mr) {
         // The merge request section under this card shows the details.
@@ -2369,7 +2369,7 @@ function stateCard(t, r) {
 /** Rare or destructive actions, kept out of the way in the ⋯ menu. */
 function menuItems(t, r) {
   const items = [];
-  if (isBusy(r)) items.push({ note: "Handoff cannot stop an agent. To stop it, stop it in T3 Code." });
+  if (isBusy(r)) items.push({ note: "Prompt Factory cannot stop an agent. To stop it, stop it in T3 Code." });
   else if (r) {
     if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
     if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)
@@ -2826,7 +2826,7 @@ async function openFile(id, name) {
   }
   try {
     const how = await invoke("open_attachment", { id });
-    if (how === "folder") toast(`Opened the folder of ${name}`, "This type of file can run code, so Handoff does not open it.", "warn");
+    if (how === "folder") toast(`Opened the folder of ${name}`, "This type of file can run code, so Prompt Factory does not open it.", "warn");
   } catch (err) {
     toast(`Could not open ${name}`, err, "error");
   }
@@ -2910,7 +2910,7 @@ async function mrAct(key, action) {
     },
     "fix-pipeline": {
       title: `Ask the agent to fix the pipeline of !${mr.iid}?`,
-      text: "Handoff gives the developer agent the failed jobs and the end of their logs. The agent fixes the cause and pushes. This uses one agent turn. QA does not run again.",
+      text: "Prompt Factory gives the developer agent the failed jobs and the end of their logs. The agent fixes the cause and pushes. This uses one agent turn. QA does not run again.",
       ok: "Fix the pipeline",
     },
     "fix-conflicts": {
@@ -3051,7 +3051,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (what === "copy-questions") return copyText(questionsText(v), "Questions copied");
     const yes = await confirmDialog({
       title: `Ask the questions in ${key}?`,
-      text: `Handoff adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
+      text: `Prompt Factory adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
       ok: "Add the comment",
     });
     if (!yes) return;
@@ -3077,8 +3077,8 @@ $("#drawer-head").addEventListener("click", async (e) => {
     const yes = await confirmDialog({
       title: `Mark ${key} as done?`,
       text: r?.noChange
-        ? `Handoff moves the ticket to ${to}. It opens no merge request, because the agent changed nothing.`
-        : `Handoff stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
+        ? `Prompt Factory moves the ticket to ${to}. It opens no merge request, because the agent changed nothing.`
+        : `Prompt Factory stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
       ok: "Mark as done",
     });
     if (yes) act(() => invoke("mark_done", { key }), { ok: `${key}: Marked done`, err: `Could not mark ${key} as done` });
@@ -3094,7 +3094,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
   }
   if (what === "tab-mr") return showTab("mr");
   if (what === "forget") {
-    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Handoff stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
+    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Prompt Factory stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
     if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
     return;
   }
@@ -3461,7 +3461,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const verdict = readiness(key);
   const already =
     verdict?.verdict === "alreadyDone"
-      ? `<div class="alert warning">${ic("checkCircle")}<div class="alert-body"><b>${esc(verdict.name)} says the code already does what the ticket asks</b>The agent checks this first. If it is true, it commits nothing and the ticket waits for you. Handoff opens no merge request.</div></div>`
+      ? `<div class="alert warning">${ic("checkCircle")}<div class="alert-body"><b>${esc(verdict.name)} says the code already does what the ticket asks</b>The agent checks this first. If it is true, it commits nothing and the ticket waits for you. Prompt Factory opens no merge request.</div></div>`
       : "";
   const open = verdict?.verdict === "notReady" ? openQuestions(verdict) : [];
   const answered = verdict?.verdict === "notReady" ? verdict.missing.length - open.length : 0;
@@ -3793,13 +3793,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <div class="tpl-vars" role="group" aria-label="Insert a placeholder"><span class="tpl-vars-l">Insert</span>${vars}</div>
         <textarea class="input mono tpl-text" rows="13" spellcheck="false" aria-label="${title} template"></textarea>
         <div class="tpl-warn hidden" role="status"></div>
-        <div class="tpl-foot"><span class="help">Handoff adds the ${kind === "qa" ? "report rules" : "branch, commit and report rules"} after the template.</span><span class="spacer"></span>
+        <div class="tpl-foot"><span class="help">Prompt Factory adds the ${kind === "qa" ? "report rules" : "branch, commit and report rules"} after the template.</span><span class="spacer"></span>
           <button type="button" class="btn outline xs" data-tpl-preview ${first ? "" : 'disabled title="No tickets to preview with"'}>${ic("eye")}Preview</button></div>
         <div class="tpl-preview hidden" aria-live="polite"></div>
       </div>`;
     };
     main.innerHTML = `
-      <div><h3>Prompt templates</h3><p class="d">The messages Handoff sends to the agents. Placeholders such as <code>{{ticket}}</code> take the ticket's data. Hold the pointer on a placeholder to read what it gives.</p>
+      <div><h3>Prompt templates</h3><p class="d">The messages Prompt Factory sends to the agents. Placeholders such as <code>{{ticket}}</code> take the ticket's data. Hold the pointer on a placeholder to read what it gives.</p>
         <div class="field inline"><label for="s-tpl-key">Preview with</label><select class="input" id="s-tpl-key" ${first ? "" : "disabled"}>${
           keys.map((k) => `<option ${k === first ? "selected" : ""}>${esc(k)}</option>`).join("") || "<option>No tickets</option>"
         }</select></div></div>
@@ -3808,15 +3808,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
 
     const timers = {};
     const warnings = (kind, text) => {
-      if (!text.trim()) return ["Empty: Handoff uses the default."];
+      if (!text.trim()) return ["Empty: Prompt Factory uses the default."];
       const used = [...text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]);
       const known = new Set(defs.placeholders.filter((v) => kind === "qa" || !v.qaOnly).map((v) => v.name));
       const unknown = [...new Set(used.filter((n) => !known.has(n)))];
       const out = [];
-      if (unknown.length) out.push(`Unknown: ${unknown.map((n) => `{{${n}}}`).join(", ")}. Handoff leaves ${unknown.length === 1 ? "it" : "them"} as text.`);
-      if (!used.includes("ticket") && !used.includes("description")) out.push("No {{ticket}} or {{description}}: Handoff adds the ticket at the end.");
-      if (kind === "qa" && !used.includes("implementation")) out.push("No {{implementation}}: Handoff adds where the change is at the end.");
-      if (kind === "qa" && !used.includes("previous_findings")) out.push("No {{previous_findings}}: from round 2, Handoff adds the last findings at the end.");
+      if (unknown.length) out.push(`Unknown: ${unknown.map((n) => `{{${n}}}`).join(", ")}. Prompt Factory leaves ${unknown.length === 1 ? "it" : "them"} as text.`);
+      if (!used.includes("ticket") && !used.includes("description")) out.push("No {{ticket}} or {{description}}: Prompt Factory adds the ticket at the end.");
+      if (kind === "qa" && !used.includes("implementation")) out.push("No {{implementation}}: Prompt Factory adds where the change is at the end.");
+      if (kind === "qa" && !used.includes("previous_findings")) out.push("No {{previous_findings}}: from round 2, Prompt Factory adds the last findings at the end.");
       return out;
     };
     const preview = async (sec) => {
@@ -3829,7 +3829,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         const p = await invoke("preview_prompt", { kind, template: cfg.prompts[kind], key });
         if (!box.isConnected) return;
         box.innerHTML = `<div class="pv-label">${ic("eye")}The message for ${esc(key)}</div><pre class="pv-body">${esc(p.body)}</pre>
-          <div class="pv-label">${ic("info")}Handoff adds this after it. You cannot change it, because the workflow needs it.</div><pre class="pv-fixed">${esc(p.fixed)}</pre>`;
+          <div class="pv-label">${ic("info")}Prompt Factory adds this after it. You cannot change it, because the workflow needs it.</div><pre class="pv-fixed">${esc(p.fixed)}</pre>`;
       } catch (err) {
         if (box.isConnected) box.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body"><b>No preview</b>${esc(err)}</div></div>`;
       }
@@ -3885,7 +3885,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       }</span></dd>`;
     const has = (on) => (on ? "a token" : "no token");
     main.innerHTML = `
-      <div><h3>Debug mode</h3><p class="d">Handoff started with <code>--debug</code>, in its own profile: your daily settings and runs do not change. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
+      <div><h3>Debug mode</h3><p class="d">Prompt Factory started with <code>--debug</code>, in its own profile: your daily settings and runs do not change. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
         <div class="dbg-acts"><button class="btn outline sm" id="d-report" title="Versions, connections, runs, settings and the last 300 log lines, for a bug report or a chat">${ic("copy")}Copy report</button>${
           WEB ? "" : `<button class="btn outline sm" id="d-inspect" title="The WebKit inspector of this window">${ic("terminal")}Open the inspector</button>`
         }</div></div>
@@ -3898,7 +3898,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           ${fileRow("Log", info.logFile, info.logDir)}
           ${fileRow("Logins", info.credentialsFile, info.configDir)}
         </dl>
-        <p class="help">The logins file has ${has(info.jiraLogin)} for Jira and ${has(info.gitlabLogin)} for GitLab. Edit it and restart Handoff to sign in with other values. Only your user can read the file, but the tokens in it are plain text.</p></div>`;
+        <p class="help">The logins file has ${has(info.jiraLogin)} for Jira and ${has(info.gitlabLogin)} for GitLab. Edit it and restart Prompt Factory to sign in with other values. Only your user can read the file, but the tokens in it are plain text.</p></div>`;
     main.querySelectorAll("[data-copy-path]").forEach((b) => (b.onclick = () => copyText(b.dataset.copyPath, "Path copied")));
     main.querySelectorAll("[data-open-path]").forEach(
       (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch((e) => toast("Could not open the folder", String(e), "warn")))
@@ -3968,11 +3968,11 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const built = info.built ? new Date(info.built * 1000) : null;
     const builtText = built ? built.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Unknown";
     const commit = info.commit;
-    const summary = `Handoff ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
+    const summary = `Prompt Factory ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
     const pathRow = (label, path) =>
       `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" dir="rtl" title="${esc(path)}"><bdi>${esc(path)}</bdi></span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button><button class="btn ghost-muted xs icon-xs" data-open-path="${esc(path)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button></span></dd>`;
     main.innerHTML = `
-      <div class="about-head"><span class="brand-mark lg" aria-hidden="true"></span><div><h3>Handoff</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
+      <div class="about-head"><span class="brand-mark lg" aria-hidden="true"></span><div><h3>Prompt Factory</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
       <dl class="kv about">
         <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
         <dt>Built</dt><dd>${esc(builtText)}</dd>
@@ -4021,7 +4021,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <p class="help"><code>currentUser()</code> is the owner of the token.</p></div>`;
       $("#s-jql", main).addEventListener("input", (e) => (cfg.jql = e.target.value));
       $("#s-disconnect", main).onclick = async () => {
-        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Handoff deletes the saved token. Agent runs and their threads stay.", ok: "Disconnect", danger: true }))) return;
+        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs and their threads stay.", ok: "Disconnect", danger: true }))) return;
         closeModal(true);
         connectFilled = false;
         applySnapshot(await invoke("disconnect_jira"));
@@ -4033,7 +4033,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <label class="check"><input type="checkbox" id="s-review" ${cfg.automation.reviewFindings !== false ? "checked" : ""}><span>Check QA blockers before they go back</span></label>
           <div id="s-reviewer" class="gap-top"></div></div>
         <div><h3>Coordinator</h3><p class="d">Used only for linked machines. It runs on this machine, starts the agents there, waits for them and relays their results. It also reads the harness list of each linked machine. A fast model is enough.</p><div id="s-coord"></div></div>
-        <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Handoff keeps your last choice for each machine.</p>`;
+        <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Prompt Factory keeps your last choice for each machine.</p>`;
       pickers.implement = harnessPicker($("#s-impl", main), harnesses, cfg.agents.implement);
       pickers.qa = harnessPicker($("#s-qa", main), harnesses, cfg.agents.qa);
       pickers.coordinator = harnessPicker($("#s-coord", main), harnesses, cfg.agents.coordinator);
@@ -4095,8 +4095,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that comes back from a QA lane only moves.",
           startQa: "Starts the QA agent on the agent's branch.",
           openMr: snap.gitlab
-            ? "The agent pushes its branch. Then Handoff opens the merge request and adds its link to the Jira ticket."
-            : "The agent pushes its branch and opens the merge request. Connect GitLab so Handoff opens it and shows its pipeline.",
+            ? "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket."
+            : "The agent pushes its branch and opens the merge request. Connect GitLab so Prompt Factory opens it and shows its pipeline.",
           comment: "",
         }[s.action] || ""
       );
@@ -4169,9 +4169,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           }</select></div>
           <div class="field"><label title="Tickets with this label show in this lane, also when Jira has no status for it">Label <span class="hint">optional</span></label><input class="input mono" data-f="label" value="${esc(l.label || "")}" placeholder="none" spellcheck="false" autocomplete="off"></div>
         </div>
-        ${l.label ? `<p class="help">Tickets with the label <code>${esc(l.label)}</code> show here. Handoff adds it when Jira has no status for this lane, and removes it when the card leaves.</p>` : ""}
+        ${l.label ? `<p class="help">Tickets with the label <code>${esc(l.label)}</code> show here. Prompt Factory adds it when Jira has no status for this lane, and removes it when the card leaves.</p>` : ""}
         <div class="field"><label>When a card enters, in order</label>
-          ${l.actions.length ? `<ol class="steps">${l.actions.map((st, j) => stepHtml(l, st, j)).join("")}</ol>` : `<p class="help steps-none">Nothing runs. Handoff only changes the Jira status.</p>`}
+          ${l.actions.length ? `<ol class="steps">${l.actions.map((st, j) => stepHtml(l, st, j)).join("")}</ol>` : `<p class="help steps-none">Nothing runs. Prompt Factory only changes the Jira status.</p>`}
           <div>${stepAdd(l)}</div></div>
       </section>`;
     };
@@ -4187,17 +4187,17 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const act = document.activeElement;
       const actLane = act?.closest?.("[data-lane]")?.dataset.lane;
       const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
-      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Handoff sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes to a built-in lane by its Jira category. Status changes made in Jira run nothing.</p>
+      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes to a built-in lane by its Jira category. Status changes made in Jira run nothing.</p>
           ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
         <div class="lanes-ed">${cfg.lanes.map(laneHtml).join("")}</div>
         <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
-        <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Handoff moves the ticket after each agent step. Then the lane's steps run.</p>
+        <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Prompt Factory moves the ticket after each agent step. Then the lane's steps run.</p>
           <div class="row3">
             ${pipeSel("afterAgent", "When the agent finishes", "A lane that starts QA runs the QA agent.")}
-            ${pipeSel("afterPass", "When QA passes", "Handoff also adds a Jira comment with the QA summary.")}
+            ${pipeSel("afterPass", "When QA passes", "Prompt Factory also adds a Jira comment with the QA summary.")}
             ${pipeSel("afterFail", "When QA fails", "A lane that starts the agent sends the findings back.")}
           </div>
-          <div class="field inline"><label for="s-rounds">QA rounds before Handoff asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div></div>`;
+          <div class="field inline"><label for="s-rounds">QA rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div></div>`;
       main.scrollTop = keepY;
       if (actSel && main.contains(act) === false) {
         const scope = actLane ? main.querySelector(`[data-lane="${CSS.escape(actLane)}"]`) : main;
@@ -4372,7 +4372,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (a.kind === "agent") {
         body = `<div data-harness></div>
           <div class="field">${labelRow("Prompt", "agent", "Insert a placeholder…")}<textarea class="input mono" data-af="prompt" rows="7" spellcheck="false" placeholder="For example: Write release notes for {{key}} from the changes on {{branch}}. Keep them short.">${esc(a.prompt)}</textarea>
-            <p class="help">Handoff adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project. When the ticket's agent works on a linked machine, this agent works there too.</p></div>
+            <p class="help">Prompt Factory adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project. When the ticket's agent works on a linked machine, this agent works there too.</p></div>
           <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
           <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
           <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
@@ -4384,9 +4384,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       } else {
         const saved = info.secrets.includes(a.id);
         const typed = secrets[a.id];
-        body = `<div class="field"><label>Address</label><input class="input mono" data-af="url" value="${esc(a.url)}" placeholder="https://hooks.example.com/handoff" spellcheck="false" autocomplete="off"></div>
-          <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: Handoff sends its own JSON (event, ticket, lane, fromLane, agent). For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
-            <p class="help">Handoff sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
+        body = `<div class="field"><label>Address</label><input class="input mono" data-af="url" value="${esc(a.url)}" placeholder="https://hooks.example.com/prompt-factory" spellcheck="false" autocomplete="off"></div>
+          <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: Prompt Factory sends its own JSON (event, ticket, lane, fromLane, agent). For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
+            <p class="help">Prompt Factory sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
           <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
               typed === "" ? "Deleted on Save" : saved ? `Saved in ${DEBUG?.on ? "credentials.json" : "the keyring"}. Type to change.` : "Not saved"
@@ -4493,7 +4493,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   }
 
   async function showEnvironments() {
-    main.innerHTML = `<div><h3>Environments</h3><p class="d">Agents can work on other machines that run T3 Code, for example your work machine. Handoff links this T3 Code to them. The agent there does the work, and an agent here coordinates it.</p>
+    main.innerHTML = `<div><h3>Environments</h3><p class="d">Agents can work on other machines that run T3 Code, for example your work machine. Prompt Factory links this T3 Code to them. The agent there does the work, and an agent here coordinates it.</p>
         <div id="s-envs"><div class="loading">${spinner()}Reading linked environments…</div></div></div>
       <div><h3>Link an environment</h3><p class="d">On the other machine, run <code>t3 pair</code> and copy its address and pairing code.</p>
         <div class="stack">
@@ -4576,7 +4576,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         state = `<div class="alert error">${ic("alert")}<div class="alert-body"><b>The web server did not start</b>${esc(st.error)}</div></div>`;
       } else state = "";
       main.innerHTML = `
-        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or on a phone. The browser talks to this window, so the Handoff window must stay open.</p>
+        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or on a phone. The browser talks to this window, so the Prompt Factory window must stay open.</p>
           <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here: start agents, run your shell actions, comment in Jira and merge in GitLab. The connection is plain HTTP. Use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS proxy.</div></div></div>
         <div class="stack">
           <label class="check"><input type="checkbox" id="w-on" ${st.enabled ? "checked" : ""}><span>Serve the board to browsers</span></label>
@@ -4616,7 +4616,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
 
   /** Settings → Git: the branch prefix and the attribution switch. */
   /**
-   * Settings → Appearance: T3 Code's appearance choices where Handoff has
+   * Settings → Appearance: T3 Code's appearance choices where Prompt Factory has
    * the surface for them, and the compact view. Each change shows at once;
    * Cancel puts the saved appearance back (closeModal).
    */
@@ -4656,7 +4656,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     const chosen = good.find((t) => t.id === a.theme);
     const twoModes = chosen ? !!chosen.data.variants?.dark : false;
-    const modeNote = !a.theme ? "Handoff uses T3 Code's light or dark choice." : twoModes ? "For themes that have a light and a dark palette." : `${chosen?.name || "This theme"} has one palette.`;
+    const modeNote = !a.theme ? "Prompt Factory uses T3 Code's light or dark choice." : twoModes ? "For themes that have a light and a dark palette." : `${chosen?.name || "This theme"} has one palette.`;
     const seg = (key, opts, disabled = false) =>
       `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<button type="button" role="radio" data-ap="${key}" data-v="${v}" class="${a[key] === v ? "on" : ""}" aria-checked="${a[key] === v}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div>`;
     const range = (key, min, max, step, unit) =>
@@ -4665,13 +4665,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const fontHint = (mine, theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
 
     main.innerHTML = `
-      <div><h3>Theme</h3><p class="d">Themes are JSON files. Add one, and it shows here: no update of Handoff is necessary.</p>
+      <div><h3>Theme</h3><p class="d">Themes are JSON files. Add one, and it shows here: no update of Prompt Factory is necessary.</p>
         <div class="ap-group">T3 Code</div>
         <div class="th-grid">${card("", "Same as T3 Code", t3Name, t3Pal)}</div>
-        ${group("handoff", "Handoff")}${group("user", "Your themes")}${group("t3", "From T3 Code")}
+        ${group("handoff", "Prompt Factory")}${group("user", "Your themes")}${group("t3", "From T3 Code")}
         ${bad.length ? `<ul class="th-bad">${bad.map((t) => `<li><b>${esc(t.id)}.json</b>: ${esc(t.error)}</li>`).join("")}</ul>` : ""}
         <div class="th-acts">${WEB ? "" : `<button type="button" class="btn outline sm" id="ap-folder">${ic("folder")}Open themes folder</button>`}<button type="button" class="btn ghost-muted sm" id="ap-reload">${ic("rotate")}Read the files again</button></div>
-        <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. Its name is the theme's id. Copy a file from <code>themes/</code> in the Handoff repository to start. A T3 Code theme file also works.</p></div>
+        <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. Its name is the theme's id. Copy a file from <code>themes/</code> in the Prompt Factory repository to start. A T3 Code theme file also works.</p></div>
       <div class="ap-rows">
         ${row("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
         ${row("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
@@ -4737,15 +4737,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   }
 
   function showGit() {
-    cfg.git ||= { branchPrefix: "handoff/", attribution: false };
+    cfg.git ||= { branchPrefix: "factory/", attribution: false };
     const t = snap.tickets?.[0] || { key: "PAY-12", summary: "Fix refund retries" };
     main.innerHTML = `
       <div><h3>Branch names</h3><p class="d">Each implementation agent works on a new branch. Its name is the prefix, the ticket key and the start of the summary. You can still change the name in the start dialog.</p>
         <div class="field"><label for="s-prefix">Branch prefix</label><input class="input mono" id="s-prefix" value="${esc(cfg.git.branchPrefix)}" placeholder="No prefix" spellcheck="false" autocomplete="off">
           <p class="help">Next branch: <code id="s-prefix-ex"></code>. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a <code>/</code>. Branches that exist keep their names.</p></div></div>
-      <div><h3>Attribution</h3><p class="d">Credit lines that say Handoff or an agent made the work.</p>
+      <div><h3>Attribution</h3><p class="d">Credit lines that say Prompt Factory or an agent made the work.</p>
         <label class="check"><input type="checkbox" id="s-attr" ${cfg.git.attribution ? "checked" : ""}><span>Add attribution</span></label>
-        <p class="help after-check">On: Handoff names itself in its Jira comments and merge requests, and agents can add their usual credit lines to commits and pull requests (for example <code>Co-Authored-By</code>). Off: Handoff leaves its name out and tells the agents not to add credit lines.</p></div>`;
+        <p class="help after-check">On: Prompt Factory names itself in its Jira comments and merge requests, and agents can add their usual credit lines to commits and pull requests (for example <code>Co-Authored-By</code>). Off: Prompt Factory leaves its name out and tells the agents not to add credit lines.</p></div>`;
     const box = $("#s-prefix", main);
     const ex = () => ($("#s-prefix-ex", main).textContent = branchName(box.value, t.key, t.summary));
     box.addEventListener("input", () => {
@@ -4764,19 +4764,19 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       } on <span class="mono">${esc(g.url)}</span>.</p>
         ${g.error ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>GitLab does not answer</b>${esc(g.error)}</div></div>` : ""}
         <button class="btn outline sm" id="s-gl-off">Disconnect and delete the token</button></div>
-        <div><h3>What Handoff does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Handoff opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on with the "Open a merge request" action of a lane, in Board.</p></div>`;
+        <div><h3>What Prompt Factory does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Prompt Factory opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on with the "Open a merge request" action of a lane, in Board.</p></div>`;
       $("#s-gl-off", main).onclick = async () => {
-        if (!(await confirmDialog({ title: "Disconnect GitLab?", text: "Handoff deletes the saved token and stops reading merge requests.", ok: "Disconnect", danger: true }))) return;
+        if (!(await confirmDialog({ title: "Disconnect GitLab?", text: "Prompt Factory deletes the saved token and stops reading merge requests.", ok: "Disconnect", danger: true }))) return;
         applySnapshot(await invoke("disconnect_gitlab"));
         if (tab === "gitlab") showGitLab();
       };
       return;
     }
-    main.innerHTML = `<div><h3>GitLab</h3><p class="d">Connect GitLab so Handoff can open a merge request when QA passes, and show its pipeline and approvals.</p>
+    main.innerHTML = `<div><h3>GitLab</h3><p class="d">Connect GitLab so Prompt Factory can open a merge request when QA passes, and show its pipeline and approvals.</p>
       <div class="stack">
         <div class="field"><label>GitLab URL</label><input class="input mono" id="s-gl-url" value="${esc(snap.config.gitlab?.url || "https://gitlab.com")}" spellcheck="false" autocomplete="off"></div>
         <div class="field"><label>Access token</label><input class="input mono" id="s-gl-token" type="password" spellcheck="false" autocomplete="off">
-          <p class="help">A personal access token with the <code>api</code> scope. Make one in GitLab under Preferences → Access tokens. Handoff keeps it in ${secretHome()}.</p></div>
+          <p class="help">A personal access token with the <code>api</code> scope. Make one in GitLab under Preferences → Access tokens. Prompt Factory keeps it in ${secretHome()}.</p></div>
         <div><button class="btn primary sm" id="s-gl-on">${ic("link")}Connect</button></div>
         <div id="s-gl-err" class="alert error hidden"></div>
       </div></div>`;
@@ -4927,6 +4927,6 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
       .catch(() => {});
     applySnapshot(await invoke("get_state"));
   } catch (err) {
-    document.body.innerHTML = `<div class="center-view"><div class="alert error">Handoff could not start: ${esc(err)}</div></div>`;
+    document.body.innerHTML = `<div class="center-view"><div class="alert error">Prompt Factory could not start: ${esc(err)}</div></div>`;
   }
 })();

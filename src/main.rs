@@ -261,7 +261,7 @@ fn prompt_defaults() -> PromptDefaults {
 struct PromptPreview {
     /// The template with a real ticket in it.
     body: String,
-    /// What Handoff adds after it.
+    /// What Prompt Factory adds after it.
     fixed: String,
 }
 
@@ -603,14 +603,14 @@ fn open_path(app: tauri::AppHandle, path: String) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(err)
 }
 
-/// "(2) Handoff" when tickets wait for the user; the task bar shows it.
+/// "(2) Prompt Factory" when tickets wait for the user; the task bar shows it.
 #[tauri::command]
 fn set_attention(app: tauri::AppHandle, count: u32, urgent: bool) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_title(&if count > 0 {
-            format!("({count}) Handoff")
+            format!("({count}) Prompt Factory")
         } else {
-            "Handoff".into()
+            "Prompt Factory".into()
         });
         if urgent && !w.is_focused().unwrap_or(true) {
             let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
@@ -625,7 +625,7 @@ fn notify(app: tauri::AppHandle, key: String, title: String, body: String) {
     tauri::async_runtime::spawn(async move {
         let out = tokio::process::Command::new("notify-send")
             .args([
-                "--app-name=Handoff",
+                "--app-name=Prompt Factory",
                 "--icon=dialog-information",
                 "--action=default=Open ticket",
                 "--wait",
@@ -743,9 +743,9 @@ fn debug_report(sh: State<'_, S>) -> String {
         r.push_str(&s);
         r.push('\n');
     };
-    line(format!("# Handoff debug report, {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S %Z")));
+    line(format!("# Prompt Factory debug report, {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S %Z")));
     line(format!(
-        "Handoff {} ({} build, commit {}, built {}), Tauri {}, {}",
+        "Prompt Factory {} ({} build, commit {}, built {}), Tauri {}, {}",
         info.version,
         info.profile,
         if info.commit.is_empty() { "none" } else { info.commit },
@@ -806,7 +806,7 @@ fn debug_report(sh: State<'_, S>) -> String {
     line("## Log (last 300 lines)".into());
     let lines = debug::tail(0, 300);
     if lines.is_empty() {
-        line(if debug::on() { "Empty".into() } else { "Start Handoff with --debug to get a log.".into() });
+        line(if debug::on() { "Empty".into() } else { "Start Prompt Factory with --debug to get a log.".into() });
     } else {
         line("```".into());
         for l in lines {
@@ -821,7 +821,7 @@ fn debug_report(sh: State<'_, S>) -> String {
 #[tauri::command]
 fn debug_inspector(window: tauri::WebviewWindow) -> Res<()> {
     if !debug::on() {
-        return Err("The inspector opens only in debug mode. Start Handoff with --debug.".into());
+        return Err("The inspector opens only in debug mode. Start Prompt Factory with --debug.".into());
     }
     window.open_devtools();
     Ok(())
@@ -902,7 +902,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "link_environment" => out(link_environment(st(), arg(&a, "url")?, arg(&a, "code")?, arg(&a, "access")?).await?),
         "unlink_environment" => out(unlink_environment(st(), arg(&a, "id")?).await?),
         "resolve_link" => out(resolve_link(arg(&a, "url")?)?),
-        _ => Err(format!("\"{cmd}\" works only in the Handoff window.")),
+        _ => Err(format!("\"{cmd}\" works only in the Prompt Factory window.")),
     }
 }
 
@@ -926,7 +926,7 @@ fn main() {
                 let mut b = tauri::WebviewWindowBuilder::from_config(app.handle(), conf)?
                     .devtools(debug::on() || cfg!(debug_assertions));
                 if debug::on() {
-                    b = b.title("Handoff (debug)").data_directory(config::app_data_dir().join("webview"));
+                    b = b.title("Prompt Factory (debug)").data_directory(config::app_data_dir().join("webview"));
                 }
                 b.build()?;
             }
@@ -997,5 +997,5 @@ fn main() {
             debug_inspector,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Handoff");
+        .expect("error while running Prompt Factory");
 }

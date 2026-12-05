@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Handoff",
+  "productName": "Prompt Factory",
   "version": "0.1.0",
   "identifier": "dev.handoff.desktop",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Handoff",
+        "title": "Prompt Factory",
         "create": false,
         "width": 1320,
         "height": 860,

@@ -1,10 +1,10 @@
 //! Themes are JSON files in folders, not part of the app, so a new theme is
-//! a new file. Handoff reads three folders, in this order; the first file
+//! a new file. Prompt Factory reads three folders, in this order; the first file
 //! with an id wins:
 //!
 //! 1. The user's folder: `~/.config/handoff/themes` (Settings → Appearance
 //!    opens it).
-//! 2. Handoff's themes: `~/.local/share/handoff/themes`. `scripts/install.sh`
+//! 2. Prompt Factory's themes: `~/.local/share/handoff/themes`. `scripts/install.sh`
 //!    copies them there from the repository's `themes` folder. A development
 //!    build also reads the repository's folder.
 //! 3. T3 Code's custom themes: `~/.t3/userdata/themes`.
@@ -46,7 +46,7 @@ pub fn user_dir() -> PathBuf {
     crate::config::app_config_dir().join("themes")
 }
 
-/// Handoff's own theme folders: the installed one, and the repository's in a
+/// Prompt Factory's own theme folders: the installed one, and the repository's in a
 /// development build.
 fn stock_dirs() -> Vec<PathBuf> {
     let mut out = vec![];
@@ -59,7 +59,7 @@ fn stock_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// All themes: the user's, Handoff's, then T3 Code's custom ones.
+/// All themes: the user's, Prompt Factory's, then T3 Code's custom ones.
 pub fn list(t3_userdata: &Path) -> ThemeList {
     let user = user_dir();
     // Make the folder, so the user finds it when they open it.
@@ -135,7 +135,7 @@ fn read_file(path: &Path, id: &str, source: &str) -> ThemeFile {
     t
 }
 
-/// A theme has `colors` (Handoff and T3 Code built-in format), or a
+/// A theme has `colors` (Prompt Factory and T3 Code built-in format), or a
 /// `canvas` and an `accent` (T3 Code custom format).
 fn check(v: &Value) -> Result<(), String> {
     if !v.is_object() {
