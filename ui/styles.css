@@ -1,9 +1,9 @@
-/* Handoff wears T3 Code's design: its type stack, control geometry and palette
+/* Prompt Factory wears T3 Code's design: its type stack, control geometry and palette
    roles. theme.js writes the user's current T3 Code theme into these variables;
    the values below are T3 Code's stock dark palette, used until then. */
 
 /* T3 Code ships Inter and shows it everywhere but macOS, where the Apple system font comes
-   first. Handoff ships the same files. Inter must come first here: WebKit reads
+   first. Prompt Factory ships the same files. Inter must come first here: WebKit reads
    -apple-system as "the system font" on every OS, so on Linux it would pick Liberation Sans.
    theme.js marks macOS (data-os="mac") to put SF first there, as T3 does. JetBrains Mono for keys,
    paths and code. Both are SIL OFL 1.1 (licences in ui/fonts). Latin and Latin Extended
@@ -235,6 +235,7 @@ select.input option, select.input optgroup { background: var(--surface-overlay);
 .center-view { height: 100%; display: grid; place-items: center; padding: 24px 16px; overflow: auto; }
 .loading { display: flex; align-items: center; gap: 8px; color: var(--text-muted); padding: 20px 0; }
 .connect { width: 420px; max-width: 100%; }
+.connect .brand-mark { width: 56px; height: 56px; }
 .connect h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; margin: 28px 0 6px; }
 .connect .lead { color: var(--text-muted); margin: 0 0 24px; font-size: 13.5px; }
 .connect-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
@@ -357,6 +358,12 @@ body.sb-hidden .tb-tools { display: flex; }
 /* ---------- board ---------- */
 /* The board and the ticket panel share the space under the filter bar. */
 .work { position: relative; flex: 1; min-height: 0; display: flex; }
+.board-area { position: relative; flex: 1; min-width: 0; display: flex; isolation: isolate; }
+/* The logo behind the board: large, faint and in the theme's text colour. It does not scroll with the lanes. */
+.board-area::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--text); opacity: var(--board-logo-opacity, 0.05);
+  -webkit-mask: url(board-logo.png) center / min(48%, 64vh, 440px) no-repeat; mask: url(board-logo.png) center / min(48%, 64vh, 440px) no-repeat;
+}
 .board-scroll { flex: 1; min-width: 0; overflow: auto; }
 .board.is-empty { display: grid; grid-template-columns: 1fr; justify-items: center; align-content: start; padding-top: 72px; }
 .board-empty { display: grid; justify-items: center; gap: 6px; text-align: center; color: var(--text-muted); font-size: 13px; padding: 48px 16px; }
@@ -1065,7 +1072,7 @@ input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor
   .th-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* ---------- debug mode (handoff --debug) ---------- */
+/* ---------- debug mode (prompt-factory --debug) ---------- */
 .debug-pill {
   display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; flex: none; cursor: pointer;
   border: 1px dashed color-mix(in srgb, var(--error) 55%, transparent); border-radius: 6px;

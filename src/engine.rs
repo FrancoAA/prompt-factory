@@ -358,7 +358,7 @@ pub struct Shared {
     pub starting: Mutex<bool>,
     pub runs: Mutex<BTreeMap<String, Run>>,
     pub live: Mutex<HashSet<String>>,
-    /// Runs whose turn ended and whose result Handoff still handles (the
+    /// Runs whose turn ended and whose result Prompt Factory still handles (the
     /// push for a draft merge request, the start of QA). The thread watcher
     /// leaves them alone, so it does not ask the agent for the result again.
     pub settling: Mutex<HashSet<String>>,
@@ -401,7 +401,7 @@ impl Shared {
         for r in runs.values_mut() {
             if r.mr_step == "pushing" {
                 r.mr_step = "error".into();
-                r.mr_error = "Handoff stopped before the push finished. Try again.".into();
+                r.mr_error = "Prompt Factory stopped before the push finished. Try again.".into();
             }
             // Runs from before thread links were made openable.
             let env = r.environment_id.clone();
@@ -1295,7 +1295,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         bail!("Choose a harness and a model.");
     }
     let wanted = if req.branch.trim().is_empty() {
-        format!("handoff/{}", req.key.to_lowercase())
+        format!("factory/{}", req.key.to_lowercase())
     } else {
         req.branch.trim().to_string()
     };
@@ -1737,7 +1737,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
                 .unwrap_or(99);
             if tries <= 3 {
                 sh.update(key, |r| {
-                    r.event("info", "The coordinator stopped early. Handoff asks it for the result");
+                    r.event("info", "The coordinator stopped early. Prompt Factory asks it for the result");
                 });
                 let _ = recover(sh, key, agent);
             } else {
@@ -2173,7 +2173,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         sh.update(key, |r| r.qa_commit = commit.clone());
     }
 
-    // Handoff decides the verdict: only blockers send the work back.
+    // Prompt Factory decides the verdict: only blockers send the work back.
     let (mut blockers, minors): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.is_blocker());
     // The findings that the user dismissed stay on the run until it ends.
     let mut notes: Vec<String> = run
@@ -2566,7 +2566,7 @@ async fn send_back_in(sh: &S, key: &str, lane: &str) {
 // ---------------------------------------------------------------- merge requests
 
 /// Opens a merge request for the run's branch. With GitLab connected, the
-/// agent pushes and Handoff opens it; else the agent opens it. Errors go on the run.
+/// agent pushes and Prompt Factory opens it; else the agent opens it. Errors go on the run.
 async fn request_mr(sh: &S, key: &str) {
     let Some(run) = sh.get_run(key) else { return };
     if sh.gitlab.lock().unwrap().is_some() {
@@ -2675,7 +2675,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         };
         let path = crate::gitlab::project_path(&remote_url, gl.base()).ok_or_else(|| {
             anyhow!(
-                "The repository's remote ({remote_url}) is not on {}. Handoff opens merge requests only there.",
+                "The repository's remote ({remote_url}) is not on {}. Prompt Factory opens merge requests only there.",
                 gl.base()
             )
         })?;
@@ -2692,7 +2692,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         }
         // Only a sure "no commits" stops it: a failed compare does not.
         if gl.commits_ahead(&project, &target, &pushed).await.ok() == Some(0) {
-            bail!("The branch {pushed} has no commits that are not on {target}, so Handoff did not open a merge request.");
+            bail!("The branch {pushed} has no commits that are not on {target}, so Prompt Factory did not open a merge request.");
         }
         let ticket = sh.ticket(key);
         let summary = ticket.as_ref().map(|t| t.summary.clone()).unwrap_or(run.summary.clone());
@@ -2706,7 +2706,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
             desc.push_str(&format!("**QA (round {}):** {}\n\n", run.round, qa_summary.trim()));
         }
         if sh.config().git.attribution {
-            desc.push_str("_Opened by Handoff._");
+            desc.push_str("_Opened by Prompt Factory._");
         }
         let desc = desc.trim_end();
         // Before QA passes, a draft: it becomes ready after the pass.
@@ -2733,7 +2733,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 .detail = mr.web_url.clone();
             });
             if created && let Ok(jira) = sh.jira() {
-                let credit = if sh.config().git.attribution { " (Handoff)" } else { "" };
+                let credit = if sh.config().git.attribution { " (Prompt Factory)" } else { "" };
                 let text = format!("Merge request{credit}: {}", mr.web_url);
                 if let Err(e) = jira.add_comment(key, &text).await {
                     sh.update(key, |r| {
@@ -2901,7 +2901,7 @@ async fn adopt_thread_mrs(sh: &S, key: &str, mut prs: Vec<crate::t3::ThreadPr>) 
 
 /// Finds the merge request of each ticket on the board.
 /// 1. A run's threads: T3 Code links the merge requests that an agent opens
-///    to its thread. Handoff keeps the MR on the run.
+///    to its thread. Prompt Factory keeps the MR on the run.
 /// 2. Tickets with no thread: GitLab search for the key.
 ///
 /// Threads are read each time; GitLab search runs at most every 10 minutes
