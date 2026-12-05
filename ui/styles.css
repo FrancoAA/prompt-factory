@@ -809,8 +809,8 @@ body.resizing .drawer { animation: none; }
 
 /* ---------- settings ---------- */
 /* A fixed height, so the footer does not move from tab to tab. */
-.settings { display: grid; grid-template-columns: 184px 1fr; height: min(540px, calc(100vh - 5vh - 190px)); border-top: 1px solid var(--border); margin-top: 14px; min-height: 0; }
-.side { padding: 10px 8px; display: grid; gap: 2px; align-content: start; background: color-mix(in srgb, var(--muted) 70%, transparent); border-right: 1px solid var(--border); }
+.settings { display: grid; grid-template-columns: 184px 1fr; grid-template-rows: minmax(0, 1fr); height: min(540px, calc(100vh - 5vh - 190px)); border-top: 1px solid var(--border); margin-top: 14px; min-height: 0; }
+.side { padding: 10px 8px; display: grid; gap: 2px; align-content: start; overflow-y: auto; min-height: 0; background: color-mix(in srgb, var(--muted) 70%, transparent); border-right: 1px solid var(--border); }
 .side button { display: flex; gap: 9px; align-items: center; text-align: left; height: 32px; padding: 0 10px; border-radius: var(--control-radius); color: var(--text-muted); background: none; border: 0; cursor: pointer; font-size: 13px; font-weight: 500; }
 .side button svg.i { width: 15px; height: 15px; }
 .side button:hover { color: var(--text); background: var(--accent-surface); }
@@ -1006,6 +1006,43 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   #toasts { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100% - 16px); }
 }
 #d-offline:empty { display: none; }
+
+/* ---------- debug mode (handoff --debug) ---------- */
+.debug-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; flex: none; cursor: pointer;
+  border: 1px dashed color-mix(in srgb, var(--error) 55%, transparent); border-radius: 6px;
+  background: color-mix(in srgb, var(--error) 9%, transparent); color: var(--error-fg);
+  font: inherit; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em;
+}
+.debug-pill:hover { border-style: solid; }
+.debug-pill svg.i { width: 13px; height: 13px; }
+.dbg-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.dbg-log-wrap { display: grid; gap: 8px; }
+.dbg-log-h { display: flex; align-items: center; gap: 12px; }
+.dbg-files .kv.about { margin-top: 10px; }
+.dbg-log-h h3 { margin: 0; }
+.tabs.dbg-filter { margin: 0; }
+.dbg-log {
+  height: min(320px, 45vh); min-height: 160px; overflow: auto; resize: vertical; padding: 6px 0;
+  border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--muted) 60%, var(--canvas));
+  font: 11.5px/1.5 var(--font-mono); user-select: text;
+}
+.dbg-log:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dl { display: grid; grid-template-columns: auto 52px minmax(0, 1fr); gap: 10px; padding: 1px 10px; }
+.dl:hover { background: var(--row-hover); }
+.dl-t { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.dl-a { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
+.dl-x { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.dl.err { background: color-mix(in srgb, var(--error) 8%, transparent); }
+.dl.err .dl-x, .dl.err .dl-a { color: var(--error-fg); }
+.dbg-empty { margin: 0; padding: 14px 12px; color: var(--text-muted); font-family: var(--font-sans); font-size: 12.5px; }
+@media (max-width: 560px) {
+  .dl { display: block; padding: 3px 10px; }
+  .dl-t, .dl-a { font-size: 10.5px; }
+  .dl-x { display: block; }
+  .dl-a::before { content: " · "; }
+  .dbg-log { height: 50dvh; }
+}
 
 /* ---------- Settings → Board ---------- */
 .lanes-ed { display: grid; gap: 10px; }

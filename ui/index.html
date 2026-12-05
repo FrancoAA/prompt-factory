@@ -27,7 +27,7 @@
         <div class="field">
           <label for="c-token">API token <span class="hint" id="c-token-hint"></span></label>
           <input class="input" id="c-token" type="password" placeholder="Paste the token" spellcheck="false">
-          <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Handoff keeps the token in the system keyring.</p>
+          <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Handoff keeps the token in <span class="token-home">the system keyring</span>.</p>
         </div>
         <div id="c-error" class="alert error hidden"></div>
         <div class="connect-actions">
@@ -61,6 +61,7 @@
       <header class="topbar">
         <button class="btn ghost-muted icon-sm sb-toggle" id="btn-sidebar" aria-controls="sidebar" data-icon="panelLeft"></button>
         <div class="tb-info" id="topbar"></div>
+        <button class="debug-pill hidden" id="btn-debug" title="Debug mode: open the log"><span data-icon="bug"></span>Debug</button>
         <!-- Narrow windows hide the sidebar; these replace its search and settings. -->
         <div class="tb-tools">
           <label class="sb-search tb-search">

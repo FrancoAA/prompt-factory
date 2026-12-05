@@ -121,9 +121,8 @@ pub async fn local_copy(jira: &Jira, id: &str) -> Result<(PathBuf, bool)> {
         .collect();
     let name = name.trim_start_matches('.').to_string();
     let name = if name.is_empty() { format!("attachment-{id}") } else { name };
-    let dir = dirs::cache_dir()
+    let dir = crate::config::app_cache_dir()
         .ok_or_else(|| anyhow!("No cache folder."))?
-        .join("handoff")
         .join("attachments")
         .join(id);
     let path = dir.join(&name);
