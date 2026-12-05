@@ -1083,7 +1083,32 @@ const FILTERS = [
   { id: "priorities", label: "Priority", icon: "chevronsUp", values: (t) => [t.priority] },
   { id: "labels", label: "Label", icon: "tag", values: (t) => t.labels, optional: true },
   { id: "components", label: "Component", icon: "box", values: (t) => t.components || [], optional: true },
+  { id: "mrs", label: "Merge request", icon: "gitMerge", values: (t) => mrKinds(t), fixed: true },
 ];
+
+/** The options of the merge request filter, in menu order: [value, label, tooltip, short label for the chip]. */
+const MR_KINDS = [
+  ["open", "Open", "An open merge request that is ready for review"],
+  ["draft", "Draft", "An open draft merge request"],
+  ["merged", "Merged", "The merge request is merged"],
+  ["mergedNotDone", "Merged, not Done in Jira", "The merge request is merged, but the ticket is not in a Done status in Jira. Move it to Done.", "Merged, not Done"],
+  ["closed", "Closed", "The merge request was closed without a merge"],
+  ["none", "No merge request", "No agent thread and no GitLab search found a merge request for the ticket"],
+  ["unknown", "Not checked yet", "Handoff did not search GitLab for this ticket yet, or GitLab is not connected"],
+];
+const MR_KIND_LABEL = Object.fromEntries(MR_KINDS.map(([v, l]) => [v, l]));
+let mrUnknownSet = { from: null, set: new Set() };
+/** The merge request kinds of a ticket. A merged MR on a ticket that Jira does not show as done also gives `mergedNotDone`. */
+function mrKinds(t) {
+  const m = snap.mrs?.[t.key];
+  if (!m) {
+    if (mrUnknownSet.from !== snap.mrUnknown) mrUnknownSet = { from: snap.mrUnknown, set: new Set(snap.mrUnknown || []) };
+    return [mrUnknownSet.set.has(t.key) ? "unknown" : "none"];
+  }
+  if (m.state === "merged") return t.statusCategory === "done" ? ["merged"] : ["merged", "mergedNotDone"];
+  if (m.state === "closed") return ["closed"];
+  return [m.draft ? "draft" : "open"];
+}
 
 /** The values a list filter can take, with how many tickets have each. */
 function filterValues(def, f) {
@@ -1093,6 +1118,8 @@ function filterValues(def, f) {
     for (const v of def.values(t)) if (v) counts.set(v, (counts.get(v) || 0) + 1);
   }
   for (const v of f[def.id]) if (!counts.has(v)) counts.set(v, 0);
+  // The merge request kinds keep their own order.
+  if (def.fixed) return MR_KINDS.filter(([v]) => counts.has(v)).map(([v]) => [v, counts.get(v)]);
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
@@ -1116,10 +1143,34 @@ function renderFilters() {
   const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
   setHtml(bar, `${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${sync}`);
   const menu = ui.filterOpen && bar.querySelector(".fmenu");
+  placeFilterMenu(menu);
   if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
   else if (menu && had?.dataset.filter) menu.querySelector('[role^="menuitem"]')?.focus();
   else if (had && !bar.contains(document.activeElement)) bar.querySelector("[data-filter]")?.focus();
 }
+
+/**
+ * In the compact view the filter row scrolls sideways, so it would cut off a
+ * menu that opens under a chip. On a large screen the menu is then fixed under
+ * its chip. (On a phone it is a sheet at the bottom: see styles.css.)
+ */
+function placeFilterMenu(menu) {
+  if (!menu || !document.documentElement.classList.contains("compact") || PHONE?.matches) return;
+  const chip = menu.parentElement.querySelector(".chip").getBoundingClientRect();
+  menu.style.position = "fixed";
+  menu.style.top = `${Math.round(chip.bottom + 6)}px`;
+  menu.style.left = `${Math.round(Math.max(8, Math.min(chip.left, innerWidth - menu.offsetWidth - 8)))}px`;
+}
+// A fixed menu does not move with the row: close it when the row scrolls or the window changes size.
+$("#filterbar").addEventListener("scroll", () => {
+  if (ui.filterOpen && $("#filterbar .fmenu")?.style.position === "fixed") {
+    ui.filterOpen = null;
+    renderFilters();
+  }
+});
+window.addEventListener("resize", () => {
+  if (ui.filterOpen) renderFilters();
+});
 
 function chipHtml(def, f, open) {
     const jiraTip = def.jira ? ' title="Changes the Jira query, so the board loads again"' : "";
@@ -1139,16 +1190,23 @@ function chipHtml(def, f, open) {
           .join("");
     } else {
       const vals = filterValues(def, f);
-      if (def.optional && !vals.length) return "";
       const sel = f[def.id];
       active = sel.length > 0;
-      if (active) text = `${def.label}: ${sel.length === 1 ? sel[0] : `${sel.length} selected`}`;
+      if (def.optional && !vals.length) return "";
+      // No GitLab and no agent merge requests: every ticket is "not checked", so the filter says nothing.
+      if (def.fixed && !active && vals.every(([v]) => v === "unknown")) return "";
+      const name = (v) => (def.fixed ? MR_KIND_LABEL[v] || v : v);
+      const tip = (v) => (def.fixed ? MR_KINDS.find((k) => k[0] === v)?.[2] || "" : "");
+      // The chip uses the short name of a merge request kind, when it has one.
+      const short = (v) => (def.fixed ? MR_KINDS.find((k) => k[0] === v)?.[3] || name(v) : v);
+      if (active) text = `${def.fixed ? "MR" : def.label}: ${sel.length === 1 ? short(sel[0]) : `${sel.length} selected`}`;
       if (open)
         menu =
           vals
             .map(([v, n]) => {
               const on = sel.includes(v);
-              return `<button role="menuitemcheckbox" aria-checked="${on}" data-opt="${esc(v)}"><span class="box">${on ? ic("check") : ""}</span><span class="lbl">${esc(v)}</span><span class="n">${n}</span></button>`;
+              const t = tip(v);
+              return `<button role="menuitemcheckbox" aria-checked="${on}" data-opt="${esc(v)}"${t ? ` title="${esc(t)}"` : ""}><span class="box">${on ? ic("check") : ""}</span><span class="lbl">${esc(name(v))}</span><span class="n">${n}</span></button>`;
             })
             .join("") + (active ? `<div class="sep"></div><button data-opt-clear="1"><span class="box"></span><span class="lbl">Clear ${esc(def.label.toLowerCase())}</span></button>` : "");
     }
@@ -1174,7 +1232,7 @@ async function applyFilter(f) {
     render();
   }
 }
-const NO_FILTER = { updatedDays: 0, sprint: false, statuses: [], types: [], priorities: [], labels: [], components: [] };
+const NO_FILTER = { updatedDays: 0, sprint: false, statuses: [], types: [], priorities: [], labels: [], components: [], mrs: [] };
 /** Clear all: the filters and the search. */
 function clearAll() {
   ui.filterOpen = null;
@@ -1371,15 +1429,16 @@ function boardFilter() {
     priorities: f.priorities || [],
     labels: f.labels || [],
     components: f.components || [],
+    mrs: f.mrs || [],
   };
 }
 function filterCount(f = boardFilter()) {
-  return (f.updatedDays ? 1 : 0) + (f.sprint ? 1 : 0) + ["statuses", "types", "priorities", "labels", "components"].filter((k) => f[k].length).length;
+  return (f.updatedDays ? 1 : 0) + (f.sprint ? 1 : 0) + ["statuses", "types", "priorities", "labels", "components", "mrs"].filter((k) => f[k].length).length;
 }
 function passesFilter(t, f) {
   const has = (list, v) => !list.length || list.includes(v);
   const any = (list, vs) => !list.length || vs.some((v) => list.includes(v));
-  return has(f.statuses, t.status) && has(f.types, t.issueType) && has(f.priorities, t.priority) && any(f.labels, t.labels) && any(f.components, t.components || []);
+  return has(f.statuses, t.status) && has(f.types, t.issueType) && has(f.priorities, t.priority) && any(f.labels, t.labels) && any(f.components, t.components || []) && (!f.mrs.length || any(f.mrs, mrKinds(t)));
 }
 function visibleTickets() {
   const f = boardFilter();
@@ -3913,7 +3972,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const pathRow = (label, path) =>
       `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" dir="rtl" title="${esc(path)}"><bdi>${esc(path)}</bdi></span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button><button class="btn ghost-muted xs icon-xs" data-open-path="${esc(path)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button></span></dd>`;
     main.innerHTML = `
-      <div class="about-head"><span class="brand-mark lg" aria-hidden="true">H</span><div><h3>Handoff</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
+      <div class="about-head"><span class="brand-mark lg" aria-hidden="true"></span><div><h3>Handoff</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
       <dl class="kv about">
         <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
         <dt>Built</dt><dd>${esc(builtText)}</dd>

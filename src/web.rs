@@ -251,8 +251,13 @@ async fn guard(req: Request, next: Next) -> Response {
     res
 }
 
+/// The sign-in page and its form. The page shows the logo, so the two images need no sign-in too.
+fn needs_no_sign_in(path: &str) -> bool {
+    matches!(path, "/" | "/login" | "/logo.png" | "/favicon.png")
+}
+
 async fn guarded(req: Request, next: Next, path: &str) -> Response {
-    let open = path == "/" || path == "/login";
+    let open = needs_no_sign_in(path);
     if req.method() == Method::POST && !same_origin(req.headers()) {
         return (StatusCode::FORBIDDEN, "Requests from other sites are not allowed.").into_response();
     }
@@ -336,20 +341,20 @@ fn login_page(error: &str) -> Response {
     };
     let html = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Handoff</title><style>
+<title>Handoff</title><link rel="icon" type="image/png" href="/favicon.png"><style>
 :root {{ --bg:#f6f6f7; --card:#fff; --text:#18181b; --muted:#6b6b75; --line:#e2e2e6; --accent:#3b5bdb; --err:#c92a2a; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#111113; --card:#1a1a1d; --text:#ececef; --muted:#9a9aa3; --line:#2c2c31; --accent:#7c93f5; --err:#ff8787; }} }}
 * {{ box-sizing:border-box; }}
 body {{ margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; background:var(--bg); color:var(--text); font:14px/1.5 system-ui, sans-serif; }}
 main {{ width:100%; max-width:380px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px; }}
-.mark {{ display:inline-grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--accent); color:#fff; font-weight:700; }}
+.mark {{ display:block; width:40px; height:40px; background:var(--text); -webkit-mask:url(/logo.png) center / contain no-repeat; mask:url(/logo.png) center / contain no-repeat; }}
 h1 {{ font-size:18px; margin:14px 0 4px; }} p {{ margin:0 0 16px; color:var(--muted); }}
 label {{ display:block; font-weight:600; font-size:13px; margin-bottom:6px; }}
 input {{ width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:13px ui-monospace, monospace; }}
 button {{ margin-top:14px; width:100%; padding:9px; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:600; font-size:14px; cursor:pointer; }}
 .err {{ color:var(--err); margin:12px 0 0; }}
 </style></head><body><main>
-<span class="mark" aria-hidden="true">H</span>
+<span class="mark" aria-hidden="true"></span>
 <h1>Sign in to Handoff</h1>
 <p>Open the access link from Handoff → Settings → Web access, or paste the link or its token here.</p>
 <form method="post" action="/login"><label for="t">Access link or token</label>
@@ -472,6 +477,8 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
     ("theme.js", "text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
     ("styles.css", "text/css; charset=utf-8", include_bytes!("../ui/styles.css")),
+    ("logo.png", "image/png", include_bytes!("../ui/logo.png")),
+    ("favicon.png", "image/png", include_bytes!("../ui/favicon.png")),
     ("fonts/inter-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-wght-normal.woff2")),
     ("fonts/inter-latin-ext-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-ext-wght-normal.woff2")),
     ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/jetbrains-mono-latin-wght-normal.woff2")),
@@ -519,5 +526,20 @@ mod tests {
         *TOKEN.lock().unwrap() = String::new();
         h.insert(header::COOKIE, "handoff_web=".parse().unwrap());
         assert!(!signed_in(&h));
+    }
+
+    #[test]
+    fn the_logo_is_public_and_nothing_else_is() {
+        for p in ["/", "/login", "/logo.png", "/favicon.png"] {
+            assert!(needs_no_sign_in(p), "{p}");
+        }
+        for p in ["/app.js", "/styles.css", "/api/events", "/files/1", "/logo.png/x", "/LOGO.png"] {
+            assert!(!needs_no_sign_in(p), "{p}");
+        }
+        for f in ["logo.png", "favicon.png"] {
+            let r = asset_named(f);
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(r.headers()[header::CONTENT_TYPE], "image/png");
+        }
     }
 }
