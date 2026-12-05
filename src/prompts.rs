@@ -79,8 +79,8 @@ pub fn implement_schema() -> Value {
         "properties": {
             "result": {
                 "type": "string",
-                "enum": ["done", "needs_input"],
-                "description": "done: the ticket is implemented and committed. needs_input: you cannot continue without an answer from the user."
+                "enum": ["done", "no_change", "needs_input"],
+                "description": "done: the ticket is implemented and committed. no_change: the code already does what the ticket asks, so you committed nothing. needs_input: you cannot continue without an answer from the user."
             },
             "summary": { "type": "string", "description": "What you changed and how you tested it, in 1 to 6 short sentences." },
             "question": { "type": "string", "description": "When result is needs_input: one clear question for the user. Otherwise an empty string." },
@@ -418,13 +418,14 @@ pub fn action_schema(readiness: bool) -> Value {
         "additionalProperties": false
     });
     if readiness {
-        v["properties"]["ready"] = json!({ "type": "boolean", "description": "True when a developer agent can implement the ticket now." });
+        v["properties"]["ready"] = json!({ "type": "boolean", "description": "True when a developer agent can implement the ticket now. False when the code already does what the ticket asks." });
+        v["properties"]["already_done"] = json!({ "type": "boolean", "description": "True when the code on the default branch already does what the ticket asks (for example, another commit fixed the bug), so no code change is needed. Then `ready` is false and `missing` is empty." });
         v["properties"]["missing"] = json!({
             "type": "array",
             "items": { "type": "string" },
             "description": "When not ready: each question or piece of information that the reporter must give, one short item each. Empty when ready."
         });
-        v["required"] = json!(["summary", "ready", "missing"]);
+        v["required"] = json!(["summary", "ready", "already_done", "missing"]);
     }
     v
 }
@@ -433,7 +434,10 @@ pub fn action_schema(readiness: bool) -> Value {
 pub const READINESS: &str = "\n## Readiness\n\
 Also decide if a developer agent can implement this ticket now, with the information in the ticket, its comments and the code. \
 Set `ready` to true when it can. Else set `ready` to false and list in `missing` each question or piece of information that the reporter must give. \
-Make each item one short question that the reporter can answer. Do not list work that the developer agent can do itself (for example, finding the code).\n";
+Make each item one short question that the reporter can answer. Do not list work that the developer agent can do itself (for example, finding the code).\n\n\
+First check if the code on the default branch already does what the ticket asks. A bug can be fixed by a later commit, or a feature can exist already. \
+If so, set `already_done` to true, `ready` to false and `missing` to empty. In `summary`, give the evidence: the commit, or the file and line. \
+Do not suggest work only to prove it, for example a test that only shows that the code works. Else set `already_done` to false.\n";
 
 /// The user's answers to the questions of an earlier readiness check.
 pub fn answers_block(answers: &[(String, String)]) -> String {
@@ -490,14 +494,21 @@ Do not change files on this machine. Use T3 Code's tools with `environmentId: \"
 }
 
 /// Asks the implementation agent to push its branch so the app can open the MR.
-pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool) -> String {
+pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa_passed: bool) -> String {
     let place = if repo.is_empty() {
         String::new()
     } else {
         format!(" The repository is `{repo}`.")
     };
+    // Before QA (a draft merge request), do not say that QA passed: the
+    // agent copies it into its next summary, and QA reads that summary.
+    let why = if qa_passed {
+        format!("QA passed for {key}.")
+    } else {
+        format!("Handoff opens a draft merge request for {key} before QA.")
+    };
     let ask = format!(
-        "QA passed for {key}.{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
+        "{why}{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
 Do not open a merge request; Handoff opens it. Do not change the code. \
 Report `pushed` with the output of `git remote get-url origin` and the branch, or `failed` with the error."
     );
@@ -714,7 +725,12 @@ pub fn implement_brief(t: &Ticket, comments: &[Comment], template: &str) -> Stri
 /// The commit rule for the implementation agent. Without attribution, it
 /// also forbids credit lines, in this turn and in the later fix turns.
 fn commit_rule(key: &str, attribution: bool) -> String {
-    let mut s = format!("- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n");
+    let mut s = format!(
+        "- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n\
+- Commit tests together with the code change that they test. Do not make a branch that has only tests, unless the ticket asks only for tests.\n\
+- If the code already does what the ticket asks (for example, another commit fixed it), commit nothing, not even a test that proves it. \
+Report `no_change`, and put the evidence in `summary`: the commit, or the file and line. The user decides what to do next.\n"
+    );
     if !attribution {
         s.push_str("- Do not add attribution to commit messages or pull request text: no `Co-Authored-By` trailers, no \"Generated with\" lines and no agent or tool names. This rule also applies to all later commits in this thread.\n");
     }
@@ -727,7 +743,7 @@ pub fn workflow_in_project(key: &str, branch: &str, attribution: bool) -> String
         "\n## Branch, commits and report\n\
 - You are in a new git worktree on branch `{branch}`. Make all changes on this branch.\n\
 {}\n\
-Report `done` when the work is committed, or `needs_input` with your question. \
+Report `done` when the work is committed, `no_change` when nothing needs a change, or `needs_input` with your question. \
 Fill `repository`, `worktree`, `branch` and `base_branch` in the report.\n",
         commit_rule(key, attribution)
     )
@@ -753,7 +769,7 @@ You start in an empty scratch folder. The ticket does not say which repository i
   Use the default branch as `<base>` (for example `origin/main` when there is a remote, else `main`). If the branch exists, add `-2`, `-3` and so on.\n\
 - Make all changes in that worktree.\n\
 {}\n\
-Report `done` when the work is committed, or `needs_input` with your question. \
+Report `done` when the work is committed, `no_change` when nothing needs a change, or `needs_input` with your question. \
 Always fill `repository`, `worktree`, `branch` and `base_branch` once you know them.\n",
         commit_rule(key, attribution)
     )
@@ -1023,7 +1039,7 @@ wait for it with `t3_thread_wait` first. If you have no thread there yet, do ste
     } else {
         format!(
             "Report the current state of your work on {key} now in the required output. Do not make more changes. \
-Use `done` if the work is committed, or `needs_input` with your question."
+Use `done` if the work is committed, `no_change` if nothing needed a change, or `needs_input` with your question."
         )
     }
 }
@@ -1070,6 +1086,21 @@ pub fn jira_done_comment(credit: bool, round: u32, branch: &str, notes: &[String
         for n in notes {
             s.push_str(&format!("\n- {n}"));
         }
+    }
+    s
+}
+
+/// The Jira comment when the user marks a ticket done that needed no code change.
+pub fn jira_no_change_comment(credit: bool, summary: &str, impl_link: &str) -> String {
+    let mut s = format!(
+        "Marked done by hand{}: no code change was needed.",
+        if credit { " in Handoff" } else { "" }
+    );
+    if !summary.trim().is_empty() {
+        s.push_str(&format!("\n\n{}", summary.trim()));
+    }
+    if !impl_link.is_empty() {
+        s.push_str(&format!("\n\nImplementation thread: {impl_link}"));
     }
     s
 }
@@ -1207,7 +1238,8 @@ mod tests {
         assert_eq!(plain["required"], json!(["summary"]));
         assert!(plain["properties"].get("ready").is_none());
         let gate = action_schema(true);
-        assert_eq!(gate["required"], json!(["summary", "ready", "missing"]));
+        assert_eq!(gate["required"], json!(["summary", "ready", "already_done", "missing"]));
+        assert!(READINESS.contains("`already_done`"));
         assert_eq!(gate["properties"]["missing"]["type"], "array");
         // The coordinator copies every field, so the remote schema keeps them.
         let remote = remote_schema(action_schema(true));
@@ -1294,5 +1326,25 @@ mod tests {
         assert!(jira_pass_comment(false, 1, "b", "ok", "", "").starts_with("QA passed (round 1)."));
         assert!(jira_done_comment(true, 2, "b", &[], "").starts_with("Marked done by hand in Handoff after 2"));
         assert!(jira_done_comment(false, 2, "b", &[], "").starts_with("Marked done by hand after 2"));
+        assert!(jira_no_change_comment(false, "Fixed by abc1234.", "").starts_with("Marked done by hand: no code change"));
+    }
+
+    #[test]
+    fn no_change_is_a_result_and_a_rule() {
+        let s = implement_schema();
+        let values: Vec<&str> = s["properties"]["result"]["enum"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(values, ["done", "no_change", "needs_input"]);
+        for rules in [workflow_in_project("K-1", "b", false), workflow_find_repo("K-1", "K", "P", "b", false)] {
+            assert!(rules.contains("Report `no_change`"));
+            assert!(rules.contains("Do not make a branch that has only tests"));
+        }
+    }
+
+    #[test]
+    fn push_message_says_qa_passed_only_after_qa() {
+        assert!(push_message("K-1", "b", "/r", false, true).starts_with("QA passed for K-1."));
+        let early = push_message("K-1", "b", "/r", false, false);
+        assert!(!early.contains("QA passed"));
+        assert!(early.contains("draft merge request"));
     }
 }

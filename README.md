@@ -14,6 +14,7 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - **The state card folds.** When the card has a list (QA findings, triage questions, error details), a click on its title hides or shows the list. A folded card keeps its title, a one-line summary and its buttons, so the tabs below keep their room. The card starts folded on a phone, in a low window, or when the open card would leave the tabs less than 240 px. Handoff keeps your choice for the ticket until the state changes.
 - **Mark as done** (on the state card when QA fails, or in the **⋯** menu) ends the QA rounds when you decide that the work is enough. The ticket goes to **Done**, and the open findings stay on the run as notes.
 - In the start dialog, **Open a draft merge request before QA** opens the merge request as a draft when the agent finishes. The fixes go to it, and it becomes ready when QA passes or you mark the ticket done. When it is off, the merge request opens after QA passes.
+- **No merge request without a change.** When the code already does what the ticket asks, the agent commits nothing (not even a test that proves it) and reports *no change* with its evidence. Handoff then starts no QA and opens no merge request: the card says **No code change needed**, and you mark the ticket done or ask for a change. Handoff also does not open a merge request for a branch that has no commits that are not on its target.
 
 ## QA rounds that end
 
@@ -105,6 +106,7 @@ The placeholders are the prompt placeholders of the ticket (`{{key}}`, `{{summar
 To stop agents from starting on tickets that do not have enough information, add a lane between To Do and In Progress (for example "Triage", with a Jira status such as "Selected for Development") and give it an agent action with **Readiness check** on. When a card enters the lane:
 
 - The agent reads the ticket and the code, and says if a developer agent can implement it now. If not, it lists the questions for the reporter.
+- When the code already does what the ticket asks (for example, a later commit fixed the bug), the card shows **Already done in the code**, and the panel shows the agent's evidence with **Move to Done** and **Start agent anyway**. If you start the agent anyway, it checks this first: when it is true, it commits nothing, and Handoff opens no merge request.
 - The card shows **Ready to implement** or **Needs information**. The panel lists the questions, each with a field for your answer. If you know an answer, type it there: you do not have to go through Jira.
 - **Check again** saves your answers and runs the check again with them. **Start agent** saves them and opens the start dialog. **Ask the rest in Jira** adds only the questions with no answer as a comment. **Also add my answers to Jira as a comment** keeps a record in the ticket.
 - Your answers go to later checks and into the developer agent's instructions, under "Answers from the user".
@@ -208,6 +210,7 @@ The top of the panel shows one card with the current state and the next step:
 | Agent or QA works | Harness and repository | Open in T3 Code |
 | Question from the agent | The full question | Answer in the box at the bottom |
 | Approval needed | — | Open in T3 Code |
+| No code change needed | The agent's evidence (for example, the commit that already fixed it) | Mark as done, or answer to ask for a change |
 | Implementation done, QA off | — | Start QA |
 | QA passed | Branch, or the merge request | Open merge request (with GitLab) |
 | QA failed and Handoff stopped | Why it stopped, the findings with their evidence (each with Dismiss), the notes | Send findings back, Mark as done, Copy branch, Open worktree. When you dismiss all findings: Mark as done, Run QA again |

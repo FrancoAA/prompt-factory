@@ -209,6 +209,7 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 | QA | QA checking (· round N) |
 | Question | Waits for your answer (QA agent waits for your answer) |
 | Approval | Waits for approval in T3 Code |
+| Nothing to change | No code change needed |
 | QA off, agent done | Ready for QA |
 | QA passed | QA passed |
 | You marked it done | Marked done |

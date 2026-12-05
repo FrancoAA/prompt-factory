@@ -40,6 +40,9 @@ pub struct ActionRun {
     /// A readiness check's verdict: can a developer agent implement the ticket now?
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
+    /// A readiness check found that the code already does what the ticket asks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub already_done: bool,
     /// When not ready: what the reporter must give.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
@@ -162,10 +165,12 @@ fn set_link(sh: &S, id: &str, link: &str) {
     sh.emit();
 }
 
-fn set_verdict(sh: &S, id: &str, ready: bool, missing: Vec<String>) {
+fn set_verdict(sh: &S, id: &str, ready: bool, already_done: bool, missing: Vec<String>) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
-        r.ready = Some(ready);
-        r.missing = if ready { Vec::new() } else { missing };
+        // "Already done" wins: there is nothing to implement and nothing to ask.
+        r.already_done = already_done;
+        r.ready = Some(ready && !already_done);
+        r.missing = if ready || already_done { Vec::new() } else { missing };
     }
 }
 
@@ -657,7 +662,8 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
             .filter_map(|m| m.as_str().map(|m| m.trim().to_string()))
             .filter(|m| !m.is_empty())
             .collect();
-        set_verdict(sh, log_id, ready, missing);
+        let already_done = out["already_done"].as_bool().unwrap_or(false);
+        set_verdict(sh, log_id, ready, already_done, missing);
     }
     match res.exit_code {
         0 => ("ok", summary, link),

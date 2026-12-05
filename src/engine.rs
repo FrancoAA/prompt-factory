@@ -123,6 +123,9 @@ pub struct Run {
     pub qa_commit: String,
     /// Open a draft merge request when the agent finishes, before QA.
     pub mr_early: bool,
+    /// The agent found that the code already does what the ticket asks and
+    /// committed nothing. The run waits for the user; no QA and no merge request.
+    pub no_change: bool,
     /// The developer agent fixes the merge request: `pipeline` or `conflicts`. Empty: no fix.
     pub fixing: String,
     /// The phase to go back to when the fix is done. QA does not run again.
@@ -193,6 +196,7 @@ impl Default for Run {
             notes: vec![],
             qa_commit: String::new(),
             mr_early: false,
+            no_change: false,
             fixing: String::new(),
             fix_from: None,
             events: vec![],
@@ -351,6 +355,10 @@ pub struct Shared {
     pub starting: Mutex<bool>,
     pub runs: Mutex<BTreeMap<String, Run>>,
     pub live: Mutex<HashSet<String>>,
+    /// Runs whose turn ended and whose result Handoff still handles (the
+    /// push for a draft merge request, the start of QA). The thread watcher
+    /// leaves them alone, so it does not ask the agent for the result again.
+    pub settling: Mutex<HashSet<String>>,
     pub gitlab: Mutex<Option<GitLab>>,
     pub gitlab_user: Mutex<Option<GlUser>>,
     pub gitlab_error: Mutex<Option<String>>,
@@ -408,6 +416,7 @@ impl Shared {
             starting: Mutex::new(true),
             runs: Mutex::new(runs),
             live: Mutex::new(HashSet::new()),
+            settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
             gitlab_user: Mutex::new(None),
             gitlab_error: Mutex::new(None),
@@ -557,6 +566,10 @@ impl Shared {
 
     fn is_live(&self, key: &str) -> bool {
         self.live.lock().unwrap().contains(key)
+    }
+
+    fn is_settling(&self, key: &str) -> bool {
+        self.settling.lock().unwrap().contains(key)
     }
 }
 
@@ -1131,7 +1144,11 @@ pub fn after_steps(sh: &S, key: &str, lane_id: &str, from: &str) {
                 step::OPEN_MR => {
                     let run = sh.get_run(&key);
                     let open = run.as_ref().is_some_and(|r| r.mr.as_ref().is_some_and(|m| m.state == "opened"));
-                    if run.is_some() && !sh.is_live(&key) && !open {
+                    if run.as_ref().is_some_and(|r| r.no_change) {
+                        sh.update(&key, |r| {
+                            r.event("info", "No merge request: the agent changed nothing");
+                        });
+                    } else if run.is_some() && !sh.is_live(&key) && !open {
                         request_mr(&sh, &key).await;
                     }
                 }
@@ -1170,6 +1187,12 @@ fn earlier_findings(sh: &S, key: &str) -> Vec<(String, String, String)> {
         .filter(|r| seen.insert(r.action.clone()))
         .map(|r| {
             let mut detail = r.detail.clone();
+            if r.already_done {
+                detail.push_str(
+                    "\n\nIt found that the code already does what the ticket asks. Check that first. \
+If it is true, commit nothing and report `no_change` with the evidence.",
+                );
+            }
             // Answered questions go in "Answers from the user"; here only the open ones.
             let open: Vec<&String> = r
                 .missing
@@ -1503,6 +1526,7 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
     sh.update(&key, |r| {
         r.pending = Some(pending.clone());
         r.pending_requests = 0;
+        r.no_change = false;
         r.set_phase(if agent == Agent::Qa {
             Phase::Qa
         } else {
@@ -1575,8 +1599,10 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
     };
     tauri::async_runtime::spawn(async move {
         let res = sh.t3.run_turn(&target, &message, &schema).await;
+        sh.settling.lock().unwrap().insert(key.clone());
         sh.live.lock().unwrap().remove(&key);
         handle_result(&sh, &key, agent, res).await;
+        sh.settling.lock().unwrap().remove(&key);
     });
 }
 
@@ -1897,7 +1923,23 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
             e.items = items;
         }
     });
-    if result != "done" {
+    // Nothing to commit: no QA, no merge request. Only for the first work
+    // on the ticket; in a fix round the branch already has commits.
+    let first_work = sh
+        .get_run(key)
+        .is_some_and(|r| r.round == 1 && r.fixing.is_empty() && r.mr.is_none());
+    if result == "no_change" && first_work {
+        sh.update(key, |r| {
+            r.impl_summary = summary.clone();
+            r.waiting_on = Agent::Implement;
+            r.question = summary.clone();
+            r.no_change = true;
+            r.set_phase(Phase::NeedsInput);
+            r.event("question", "No code change needed").detail = summary.clone();
+        });
+        return;
+    }
+    if result != "done" && result != "no_change" {
         let q = if !question.is_empty() {
             question
         } else if !summary.is_empty() {
@@ -2323,7 +2365,9 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
         r.notes = notes.clone();
         r.question.clear();
         r.set_phase(Phase::Passed);
-        let e = if by_user {
+        let e = if by_user && r.no_change {
+            r.event("pass", "Marked done by you: no code change needed")
+        } else if by_user {
             r.event("pass", format!("Marked done by you after {} QA round{}", r.round, if r.round == 1 { "" } else { "s" }))
         } else {
             r.event("pass", format!("QA passed · round {}", r.round))
@@ -2346,7 +2390,9 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             .map(|t| t.branch.clone())
             .filter(|b| !b.is_empty())
             .unwrap_or(run.branch.clone());
-        let text = if by_user {
+        let text = if by_user && run.no_change {
+            prompts::jira_no_change_comment(cfg.git.attribution, &run.impl_summary, &impl_link)
+        } else if by_user {
             prompts::jira_done_comment(cfg.git.attribution, run.round, &branch, &notes, &impl_link)
         } else {
             let qa_link = sh.get_run(key).and_then(|r| r.qa_thread.map(|t| t.link)).unwrap_or_default();
@@ -2586,6 +2632,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                     &thread.worktree_path
                 },
                 run.is_remote(),
+                run.phase == Phase::Passed,
             ),
             &prompts::push_schema(),
         )
@@ -2628,6 +2675,10 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         };
         if let Some(mr) = gl.find_open_mr(&project, &pushed).await? {
             return Ok((gl.refresh(&mr).await.unwrap_or(mr), false));
+        }
+        // Only a sure "no commits" stops it: a failed compare does not.
+        if gl.commits_ahead(&project, &target, &pushed).await.ok() == Some(0) {
+            bail!("The branch {pushed} has no commits that are not on {target}, so Handoff did not open a merge request.");
         }
         let ticket = sh.ticket(key);
         let summary = ticket.as_ref().map(|t| t.summary.clone()).unwrap_or(run.summary.clone());
@@ -3225,7 +3276,7 @@ pub async fn watch_once(sh: &S) {
             continue;
         };
         apply_thread_state(sh, &run, agent, &state);
-        if sh.is_live(&run.key) {
+        if sh.is_live(&run.key) || sh.is_settling(&run.key) {
             continue;
         }
         let new_run = state.latest_run_id != run.seen_run_id;
