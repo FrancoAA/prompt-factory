@@ -393,12 +393,16 @@ body.sb-hidden .tb-tools { display: flex; }
 .col-empty svg.i { color: var(--icon-muted); opacity: 0.8; }
 .col-empty .btn { margin-top: 4px; }
 
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 13px 13px; cursor: grab; touch-action: none; transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s; box-shadow: 0 1px 2px rgb(0 0 0 / 14%); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 13px 13px; cursor: grab; touch-action: manipulation; -webkit-touch-callout: none; transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s; box-shadow: 0 1px 2px rgb(0 0 0 / 14%); }
 :root[data-theme="light"] .card { box-shadow: 0 1px 2px rgb(0 0 0 / 5%); }
 .card:hover { border-color: var(--input); background: var(--surface-raised); }
 .card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .card.sel { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 .card.ghosted { opacity: 0.4; }
+/* Touch: the card sinks a little while the finger holds it, then lifts into a drag. */
+.card.holding { scale: 0.98; transition: scale 0.35s ease-out, border-color 0.15s; }
+.board-scroll.drag-on { scroll-snap-type: none !important; }
+@media (prefers-reduced-motion: reduce) { .card.holding { scale: none; } }
 .card.drag-clone { position: fixed; z-index: 50; pointer-events: none; rotate: -1.5deg; box-shadow: var(--shadow-pop); border-color: var(--focus); cursor: grabbing; margin: 0; }
 .card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--text-muted); font-size: 11.5px; }
 .card-top .key { font-weight: 500; font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: 0.01em; }
@@ -494,6 +498,18 @@ body.resizing .drawer { animation: none; }
 .state { margin-top: 12px; border-radius: 12px; padding: 14px 16px; border: 1px solid var(--border); background: var(--muted); display: grid; gap: 5px; }
 .state-h { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 14px; }
 .state-h .st svg.i { width: 16px; height: 16px; }
+/* A card with a list folds: the head is the toggle, the actions stay. */
+.state-body { display: grid; gap: 5px; }
+.state-body[hidden] { display: none; }
+.state-body:empty { display: none; }
+.state-toggle { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; width: 100%; cursor: pointer; border-radius: 6px; font-weight: 650; font-size: 14px; }
+.state-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.state-toggle .state-t { flex: 1; min-width: 0; }
+.state-chev { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 6px; color: var(--text-muted); transition: rotate 0.15s; }
+.state-toggle:hover .state-chev { color: var(--text); background: var(--accent-surface); }
+.state-toggle[aria-expanded="true"] .state-chev { rotate: 180deg; }
+.state-chev svg.i { width: 15px; height: 15px; }
+.state-sum { flex: 1 1 100%; padding-left: 24px; color: color-mix(in srgb, var(--text) 75%, var(--text-muted)); font-size: 13px; font-weight: 400; }
 .state-p { color: color-mix(in srgb, var(--text) 80%, var(--text-muted)); font-size: 13px; padding-left: 24px; overflow-wrap: anywhere; user-select: text; line-height: 1.55; }
 /* The open question, in full: the one place it shows in the panel. */
 .state-q { margin: 8px 0 2px 24px; color: var(--text); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 40vh; overflow: auto; }
@@ -879,6 +895,43 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .side { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .tb-info { overflow: hidden; }
 }
+/* Phones and narrow windows: dialogs and the ticket panel fill the screen, and their
+   content stacks in one column, so nothing scrolls sideways. A confirmation stays a small card. */
+@media (max-width: 720px) {
+  .drawer, body.drawer-docked .drawer {
+    position: fixed; inset: 0; width: 100%; max-width: none; z-index: 25;
+    border: 0; box-shadow: none; animation-name: sheet-in;
+  }
+  .scrim:not(.confirm-layer) { padding: 0; place-items: stretch; overflow: hidden; }
+  .scrim:not(.confirm-layer) > .modal {
+    width: 100%; max-width: none; height: 100dvh; max-height: none;
+    border: 0; border-radius: 0; box-shadow: none; animation-name: sheet-in;
+  }
+  .modal .mh { padding: max(14px, env(safe-area-inset-top)) 12px 4px 16px; }
+  .modal .mb { padding: 12px 16px 16px; }
+  .modal .mf { flex-wrap: wrap; padding: 10px 12px max(10px, env(safe-area-inset-bottom)) 16px; }
+  .modal .mf .note { flex: 1 1 100%; }
+  .modal .mf-alert { margin: 0 12px 10px 16px; }
+  /* Settings: the tab row on top, the page below it takes the rest of the screen. */
+  .settings { flex: 1 1 auto; height: auto; grid-template-rows: auto minmax(0, 1fr); margin-top: 10px; }
+  .side { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; overflow: visible; }
+  .side button { height: 30px; padding: 0 9px; gap: 7px; white-space: nowrap; }
+  .smain { padding: 16px; gap: 24px; }
+  .smain > *, .lanes-ed > *, .lane-ed > *, .steps > *, .step > * { min-width: 0; }
+  .lane-ed { padding: 12px; }
+  .lane-ed-h { flex-wrap: wrap; }
+  .lane-ed-h .lane-name { flex: 1 1 calc(100% - 24px); width: auto; }
+  .step-h { flex-wrap: wrap; }
+  .step-from, .step > .help, .step > textarea { margin-left: 0; }
+  .step > textarea { width: 100%; }
+  .act-ed .used { max-width: 100%; }
+  .kind-seg { grid-template-columns: minmax(0, 1fr); }
+  .row2, .row2.grid3, .row3 { grid-template-columns: minmax(0, 1fr); }
+  .viewer { padding: 8px 12px 16px; flex: 1 1 auto; }
+  .v-img { max-height: calc(100dvh - 170px); }
+  .v-nav { top: auto; bottom: 20px; translate: none; }
+}
+@keyframes sheet-in { from { translate: 0 16px; opacity: 0; } }
 /* Phones (web access): the title goes, so the needs-you count and the search both fit. */
 @media (max-width: 480px) {
   .topbar, .filterbar { padding-left: 12px; padding-right: 12px; }
@@ -886,6 +939,71 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .topbar h1, .topbar .sep { display: none; }
   .tb-search { width: 128px; }
   .web-urls li { flex-wrap: wrap; }
+}
+/* Phone density: a tighter scale, so more of the board and the ticket shows on a small screen.
+   Tap targets stay at 26px or more. */
+@media (max-width: 560px) {
+  :root { --topbar-height: 46px; --radius: 0.5rem; }
+  body { font-size: 12.5px; }
+  .btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
+  .btn.icon { width: 30px; }
+  .btn.sm { height: 28px; padding: 0 8px; }
+  .input, select.input { min-height: 30px; }
+  .tb-needs { height: 26px; padding: 0 9px; font-size: 12px; }
+  /* Filters: one row that scrolls sideways. The refresh button stays at the end of the row. */
+  .filterbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .filterbar::-webkit-scrollbar { display: none; }
+  .fb-label { margin-right: 0; }
+  .fb-label .fb-text { display: none; }
+  .chip-wrap { flex: none; }
+  .chip { flex: none; height: 26px; padding: 0 9px; gap: 5px; max-width: 200px; font-size: 12px; }
+  .fb-div { margin: 0 2px; }
+  .fb-sync { position: sticky; right: -12px; flex: none; margin-right: -12px; padding: 0 12px 0 8px; background: linear-gradient(to right, transparent, var(--canvas) 8px); }
+  .fb-sync:not(.bad) .lbl { display: none; }
+  /* A filter menu opens as a sheet at the bottom, so the scroll row does not cut it off. */
+  .fmenu { position: fixed; left: 8px; right: 8px; top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: 60dvh; transform-origin: bottom center; z-index: 30; }
+  .fmenu button { padding: 9px 10px; }
+  /* Board */
+  .board { grid-template-columns: repeat(var(--lanes, 4), 88%) 30px; gap: 8px; padding: 6px 10px 12px; }
+  .board-scroll { scroll-padding-left: 10px; }
+  .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }
+  .col-list { gap: 6px; }
+  .col-empty { min-height: 64px; padding: 12px 10px; }
+  .card { padding: 9px 10px 10px; }
+  .card-top { margin-bottom: 4px; gap: 6px; font-size: 11px; }
+  .card .title { font-size: 13.5px; line-height: 1.33; }
+  .card-agent { margin-top: 8px; padding-top: 7px; gap: 7px; font-size: 11.5px; }
+  /* Ticket panel */
+  .drawer .dh { padding: max(8px, env(safe-area-inset-top)) 8px 10px 14px; }
+  .dh-bar { margin-bottom: 4px; }
+  .drawer h2 { font-size: 17px; line-height: 1.28; }
+  .dh-meta { font-size: 12px; }
+  .dh-links { margin-top: 4px; }
+  .state { margin-top: 10px; padding: 10px 12px; border-radius: 10px; }
+  .state-h, .state-toggle { font-size: 13.5px; }
+  .state-sum, .state-p { font-size: 12.5px; }
+  .state-q { font-size: 13.5px; line-height: 1.55; }
+  .state-acts { margin-top: 8px; }
+  .tabs { margin: 0 10px 0 14px; }
+  .tabs button { padding: 0 10px; font-size: 12.5px; }
+  .db { padding: 12px 12px max(14px, env(safe-area-inset-bottom)) 14px; gap: 14px; }
+  .desc { font-size: 13.5px; line-height: 1.6; padding-top: 14px; }
+  .ev { gap: 10px; padding-bottom: 14px; }
+  .ev .what { font-size: 12.5px; }
+  .cmt { padding: 10px 0 8px; }
+  /* Dialogs and settings */
+  .modal .mh { padding: max(10px, env(safe-area-inset-top)) 8px 2px 14px; }
+  .modal .mh h2 { font-size: 16.5px; }
+  .modal .mh p { font-size: 12.5px; }
+  .modal .mh.sep { padding-bottom: 10px; }
+  .modal .mb { padding: 10px 14px 14px; gap: 12px; }
+  .modal .mf { padding: 8px 10px max(8px, env(safe-area-inset-bottom)) 14px; }
+  .settings { margin-top: 6px; }
+  .side { padding: 6px 10px; }
+  .side button { height: 28px; padding: 0 8px; gap: 6px; }
+  .smain { padding: 12px 14px; gap: 18px; }
+  .lane-ed { padding: 10px; gap: 10px; }
+  #toasts { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100% - 16px); }
 }
 #d-offline:empty { display: none; }
 

@@ -116,6 +116,8 @@ const ACTIVE = new Set(["implementing", "qa"]);
 
 let snap = null; // latest Snapshot from the backend
 const ui = {
+  /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
+  stateOpen: new Map(),
   /** Cards the user moved that the filter hides: they stay until the filter changes. */
   keep: new Set(),
   /** Answers the user types to a readiness check's questions: { [action run id]: [text] }. */
@@ -1038,7 +1040,7 @@ function renderFilters() {
     return div + chipHtml(def, f, open);
   }).join("");
   const n = filterCount(f) + (ui.search ? 1 : 0);
-  const label = ui.filterLoading ? `<span class="fb-label">${spinner()}Loading from Jira…</span>` : `<span class="fb-label">${ic("filter")}Filter</span>`;
+  const label = ui.filterLoading ? `<span class="fb-label">${spinner()}Loading from Jira…</span>` : `<span class="fb-label">${ic("filter")}<span class="fb-text">Filter</span></span>`;
   // Jira sync: the time of the last load, and the button that loads again. T3 Code
   // and sync problems show in the banner over the board.
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
@@ -1552,37 +1554,37 @@ async function laneAction(act, id) {
     await saveLanes(list, "Lane deleted");
   }
 }
-$("#board").addEventListener("pointerdown", (e) => {
-  if (e.button !== 0) return;
-  if (e.target.closest("button")) return;
-  const card = e.target.closest(".card");
-  if (!card) return;
-  ui.drag = { key: card.dataset.key, from: card.dataset.col, x: e.clientX, y: e.clientY, el: card, active: false, over: null };
-  try {
-    card.setPointerCapture(e.pointerId);
-  } catch (_) {
-    // Synthetic or already-released pointers cannot be captured; the board still gets the events.
-  }
-});
+/**
+ * Card drag. A mouse drags after a 6 px move. A finger must hold the card
+ * still for TOUCH_HOLD ms first: a swipe scrolls the board, a tap opens the
+ * card. Near the board's edges the board scrolls, so a far lane can take a drop.
+ */
+const TOUCH_HOLD = 350;
+const TOUCH_SLOP = 10;
+const EDGE = 48;
+const boardScroll = () => $("#board").parentElement;
 
-$("#board").addEventListener("pointermove", (e) => {
-  const d = ui.drag;
-  if (!d) return;
-  if (!d.active) {
-    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
-    d.active = true;
-    const rect = d.el.getBoundingClientRect();
-    d.dx = d.x - rect.left;
-    d.dy = d.y - rect.top;
-    d.clone = d.el.cloneNode(true);
-    d.clone.classList.add("drag-clone");
-    d.clone.style.width = `${rect.width}px`;
-    document.body.appendChild(d.clone);
-    d.el.classList.add("ghosted");
-  }
-  d.clone.style.left = `${e.clientX - d.dx}px`;
-  d.clone.style.top = `${e.clientY - d.dy}px`;
-  const col = document.elementFromPoint(e.clientX, e.clientY)?.closest(".col");
+function beginDrag(d) {
+  d.active = true;
+  const rect = d.el.getBoundingClientRect();
+  d.dx = d.x - rect.left;
+  d.dy = d.y - rect.top;
+  d.clone = d.el.cloneNode(true);
+  d.clone.classList.add("drag-clone");
+  d.clone.style.width = `${rect.width}px`;
+  document.body.appendChild(d.clone);
+  d.el.classList.add("ghosted");
+  boardScroll().classList.add("drag-on");
+  placeDrag(d, d.x, d.y);
+}
+
+/** Moves the clone to the pointer and marks the lane under it. */
+function placeDrag(d, x, y) {
+  d.px = x;
+  d.py = y;
+  d.clone.style.left = `${x - d.dx}px`;
+  d.clone.style.top = `${y - d.dy}px`;
+  const col = document.elementFromPoint(x, y)?.closest(".col");
   const over = col ? col.dataset.col : null;
   if (over !== d.over) {
     document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
@@ -1594,12 +1596,73 @@ $("#board").addEventListener("pointermove", (e) => {
     $("#board").classList.toggle("dragging", true);
     d.over = over;
   }
+  // Near an edge of the board, scroll it (faster closer to the edge).
+  const r = boardScroll().getBoundingClientRect();
+  const speed = (gap) => Math.round(((EDGE - gap) / EDGE) * 14);
+  d.vx = x < r.left + EDGE ? -speed(x - r.left) : x > r.right - EDGE ? speed(r.right - x) : 0;
+  d.vy = y < r.top + EDGE ? -speed(y - r.top) : y > r.bottom - EDGE ? speed(r.bottom - y) : 0;
+  if ((d.vx || d.vy) && !d.raf) d.raf = requestAnimationFrame(() => edgeScroll(d));
+}
+function edgeScroll(d) {
+  d.raf = 0;
+  if (ui.drag !== d || !(d.vx || d.vy)) return;
+  boardScroll().scrollBy(d.vx, d.vy);
+  placeDrag(d, d.px, d.py);
+}
+
+$("#board").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest("button")) return;
+  const card = e.target.closest(".card");
+  if (!card) return;
+  const d = { key: card.dataset.key, from: card.dataset.col, x: e.clientX, y: e.clientY, el: card, active: false, over: null, touch: e.pointerType !== "mouse" };
+  ui.drag = d;
+  if (d.touch) {
+    // Hold to drag. Until then the browser may scroll (and then cancels this pointer).
+    card.classList.add("holding");
+    d.timer = setTimeout(() => {
+      if (ui.drag !== d) return;
+      card.classList.remove("holding");
+      navigator.vibrate?.(12);
+      beginDrag(d);
+    }, TOUCH_HOLD);
+    return;
+  }
+  try {
+    card.setPointerCapture(e.pointerId);
+  } catch (_) {
+    // Synthetic or already-released pointers cannot be captured; the board still gets the events.
+  }
 });
+
+$("#board").addEventListener("pointermove", (e) => {
+  const d = ui.drag;
+  if (!d) return;
+  if (!d.active) {
+    const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
+    // A finger that moves before the hold is a scroll, not a drag.
+    if (d.touch) {
+      if (moved > TOUCH_SLOP) endDrag(e, true);
+      return;
+    }
+    if (moved < 6) return;
+    beginDrag(d);
+  }
+  placeDrag(d, e.clientX, e.clientY);
+});
+// While a finger drags a card, the page must not scroll under it.
+$("#board").addEventListener("touchmove", (e) => ui.drag?.active && e.cancelable && e.preventDefault(), { passive: false });
+// A long press must not open the browser's menu on a card.
+$("#board").addEventListener("contextmenu", (e) => ui.drag?.touch && e.preventDefault());
 
 function endDrag(e, cancelled) {
   const d = ui.drag;
   if (!d) return;
   ui.drag = null;
+  clearTimeout(d.timer);
+  cancelAnimationFrame(d.raf);
+  d.el.classList.remove("holding");
+  boardScroll().classList.remove("drag-on");
   document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
   $("#board").classList.remove("dragging");
   if (d.clone) d.clone.remove();
@@ -1822,6 +1885,11 @@ function renderDrawer() {
   drawer.classList.remove("hidden");
   const r = run(t.key);
   const card = stateCard(t, r);
+  // A card with a list (findings, questions, details) folds, so the tabs keep their room.
+  // Closed by default on small screens; the user's choice stays for this ticket and state.
+  const foldable = !!card.html;
+  const ck = `${t.key}|${r ? r.phase : readiness(t.key)?.verdict || "none"}`;
+  const open = !foldable || (ui.stateOpen.get(ck) ?? !smallPanel());
   const menu = menuItems(t, r);
   if (!menu.length) ui.menuOpen = false;
   const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
@@ -1874,12 +1942,25 @@ function renderDrawer() {
     }
     <div class="dh-links">${links.join("")}</div>
     <div class="state ${card.tone}" role="status">
-      <div class="state-h">${card.icon}<span>${esc(card.title)}</span></div>
-      ${card.text ? `<div class="state-p">${esc(card.text)}</div>` : ""}
-      ${card.html || ""}
+      ${
+        foldable
+          ? `<button class="state-h state-toggle" data-act="state-toggle" data-ck="${esc(ck)}" data-field="state-toggle" aria-expanded="${open}" aria-controls="state-body" title="${open ? "Hide" : "Show"} the details">${card.icon}<span class="state-t">${esc(card.title)}</span><span class="state-chev">${ic("chevronDown")}</span>${
+              open || !card.sum ? "" : `<span class="state-sum">${esc(card.sum)}</span>`
+            }</button>`
+          : `<div class="state-h">${card.icon}<span>${esc(card.title)}</span></div>`
+      }
+      <div class="state-body" id="state-body" ${open ? "" : "hidden"}>
+        ${card.text ? `<div class="state-p">${esc(card.text)}</div>` : ""}
+        ${card.html || ""}
+      </div>
       ${card.actions.length ? `<div class="state-acts">${card.actions.map(actionBtn).join("")}</div>` : ""}
     </div>`);
   $("#drawer-head").querySelectorAll(".q-answer").forEach(growTextarea);
+  // An open card that leaves the tabs too little room starts closed (until the user opens it).
+  if (foldable && open && !ui.stateOpen.has(ck) && $("#drawer-body").clientHeight < 240) {
+    ui.stateOpen.set(ck, false);
+    return renderDrawer();
+  }
 
   const mr = ticketMr(t.key);
   if (!mr && ui.drawerTab === "mr") ui.drawerTab = r ? "agent" : "ticket";
@@ -1948,6 +2029,10 @@ function renderComposer(t, r) {
 }
 
 /** What is happening now, and the next step, for the panel's status card. */
+/** A phone or a low window: the status card starts closed. */
+const smallPanel = () => matchMedia("(max-width: 720px), (max-height: 700px)").matches;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 function stateCard(t, r) {
   const spin = spinner();
   const st = (name) => `<span class="st">${ic(name)}</span>`;
@@ -1971,6 +2056,7 @@ function stateCard(t, r) {
         title: "The ticket needs more information",
         text: `${v.name} found questions to answer before an agent can implement it. Answer the ones you know here. Ask the reporter the rest.`,
         html: questionsHtml(v),
+        sum: openQuestions(v).length ? plural(openQuestions(v).length, "open question") : "All questions answered",
         actions: [
           { act: "answers-check", label: "Check again", icon: "rotate" },
           { act: "post-questions", label: "Ask the rest in Jira", icon: "message", kind: "outline" },
@@ -2032,6 +2118,7 @@ function stateCard(t, r) {
         icon: st("help"),
         title: runLine(r),
         html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
+        sum: "The agent's question",
         text: r.question ? "" : "Read the last step below, then answer in the box at the bottom.",
         actions: [],
       };
@@ -2082,6 +2169,11 @@ function stateCard(t, r) {
           ? "You dismissed all findings. Mark the ticket done, or run QA again."
           : r.question || `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back for one more round, or mark the ticket done.`,
         html: findingsHtml(r) + notesHtml(r),
+        // The title has the count; the summary shows what the first one says.
+        sum:
+          kept === list.length
+            ? `${clip(list[0]?.text || "", 90)}${list.length > 1 ? ` · ${list.length - 1} more` : ""}`
+            : `${kept} of ${plural(list.length, "finding")} to send back`,
         actions: all
           ? [{ act: "done", label: "Mark as done", icon: "checkCircle" }, ...(r.implThread?.id ? [{ act: "qa", label: "Run QA again", icon: "shield" }] : []), ...branchActs()]
           : [{ act: "sendback", label: send, icon: "reply" }, { act: "done", label: "Mark as done", icon: "checkCircle" }, ...branchActs()],
@@ -2096,6 +2188,7 @@ function stateCard(t, r) {
         title: runLine(r),
         text: ev ? `${ev.text.replace(/\.$/, "")}.` : "The agent stopped with no result.",
         html: ev?.detail ? `<details class="state-details"><summary>Details</summary><pre>${esc(ev.detail)}</pre></details>` : "",
+        sum: "The error and its details",
         actions: hasThread
           ? [
               { act: "retry", label: "Ask for the result again", icon: "rotate" },
@@ -2743,6 +2836,10 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (!b) return;
   const key = ui.drawerKey;
   const what = b.dataset.act;
+  if (what === "state-toggle") {
+    ui.stateOpen.set(b.dataset.ck, b.getAttribute("aria-expanded") !== "true");
+    return renderDrawer();
+  }
   if (what === "menu") {
     ui.menuOpen = !ui.menuOpen;
     renderDrawer();
