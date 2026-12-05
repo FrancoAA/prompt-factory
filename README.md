@@ -194,7 +194,26 @@ There is no mapping from Jira projects to repositories. The start dialog has a *
 
 ## Look
 
-Handoff uses the T3 Code style: the same sidebar shell, controls, type and icons. It reads your current T3 Code theme from `~/.t3/userdata` and makes its colours from it in the same way T3 Code does. When you change the theme in T3 Code, Handoff changes when its window gets focus. If it cannot read the theme, it uses the stock T3 Code theme. `DESIGN.md` records the design rules.
+Handoff uses the T3 Code style: the same sidebar shell, controls, type and icons. `DESIGN.md` records the design rules.
+
+**Settings → Appearance** has the same settings as T3 Code's Appearance page:
+
+- **Theme.** The default is *Same as T3 Code*: Handoff reads your current T3 Code theme from `~/.t3/userdata` and makes its colours from it in the same way T3 Code does. It changes when the Handoff window gets focus. You can also pick a theme for Handoff only.
+- **Mode** (system, light or dark), **Contrast** (50–200%) and **Panel animation** (0–400 ms).
+- **Compact view.** The phone layout on a large screen: smaller text and controls, and one row of filters. Phones always use it.
+- **Interface font** and **size**, **Code font** and **size**, **Font smoothing** and the **Timestamp format** (locale, 12-hour or 24-hour).
+
+### Themes are files
+
+A theme is a JSON file. Handoff does not have themes in its binary. It reads these folders when it starts, when its window gets focus, and when you click *Read the files again*. If two files have the same id (the file name), the first folder wins:
+
+1. Your themes: `~/.config/handoff/themes/` (*Open themes folder* opens it).
+2. The stock themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files from `themes/` in this repository to it.
+3. Your T3 Code custom themes: `~/.t3/userdata/themes/`.
+
+To make a theme, copy a file from `themes/` to your folder, change its name and colours, and click *Read the files again*. `themes/README.md` gives the format and each colour role. A file with an error shows in a list with the reason, and the other themes still work.
+
+On a phone the top bar shows only a spinner while agents work, and the search takes the rest of the row. On a phone and in the compact view, the needs-you button shows only its count.
 
 The sidebar shows **Needs you** (questions, approvals, QA failures), **Agents at work** and your Jira **Projects**. Press `/` to search.
 
@@ -313,9 +332,11 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
 | `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |
 | `src/config.rs` | Settings file and token storage |
+| `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → Appearance |
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
 | `src/debug.rs` | Debug mode: its profile, the log and `credentials.json` |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
+| `themes/` | The stock theme files (JSON) and their format |
 | `mockups/` | The first design mockups |
 
 ## Limits

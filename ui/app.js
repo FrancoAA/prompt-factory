@@ -230,6 +230,8 @@ const ICONS = {
   settings:
     '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  palette:
+    '<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -320,11 +322,16 @@ function ago(ts) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d`;
 }
+/** Settings → Appearance → Timestamp format: the system's, 12-hour or 24-hour. */
+function hourOpts() {
+  const f = appearance().timestampFormat;
+  return { hour: "numeric", minute: "2-digit", ...(f === "12-hour" ? { hour12: true } : f === "24-hour" ? { hourCycle: "h23" } : {}) };
+}
 function clock(ts) {
   if (!ts) return "";
   const d = new Date(ts);
   const sameDay = d.toDateString() === new Date().toDateString();
-  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const t = d.toLocaleTimeString([], hourOpts());
   return sameDay ? t : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
 }
 /** A date for a field: the year shows when it is not this year. */
@@ -334,7 +341,7 @@ function day(ts) {
   if (isNaN(d)) return "";
   const year = d.getFullYear() !== new Date().getFullYear();
   const date = d.toLocaleDateString([], { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) });
-  return `${date}, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  return `${date}, ${d.toLocaleTimeString([], hourOpts())}`;
 }
 /** How long ago, in words: "today", "3 days ago", "2 months ago", "1 year ago". */
 function since(ts) {
@@ -609,6 +616,7 @@ function applySnapshot(next) {
   snap = next;
   notifyChanges(prev, next);
   render();
+  if (JSON.stringify(prev?.config?.appearance) !== JSON.stringify(next?.config?.appearance)) applyAppearance();
 }
 
 /**
@@ -1044,10 +1052,12 @@ function renderShell() {
     $("#topbar"),
     `<h1>${esc(name)}</h1>${
       needs.length
-        ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="Open the ticket that waits longest">${ic("help")}${needs.length} need${needs.length === 1 ? "s" : ""} you</button></span>`
+        ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
         : ""
     }<span class="tb-part tb-count"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : `${shown} ticket${shown === 1 ? "" : "s"} assigned to you`}</span></span>${
-      busy ? `<span class="tb-part"><span class="sep"></span><span class="meta live">${spinner()}${busy} agent${busy === 1 ? "" : "s"} at work</span></span>` : ""
+      busy
+        ? `<span class="tb-part"><span class="sep"></span><span class="meta live" title="${busy} agent${busy === 1 ? "" : "s"} at work">${spinner()}<span class="live-txt">${busy} agent${busy === 1 ? "" : "s"} at work</span></span></span>`
+        : ""
     }`
   );
 
@@ -3146,6 +3156,10 @@ async function closeModal(force = false) {
   ui.modalOpen = false;
   ui.modalGuard = null;
   $("#modal-root").innerHTML = "";
+  if (ui.appearanceDraft) {
+    ui.appearanceDraft = null;
+    applyAppearance();
+  }
   const back = ui.modalReturn;
   ui.modalReturn = null;
   if (back?.isConnected) back.focus();
@@ -3662,13 +3676,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   // Secret header values typed on the Actions page. They go to the keyring on Save.
   const secrets = {};
   const modal = openModal(
-    `<div class="mh"><div><h2>Settings</h2><p>Handoff follows your T3 Code theme. Change it in T3 Code.</p></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
+    `<div class="mh"><div><h2>Settings</h2></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
-        ${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
+        <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
       <div class="smain" id="s-main"></div>
     </div>
@@ -3921,6 +3935,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
 
   async function show(name) {
     tab = name;
+    // Each page sets its own handlers; the last page's must not act on this one.
+    main.onclick = main.oninput = main.onchange = null;
     modal.querySelectorAll("#s-side button").forEach((b) => {
       b.classList.toggle("on", b.dataset.tab === name);
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
@@ -3936,6 +3952,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       await showDebug();
     } else if (name === "prompts") {
       await showPrompts();
+    } else if (name === "appearance") {
+      await showAppearance();
     } else if (name === "jira") {
       main.innerHTML = `
         <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
@@ -4538,6 +4556,127 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   }
 
   /** Settings → Git: the branch prefix and the attribution switch. */
+  /**
+   * Settings → Appearance: T3 Code's appearance choices where Handoff has
+   * the surface for them, and the compact view. Each change shows at once;
+   * Cancel puts the saved appearance back (closeModal).
+   */
+  async function showAppearance() {
+    cfg.appearance = { ...APPEARANCE, ...(cfg.appearance || {}) };
+    const a = cfg.appearance;
+    ui.appearanceDraft = a;
+    await syncTheme(true);
+    if (tab !== "appearance") return;
+    const list = ui.themeList || { themes: [], userDir: "" };
+    const good = list.themes.filter((t) => t.data);
+    const bad = list.themes.filter((t) => !t.data);
+    const t3 = ui.t3Theme || {};
+    const sysDark = !window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const stock = good.find((t) => t.id === "t3-code");
+    const base = stock ? (dark) => (dark ? stock.data.variants?.dark : stock.data.colors) : null;
+    // A colour for an inline style: only colour characters, so a theme file cannot add CSS.
+    const col = (v) => (typeof v === "string" && /^[#a-z0-9().,%\s/-]{1,80}$/i.test(v) ? v : "transparent");
+    const prev = (c) =>
+      `<span class="sb" style="background:${col(c.sidebar || c.surface)}"></span><span class="pane" style="background:${col(c.canvas)}"><span class="ln" style="width:70%;background:${col(c.text)}"></span><span class="ln" style="width:48%;background:${col(c.textMuted)}"></span><span class="ln" style="width:58%;background:${col(c.border)}"></span></span><span class="pill" style="background:${col(c.accent)}"></span>`;
+    const t3Pal = Theme.resolve({ theme: "" }, t3, good);
+    const t3Name = (() => {
+      const id = String(t3.id || "");
+      const hit = good.find((t) => t.id === id.replace(/^t3-(?!code|chat)/, "")) || (["system", "light", "dark", ""].includes(id) ? stock : null);
+      return t3.file?.name || hit?.name || id || "T3 Code";
+    })();
+    const card = (id, name, sub, pal) =>
+      `<button type="button" class="th-card ${a.theme === id ? "on" : ""}" data-theme-id="${esc(id)}" aria-pressed="${a.theme === id}">
+        <span class="th-prev" aria-hidden="true">${pal ? prev(pal.colors) : ""}</span>
+        <span class="th-name"><b>${esc(name)}</b><span>${esc(sub)}</span></span></button>`;
+    const kinds = (t) => (t.data.variants?.dark ? "Light, dark" : t.data.appearance === "light" ? "Light" : t.data.canvas ? (t.data.appearance === "light" ? "Light" : "Dark") : "Light");
+    const group = (source, title) => {
+      const items = good.filter((t) => t.source === source);
+      if (!items.length) return "";
+      const wantDark = a.mode === "dark" || (a.mode !== "light" && sysDark);
+      return `<div class="ap-group">${title}</div><div class="th-grid">${items.map((t) => card(t.id, t.name, kinds(t), Theme.palette(t.data, wantDark, base))).join("")}</div>`;
+    };
+    const chosen = good.find((t) => t.id === a.theme);
+    const twoModes = chosen ? !!chosen.data.variants?.dark : false;
+    const modeNote = !a.theme ? "Handoff uses T3 Code's light or dark choice." : twoModes ? "For themes that have a light and a dark palette." : `${chosen?.name || "This theme"} has one palette.`;
+    const seg = (key, opts, disabled = false) =>
+      `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<button type="button" role="radio" data-ap="${key}" data-v="${v}" class="${a[key] === v ? "on" : ""}" aria-checked="${a[key] === v}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div>`;
+    const range = (key, min, max, step, unit) =>
+      `<output class="ap-out" id="ap-${key}-out">${a[key]}${unit}</output><input type="range" class="ap-range" data-ap="${key}" data-unit="${unit}" min="${min}" max="${max}" step="${step}" value="${a[key]}" aria-label="${key}">`;
+    const row = (title, help, ctl) => `<div class="ap-row"><div><b>${title}</b>${help ? `<p class="help">${help}</p>` : ""}</div><div class="ap-ctl">${ctl}</div></div>`;
+    const fontHint = (mine, theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
+
+    main.innerHTML = `
+      <div><h3>Theme</h3><p class="d">Themes are JSON files. Add one, and it shows here: no update of Handoff is necessary.</p>
+        <div class="ap-group">T3 Code</div>
+        <div class="th-grid">${card("", "Same as T3 Code", t3Name, t3Pal)}</div>
+        ${group("handoff", "Handoff")}${group("user", "Your themes")}${group("t3", "From T3 Code")}
+        ${bad.length ? `<ul class="th-bad">${bad.map((t) => `<li><b>${esc(t.id)}.json</b>: ${esc(t.error)}</li>`).join("")}</ul>` : ""}
+        <div class="th-acts">${WEB ? "" : `<button type="button" class="btn outline sm" id="ap-folder">${ic("folder")}Open themes folder</button>`}<button type="button" class="btn ghost-muted sm" id="ap-reload">${ic("rotate")}Read the files again</button></div>
+        <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. Its name is the theme's id. Copy a file from <code>themes/</code> in the Handoff repository to start. A T3 Code theme file also works.</p></div>
+      <div class="ap-rows">
+        ${row("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
+        ${row("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
+      </div>
+      <div><h3>Layout</h3>
+        <div class="ap-rows">
+        ${row("Compact view", "The tighter layout of the phone view: smaller text and controls, and one row of filters. More of the board fits. Phones always use it.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
+        ${row("Panel animation", "How long the ticket panel and dialogs take to open. 0 turns it off.", range("panelAnimationMs", 0, 400, 20, " ms"))}
+        </div></div>
+      <div><h3>Text</h3>
+        <div class="ap-rows">
+        ${row("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(a.fontSans, t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
+        ${row("Interface size", WEB ? "In the desktop app. In a browser, use the browser's zoom." : "16 is the normal size. The whole window grows or shrinks.", range("fontSize", 12, 20, 1, " px"))}
+        ${row("Code font", "Ticket keys, branches, paths and code. Empty: T3 Code's font.", `<input class="input" data-ap="fontMono" value="${esc(a.fontMono)}" placeholder="${esc(fontHint(a.fontMono, t3.fontMono, "JetBrains Mono"))}" spellcheck="false" autocomplete="off" aria-label="Code font">`)}
+        ${row("Code size", "13 is the normal size.", range("fontSizeMono", 10, 18, 1, " px"))}
+        ${row("Font smoothing", "Thinner text. It changes the text on macOS only.", `<input type="checkbox" class="switch" data-ap="fontSmoothing" aria-label="Font smoothing" ${a.fontSmoothing ? "checked" : ""}>`)}
+        ${row("Timestamp format", "The time in the timeline and the comments.", `<select class="input" data-ap="timestampFormat" aria-label="Timestamp format">${[["locale", "System default"], ["12-hour", "12-hour"], ["24-hour", "24-hour"]].map(([v, l]) => `<option value="${v}" ${a.timestampFormat === v ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
+        </div>
+        <div class="th-acts"><button type="button" class="btn ghost-muted sm" id="ap-reset">${ic("rotate")}Reset all to default</button></div></div>`;
+
+    const redraw = () => {
+      const y = main.scrollTop;
+      showAppearance().then(() => (main.scrollTop = y));
+    };
+    main.onclick = (e) => {
+      // Not [data-theme]: <html> has that attribute too (theme.js).
+      const th = e.target.closest(".th-card");
+      if (th) {
+        touched = true;
+        a.theme = th.dataset.themeId;
+        applyAppearance();
+        return redraw();
+      }
+      const b = e.target.closest("button[data-ap]");
+      if (b && !b.disabled) {
+        touched = true;
+        a[b.dataset.ap] = b.dataset.v;
+        applyAppearance();
+        return redraw();
+      }
+      if (e.target.closest("#ap-folder")) return invoke("open_themes_folder").catch((err) => toast("Could not open the themes folder", err, "error"));
+      if (e.target.closest("#ap-reload")) return redraw();
+      if (e.target.closest("#ap-reset")) {
+        touched = true;
+        Object.assign(a, APPEARANCE);
+        applyAppearance();
+        return redraw();
+      }
+    };
+    main.oninput = (e) => {
+      const el = e.target.closest("[data-ap]");
+      if (!el || el.tagName === "BUTTON") return;
+      const key = el.dataset.ap;
+      if (el.type === "checkbox") a[key] = el.checked;
+      else if (el.type === "range") {
+        a[key] = Number(el.value);
+        const out = $(`#ap-${key}-out`, main);
+        if (out) out.textContent = `${el.value}${el.dataset.unit || ""}`;
+      } else a[key] = el.value;
+      applyAppearance();
+    };
+    main.onchange = main.oninput;
+  }
+
   function showGit() {
     cfg.git ||= { branchPrefix: "handoff/", attribution: false };
     const t = snap.tickets?.[0] || { key: "PAY-12", summary: "Fix refund retries" };
@@ -4655,24 +4794,58 @@ function branchName(prefix, key, summary) {
 
 // ------------------------------------------------------------ boot
 
-// Wear the T3 Code theme, and follow it when the user changes it in T3 Code.
-let themeSig = "";
-async function syncTheme() {
-  try {
-    const info = await invoke("t3_theme");
-    const sig = JSON.stringify(info);
-    if (sig === themeSig) return;
-    themeSig = sig;
-    Theme.apply(info);
-  } catch (_) {
-    // No T3 Code data: the stock T3 Code palette in styles.css stays.
+// ------------------------------------------------------------ appearance
+
+/** Settings → Appearance: the defaults (config.rs, Appearance). */
+const APPEARANCE = {
+  theme: "", mode: "system", contrast: 100, fontSans: "", fontMono: "", fontSize: 16, fontSizeMono: 13,
+  fontSmoothing: true, panelAnimationMs: 220, timestampFormat: "locale", compact: false,
+};
+/** Phones always have the compact view (styles.css). */
+const PHONE = window.matchMedia?.("(max-width: 560px)");
+
+/** The appearance to wear: the one being changed in Settings, else the saved one. */
+function appearance() {
+  return { ...APPEARANCE, ...(snap?.config?.appearance || {}), ...(ui.appearanceDraft || {}) };
+}
+
+let zoomNow = 1;
+/** Wears the appearance: theme, contrast, fonts, sizes, compact view, animation. */
+function applyAppearance() {
+  const a = appearance();
+  let pal = Theme.resolve(a, ui.t3Theme, ui.themeList?.themes);
+  if (pal) pal = { ...pal, colors: Theme.withContrast(pal.colors, a.contrast) };
+  Theme.apply(pal, { sans: a.fontSans || ui.t3Theme?.fontSans || "", mono: a.fontMono || ui.t3Theme?.fontMono || "" });
+  const root = document.documentElement;
+  root.classList.toggle("compact", !!a.compact || !!PHONE?.matches);
+  root.classList.toggle("no-smooth", !a.fontSmoothing);
+  root.style.setProperty("--mono-scale", String(a.fontSizeMono / 13));
+  root.style.setProperty("--panel-ms", `${a.panelAnimationMs}ms`);
+  // The interface size zooms the desktop app's page. A browser has its own zoom.
+  const zoom = a.fontSize / 16;
+  if (!WEB && zoom !== zoomNow) {
+    zoomNow = zoom;
+    invoke("set_zoom", { scale: zoom }).catch(() => {});
   }
 }
-window.addEventListener("focus", syncTheme);
-window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
-  themeSig = "";
-  syncTheme();
-});
+
+/**
+ * Reads T3 Code's theme and the theme files again, then wears the appearance.
+ * On focus, so a theme changed in T3 Code or a new theme file shows at once.
+ */
+let themeSig = "";
+async function syncTheme(force = false) {
+  const [t3, list] = await Promise.all([invoke("t3_theme").catch(() => null), invoke("list_themes").catch(() => null)]);
+  const sig = JSON.stringify([t3, list]);
+  if (sig === themeSig && !force) return;
+  themeSig = sig;
+  ui.t3Theme = t3;
+  ui.themeList = list;
+  applyAppearance();
+}
+window.addEventListener("focus", () => syncTheme());
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => syncTheme(true));
+PHONE?.addEventListener?.("change", () => applyAppearance());
 
 (async function boot() {
   DEBUG = await T.core.invoke("debug_info").catch(() => null);

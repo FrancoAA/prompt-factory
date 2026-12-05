@@ -391,7 +391,7 @@ impl T3 {
         &self.cli
     }
 
-    fn userdata(&self) -> PathBuf {
+    pub fn userdata(&self) -> PathBuf {
         self.home.join("userdata")
     }
 

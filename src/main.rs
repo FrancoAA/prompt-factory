@@ -10,6 +10,7 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod t3;
+mod themes;
 mod web;
 
 use config::{BoardFilter, Config};
@@ -54,8 +55,31 @@ async fn refresh(sh: State<'_, S>) -> Res<Snapshot> {
     Ok(sh.snapshot())
 }
 
+/// The theme files in the theme folders (Settings → Appearance).
+#[tauri::command]
+fn list_themes(sh: State<'_, S>) -> themes::ThemeList {
+    themes::list(&sh.t3.userdata())
+}
+
+/// Opens the user's theme folder in the file manager.
+#[tauri::command]
+fn open_themes_folder(app: tauri::AppHandle) -> Res<()> {
+    let dir = themes::user_dir();
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
+}
+
+/// The interface size of the desktop app: the webview zoom (Settings → Appearance).
+#[tauri::command]
+fn set_zoom(app: tauri::AppHandle, scale: f64) -> Res<()> {
+    let Some(w) = app.get_webview_window("main") else { return Ok(()) };
+    w.set_zoom(scale.clamp(0.7, 1.3)).map_err(err)
+}
+
 #[tauri::command]
 async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
+    let mut config = config;
+    config.appearance = config.appearance.clean();
     let jql_changed;
     {
         let mut cur = sh.config.lock().unwrap();
@@ -843,6 +867,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "list_branches" => out(list_branches(st(), arg(&a, "root")?).await?),
         "list_harnesses" => out(list_harnesses(st())),
         "t3_theme" => out(t3_theme(st())),
+        "list_themes" => out(list_themes(st())),
         "jira_statuses" => out(jira_statuses(st()).await?),
         "draft_dispatch" => out(draft_dispatch(st(), key()?).await?),
         "dispatch" => out(dispatch(st(), arg(&a, "req")?).await?),
@@ -933,6 +958,9 @@ fn main() {
             list_branches,
             list_harnesses,
             t3_theme,
+            list_themes,
+            open_themes_folder,
+            set_zoom,
             jira_statuses,
             draft_dispatch,
             dispatch,
