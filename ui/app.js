@@ -814,6 +814,7 @@ function runLine(r) {
     case "qa":
       return `QA checking${r.round > 1 ? ` · round ${r.round}` : ""}`;
     case "needsInput":
+      if (r.noChange) return "No code change needed";
       return r.pendingRequests > 0 ? "Waits for approval in T3 Code" : r.waitingOn === "qa" ? "QA agent waits for your answer" : "Waits for your answer";
     case "implDone":
       return "Ready for QA";
@@ -1442,18 +1443,25 @@ function renderBoard() {
 
 /**
  * The newest readiness verdict for a ticket with no agent run yet: a check
- * that runs now (`checking`), or the last check's verdict (`ready`, `notReady`).
+ * that runs now (`checking`), or the last check's verdict (`ready`, `notReady`,
+ * `alreadyDone`: the code already does what the ticket asks).
  */
 function readiness(key) {
   if (run(key)) return null;
   const list = (snap.actionRuns || []).filter((x) => x.key === key && x.kind === "agent");
   for (let i = list.length - 1; i >= 0; i--) {
     const x = list[i];
+    if (x.alreadyDone) return { ...x, verdict: "alreadyDone" };
     if (x.ready === true || x.ready === false) return { ...x, verdict: x.ready ? "ready" : "notReady" };
     const a = (snap.config.actions || []).find((c) => c.id === x.action);
     if (x.state === "running" && a?.readiness) return { ...x, verdict: "checking" };
   }
   return null;
+}
+/** The lane where finished work goes: the lane after a QA pass, else Done. */
+function doneLane() {
+  const list = snap.config.lanes || [];
+  return list.find((l) => l.id === (snap.config.automation?.afterPass || "done")) || list.find((l) => l.id === "done") || { id: "done", name: "Done" };
 }
 function needsLine(v) {
   const n = v.missing.length;
@@ -1466,7 +1474,9 @@ function readinessRow(v) {
       ? ["run", spinner(), `${v.name} checks the ticket`, ""]
       : v.verdict === "ready"
         ? ["pass", ic("checkCircle"), "Ready to implement", v.name]
-        : ["wait", ic("help"), "Needs information", needsLine(v)];
+        : v.verdict === "alreadyDone"
+          ? ["wait", ic("checkCircle"), "Already done in the code", v.name]
+          : ["wait", ic("help"), "Needs information", needsLine(v)];
   return `<div class="card-agent"><span class="tone-${tone}">${icon}</span><div class="tx"><div class="l1 tone-${tone}">${esc(l1)}</div>${l2 ? `<div class="l2">${esc(l2)}</div>` : ""}</div></div>`;
 }
 /** The answer the user has for question `i`: typed now, else saved. */
@@ -2108,6 +2118,22 @@ function stateCard(t, r) {
         text: "It says if an agent can implement the ticket now, or what information is missing.",
         actions: [{ act: "dispatch", label: "Start agent now", icon: "play", kind: "outline" }, ...thread],
       };
+    if (v?.verdict === "alreadyDone") {
+      const done = doneLane();
+      return {
+        tone: "wait",
+        icon: st("checkCircle"),
+        title: "Already done in the code",
+        text: `${v.name} found that the code already does what the ticket asks, so no agent is needed. Check its evidence, then move the ticket to ${done.name}.`,
+        html: v.detail ? `<div class="state-q">${esc(v.detail)}</div>` : "",
+        sum: "The evidence",
+        actions: [
+          { act: `move:${done.id}`, label: `Move to ${done.name}`, icon: "checkCircle" },
+          { act: "dispatch", label: "Start agent anyway", icon: "play", kind: "ghost" },
+          ...thread,
+        ],
+      };
+    }
     if (v?.verdict === "notReady")
       return {
         tone: "wait",
@@ -2164,6 +2190,17 @@ function stateCard(t, r) {
     }
     case "needsInput": {
       const thread = talkThread(r);
+      // The code already does what the ticket asks: no QA, no merge request.
+      if (r.noChange)
+        return {
+          tone: "wait",
+          icon: st("help"),
+          title: runLine(r),
+          html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
+          sum: "Why the agent changed nothing",
+          text: "The agent committed nothing, so Handoff did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
+          actions: [{ act: "done", label: "Mark as done", icon: "checkCircle" }],
+        };
       if (r.pendingRequests > 0)
         return {
           tone: "wait",
@@ -2967,10 +3004,12 @@ $("#drawer-head").addEventListener("click", async (e) => {
     return act(() => invoke("run_action", { key, action: a.id }), { ok: `${key}: ${a.name} started`, err: `Could not run ${a.name} for ${key}` });
   }
   if (what === "done") {
-    const to = snap.config.lanes?.find((l) => l.id === (snap.config.automation.afterPass || "done"))?.name || "Done";
+    const to = doneLane().name;
     const yes = await confirmDialog({
       title: `Mark ${key} as done?`,
-      text: `Handoff stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
+      text: r?.noChange
+        ? `Handoff moves the ticket to ${to}. It opens no merge request, because the agent changed nothing.`
+        : `Handoff stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
       ok: "Mark as done",
     });
     if (yes) act(() => invoke("mark_done", { key }), { ok: `${key}: Marked done`, err: `Could not mark ${key} as done` });
@@ -3347,6 +3386,10 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     : "";
 
   const verdict = readiness(key);
+  const already =
+    verdict?.verdict === "alreadyDone"
+      ? `<div class="alert warning">${ic("checkCircle")}<div class="alert-body"><b>${esc(verdict.name)} says the code already does what the ticket asks</b>The agent checks this first. If it is true, it commits nothing and the ticket waits for you. Handoff opens no merge request.</div></div>`
+      : "";
   const open = verdict?.verdict === "notReady" ? openQuestions(verdict) : [];
   const answered = verdict?.verdict === "notReady" ? verdict.missing.length - open.length : 0;
   const notReady = open.length
@@ -3357,7 +3400,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       ? `<p class="help with-icon">${ic("checkCircle")}<span>Your answers to the questions of ${esc(verdict.name)} go into the instructions.</span></p>`
       : "";
   $("#d-body", modal).innerHTML = `
-    ${notReady}
+    ${already}${notReady}
     <div id="d-offline"></div>
     ${envRow}
     <div id="d-impl"></div>
@@ -4255,7 +4298,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
             <p class="help">Handoff adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project. When the ticket's agent works on a linked machine, this agent works there too.</p></div>
           <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
           <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
-          <p class="help check-help">The card shows "Ready to implement" or "Needs information" with the questions for the reporter. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
+          <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
       } else if (a.kind === "shell") {
         body = `<div class="field">${labelRow("Command", "shell", "Insert a variable…")}<textarea class="input mono" data-af="command" rows="3" spellcheck="false" placeholder="For example: notify-send &quot;$HANDOFF_KEY entered $HANDOFF_LANE&quot;">${esc(a.command)}</textarea>
             <p class="help">Runs with <code>sh</code> on this machine. The ticket's values are in environment variables, not placeholders, so text from Jira cannot run as a command. Exit code 0 means done; any other code means failed.</p></div>

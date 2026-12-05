@@ -244,6 +244,18 @@ impl GitLab {
             .map(|m| mr_from(m, project.id, &project.path)))
     }
 
+    /// The number of commits on `source` that are not on `target`.
+    pub async fn commits_ahead(&self, project: &GlProject, target: &str, source: &str) -> Result<usize> {
+        let v = self
+            .send(
+                self.http
+                    .get(self.api(&format!("projects/{}/repository/compare", project.id)))
+                    .query(&[("from", target), ("to", source), ("straight", "false")]),
+            )
+            .await?;
+        Ok(v["commits"].as_array().map_or(0, Vec::len))
+    }
+
     pub async fn create_mr(
         &self,
         project: &GlProject,
