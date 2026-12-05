@@ -2,6 +2,10 @@
 
 A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban board and hands them to agents in T3 Code.
 
+[![Handoff: a ticket goes from In Progress through QA to Done](docs/showcase.gif)](docs/showcase.mp4)
+
+**[Watch the full tour (1 min 39 s)](docs/showcase.mp4).** It shows the board, a drag to **In Progress**, the start dialog, a QA round that fails and sends a blocker back, the second QA round and the merge request, an answer to an agent's question, the ticket tabs and Settings. The tickets, people and repositories in the video are sample data, and fake agents do the work.
+
 - Drag a ticket to **In Progress**. Choose the harness and model. The app starts a T3 Code thread. By default the agent finds the repository itself (see below).
 - When the agent finishes, the app moves the ticket to **QA** and starts a second agent that checks the first agent's branch.
 - When QA passes, the ticket goes to **Done** and gets a Jira comment with the QA summary and thread links.
