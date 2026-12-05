@@ -235,6 +235,23 @@ fn same_origin(h: &HeaderMap) -> bool {
 /// Sign-in, origin check and security headers for every request.
 async fn guard(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
+    // Debug log of each request, except the debug page's own polling.
+    let what = (crate::debug::on() && !path.starts_with("/api/invoke/debug_") && path != "/favicon.ico")
+        .then(|| format!("{} {}", req.method(), req.uri().path_and_query().map_or(path.clone(), |p| p.to_string())));
+    let t0 = std::time::Instant::now();
+    let res = guarded(req, next, &path).await;
+    if let Some(w) = what {
+        let line = format!("{w} → {} in {} ms", res.status().as_u16(), crate::debug::ms(t0));
+        if res.status().is_client_error() || res.status().is_server_error() {
+            crate::debug::error("web", &line);
+        } else {
+            crate::debug::log("web", &line);
+        }
+    }
+    res
+}
+
+async fn guarded(req: Request, next: Next, path: &str) -> Response {
     let open = path == "/" || path == "/login";
     if req.method() == Method::POST && !same_origin(req.headers()) {
         return (StatusCode::FORBIDDEN, "Requests from other sites are not allowed.").into_response();

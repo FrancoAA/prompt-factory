@@ -173,14 +173,25 @@ impl GitLab {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
-        let resp = req
+        let req = req
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
-            .send()
-            .await
-            .context("Cannot reach GitLab")?;
+            .build()
+            .context("Bad GitLab request")?;
+        let what = crate::debug::on().then(|| format!("{} {}", req.method(), crate::debug::url_text(req.url())));
+        let t0 = std::time::Instant::now();
+        let resp = match self.http.execute(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(w) = &what {
+                    crate::debug::error("gitlab", &format!("{w} failed after {} ms: {}", crate::debug::ms(t0), crate::debug::chain(&e)));
+                }
+                return Err(anyhow::Error::new(e).context("Cannot reach GitLab"));
+            }
+        };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        crate::debug::http("gitlab", &what, t0, status, &text);
         if !status.is_success() {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let detail = match (&v["message"], &v["error"]) {

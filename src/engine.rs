@@ -508,7 +508,14 @@ impl Shared {
     pub fn update<R>(&self, key: &str, f: impl FnOnce(&mut Run) -> R) -> Option<R> {
         let out = {
             let mut runs = self.runs.lock().unwrap();
-            runs.get_mut(key).map(f)
+            runs.get_mut(key).map(|r| {
+                let (phase, n) = (r.phase, r.events.len());
+                let out = f(r);
+                if crate::debug::on() {
+                    trace_run(phase, n, r);
+                }
+                out
+            })
         };
         if out.is_some() {
             self.save_runs();
@@ -518,12 +525,14 @@ impl Shared {
     }
 
     pub fn insert_run(&self, run: Run) {
+        crate::debug::log("run", &format!("{}: new run, {:?}, branch {:?}", run.key, run.phase, run.branch));
         self.runs.lock().unwrap().insert(run.key.clone(), run);
         self.save_runs();
         self.emit();
     }
 
     pub fn remove_run(&self, key: &str) {
+        crate::debug::log("run", &format!("{key}: run removed"));
         self.runs.lock().unwrap().remove(key);
         self.save_runs();
         self.emit();
@@ -548,6 +557,24 @@ impl Shared {
 
     fn is_live(&self, key: &str) -> bool {
         self.live.lock().unwrap().contains(key)
+    }
+}
+
+/// Debug log of a run change: the new phase and the new timeline events.
+fn trace_run(before: Phase, events_before: usize, r: &Run) {
+    if r.phase != before {
+        crate::debug::log("run", &format!("{}: {:?} → {:?}", r.key, before, r.phase));
+    }
+    for e in r.events.iter().skip(events_before) {
+        let mut line = format!("{}: [{}] {}", r.key, e.kind, e.text);
+        if !e.detail.is_empty() {
+            line = format!("{line}\n{}", crate::debug::head(&e.detail, 8));
+        }
+        if e.kind == "error" || e.kind == "fail" {
+            crate::debug::error("run", &line);
+        } else {
+            crate::debug::log("run", &line);
+        }
     }
 }
 
@@ -693,6 +720,7 @@ pub async fn connect(sh: &S, site: &str, email: &str, token: &str) -> Result<()>
     let jira = Jira::new(&site_norm, email, &token)?;
     let me = jira.myself().await?;
     crate::config::store_token(&site_norm, &token)?;
+    crate::debug::remember_jira_email(email);
     {
         let mut cfg = sh.config.lock().unwrap();
         cfg.jira.site = site_norm;
@@ -827,6 +855,8 @@ pub async fn sync(sh: &S) -> Result<()> {
     sh.emit();
     let cfg = sh.config();
     let jql = crate::jira::filtered_jql(&cfg.jql, cfg.filter.updated_days, cfg.filter.sprint);
+    let t0 = std::time::Instant::now();
+    crate::debug::log("sync", &format!("Jira sync started. JQL: {jql}"));
     let res = async {
         if sh.me.lock().unwrap().is_none() {
             let me = jira.myself().await?;
@@ -853,6 +883,7 @@ pub async fn sync(sh: &S) -> Result<()> {
                     tickets.push(t);
                 }
             }
+            crate::debug::log("sync", &format!("Jira sync done: {} tickets in {} ms", tickets.len(), crate::debug::ms(t0)));
             *sh.tickets.lock().unwrap() = tickets;
             *sh.last_sync.lock().unwrap() = Some(now());
             *sh.sync_error.lock().unwrap() = None;
@@ -860,6 +891,7 @@ pub async fn sync(sh: &S) -> Result<()> {
             Ok(())
         }
         Err(e) => {
+            crate::debug::error("sync", &format!("Jira sync failed after {} ms: {e:#}", crate::debug::ms(t0)));
             *sh.sync_error.lock().unwrap() = Some(e.to_string());
             sh.emit();
             Err(e)
@@ -3277,6 +3309,14 @@ fn apply_thread_state(sh: &S, run: &Run, agent: Agent, s: &ThreadState) {
 
 /// Starts the background loops: thread watcher and Jira sync.
 pub fn start_loops(sh: S) {
+    {
+        let mut cfg = sh.config.lock().unwrap();
+        if crate::debug::apply_logins(&mut cfg)
+            && let Err(e) = cfg.save()
+        {
+            crate::debug::error("app", &format!("Cannot save the settings: {e}"));
+        }
+    }
     let sh1 = sh.clone();
     tauri::async_runtime::spawn(async move {
         restore(&sh1).await;

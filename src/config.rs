@@ -1,5 +1,6 @@
 //! App settings, saved as JSON in the user config folder.
-//! The Jira token is kept in the OS keyring, never in this file.
+//! The Jira token is kept in the OS keyring, never in this file
+//! (in debug mode: in credentials.json, see debug.rs).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -436,16 +437,21 @@ pub fn default_jql() -> String {
     "assignee = currentUser() AND (statusCategory != Done OR updated >= -14d) ORDER BY priority DESC, updated DESC".into()
 }
 
+/// `handoff`, or `handoff-debug` in debug mode (see debug.rs).
 pub fn app_config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("handoff")
+        .join(crate::debug::profile_dir_name())
 }
 
 pub fn app_data_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("handoff")
+        .join(crate::debug::profile_dir_name())
+}
+
+pub fn app_cache_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join(crate::debug::profile_dir_name()))
 }
 
 fn config_path() -> PathBuf {
@@ -683,6 +689,10 @@ pub fn delete_token(site: &str) {
 }
 
 pub fn store_secret(v: Vault, site: &str, token: &str) -> anyhow::Result<()> {
+    if crate::debug::on() {
+        return crate::debug::store_secret(v, site, token);
+    }
+    crate::debug::secret(token);
     let token_file = || v.file(site);
     let keyring_ok = keyring::Entry::new(v.service(), &keyring_user(site))
         .and_then(|e| e.set_password(token))
@@ -706,10 +716,14 @@ pub fn load_secret(v: Vault, site: &str) -> Option<String> {
     if site.is_empty() {
         return None;
     }
+    if crate::debug::on() {
+        return crate::debug::load_secret(v, site);
+    }
     if let Ok(t) =
         keyring::Entry::new(v.service(), &keyring_user(site)).and_then(|e| e.get_password())
         && !t.is_empty()
     {
+        crate::debug::secret(&t);
         return Some(t);
     }
     std::fs::read_to_string(token_file())
@@ -719,6 +733,9 @@ pub fn load_secret(v: Vault, site: &str) -> Option<String> {
 }
 
 pub fn delete_secret(v: Vault, site: &str) {
+    if crate::debug::on() {
+        return crate::debug::delete_secret(v, site);
+    }
     let token_file = || v.file(site);
     if let Ok(e) = keyring::Entry::new(v.service(), &keyring_user(site)) {
         let _ = e.delete_credential();

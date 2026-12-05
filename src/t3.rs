@@ -349,6 +349,26 @@ pub struct TurnResult {
     pub output: Option<Value>,
 }
 
+/// Debug log of one CLI call. `ok` says if the exit code is a normal one.
+fn trace<A: AsRef<str>>(args: &[A], t0: std::time::Instant, out: &std::process::Output, ok: bool) {
+    if !crate::debug::on() {
+        return;
+    }
+    let code = out.status.code().map_or("a signal".to_string(), |c| c.to_string());
+    let line = format!("t3 {} → exit {code} in {} ms", crate::debug::args_text(args), crate::debug::ms(t0));
+    if ok {
+        crate::debug::log("t3", &line);
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout) } else { err };
+        crate::debug::error("t3", &format!("{line}\n{}", crate::debug::head(&text, 12)));
+    }
+}
+
+fn spawn_failed<A: AsRef<str>>(args: &[A], e: &std::io::Error) {
+    crate::debug::error("t3", &format!("t3 {} did not start: {e}", crate::debug::args_text(args)));
+}
+
 impl T3 {
     pub fn discover() -> Self {
         let home = std::env::var_os("T3CODE_HOME")
@@ -365,6 +385,10 @@ impl T3 {
             })
             .unwrap_or_else(|| PathBuf::from("t3"));
         Self { cli, home }
+    }
+
+    pub fn cli_path(&self) -> &Path {
+        &self.cli
     }
 
     fn userdata(&self) -> PathBuf {
@@ -397,12 +421,15 @@ impl T3 {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String> {
+        let t0 = std::time::Instant::now();
         let out = self
             .command()
             .args(args)
             .output()
             .await
+            .inspect_err(|e| spawn_failed(args, e))
             .with_context(|| format!("Cannot run the T3 Code CLI at {}", self.cli.display()))?;
+        trace(args, t0, &out, out.status.success());
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             let msg = if err.trim().is_empty() {
@@ -701,16 +728,20 @@ impl T3 {
         if url.contains(char::is_whitespace) || code.contains(char::is_whitespace) {
             bail!("The address and the pairing code cannot contain spaces.");
         }
+        let args = ["environment", "link", "--access", access, "--from", "-"];
+        let t0 = std::time::Instant::now();
         let mut child = self
             .command()
-            .args(["environment", "link", "--access", access, "--from", "-"])
+            .args(args)
             .stdin(Stdio::piped())
             .spawn()
+            .inspect_err(|e| spawn_failed(&args, e))
             .context("Cannot run the T3 Code CLI")?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(format!("{url} {code}\n").as_bytes()).await?;
         }
         let out = child.wait_with_output().await?;
+        trace(&args, t0, &out, out.status.success());
         // Keep the CLI's sentences; drop its log lines and stack traces.
         let text: String = format!(
             "{}\n{}",
@@ -850,16 +881,20 @@ impl T3 {
 
     /// Sends a message and returns at once (no result tracking).
     pub async fn send_no_wait(&self, thread_id: &str, message: &str) -> Result<()> {
+        let args = ["thread", "send", "--json", thread_id, "-"];
+        let t0 = std::time::Instant::now();
         let mut child = self
             .command()
-            .args(["thread", "send", "--json", thread_id, "-"])
+            .args(args)
             .stdin(Stdio::piped())
             .spawn()
+            .inspect_err(|e| spawn_failed(&args, e))
             .context("Cannot run the T3 Code CLI")?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(message.as_bytes()).await?;
         }
         let out = child.wait_with_output().await?;
+        trace(&args, t0, &out, out.status.success());
         if !out.status.success() {
             bail!(
                 "t3 thread send: {}",
@@ -936,11 +971,14 @@ impl T3 {
             }
         }
 
+        let t0 = std::time::Instant::now();
+        crate::debug::log("t3", &format!("t3 {} started ({} message)", crate::debug::args_text(&args), crate::debug::size(message.len())));
         let mut child = self
             .command()
             .args(&args)
             .stdin(Stdio::piped())
             .spawn()
+            .inspect_err(|e| spawn_failed(&args, e))
             .context("Cannot run the T3 Code CLI")?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(message.as_bytes()).await?;
@@ -948,6 +986,8 @@ impl T3 {
         }
         let out = child.wait_with_output().await?;
         let code = out.status.code().unwrap_or(1);
+        // 2 = the agent waits for an answer: a normal end of a turn.
+        trace(&args, t0, &out, code == 0 || code == 2);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let parsed = stdout

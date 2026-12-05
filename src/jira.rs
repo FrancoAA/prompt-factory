@@ -157,14 +157,25 @@ impl Jira {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
-        let resp = req
+        let req = req
             .header("Authorization", &self.auth)
             .header("Accept", "application/json")
-            .send()
-            .await
-            .context("Cannot reach Jira")?;
+            .build()
+            .context("Bad Jira request")?;
+        let what = crate::debug::on().then(|| format!("{} {}", req.method(), crate::debug::url_text(req.url())));
+        let t0 = std::time::Instant::now();
+        let resp = match self.http.execute(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(w) = &what {
+                    crate::debug::error("jira", &format!("{w} failed after {} ms: {}", crate::debug::ms(t0), crate::debug::chain(&e)));
+                }
+                return Err(anyhow::Error::new(e).context("Cannot reach Jira"));
+            }
+        };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        crate::debug::http("jira", &what, t0, status, &text);
         if !status.is_success() {
             let detail = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -428,6 +439,8 @@ impl Jira {
         if target.scheme() != site.scheme() || target.host_str() != site.host_str() || target.port_or_known_default() != site.port_or_known_default() {
             bail!("The attachment is not on the Jira site.");
         }
+        let what = crate::debug::on().then(|| format!("GET {} (file)", crate::debug::url_text(&target)));
+        let t0 = std::time::Instant::now();
         let resp = self
             .http
             .get(target)
@@ -436,7 +449,16 @@ impl Jira {
             .timeout(std::time::Duration::from_secs(120))
             .send()
             .await
+            .inspect_err(|e| {
+                if let Some(w) = &what {
+                    crate::debug::error("jira", &format!("{w} failed: {}", crate::debug::chain(e)));
+                }
+            })
             .context("Cannot reach Jira")?;
+        if let Some(w) = &what {
+            let line = format!("{w} → {} in {} ms, {}", resp.status().as_u16(), crate::debug::ms(t0), resp.content_length().map_or("unknown size".into(), |n| crate::debug::size(n as usize)));
+            if resp.status().is_success() { crate::debug::log("jira", &line) } else { crate::debug::error("jira", &line) }
+        }
         if !resp.status().is_success() {
             bail!("Jira returned {} for the attachment.", resp.status());
         }

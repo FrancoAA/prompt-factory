@@ -133,6 +133,7 @@ fn now() -> String {
 
 fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, lane: &str) -> String {
     let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), fastrand());
+    crate::debug::log("action", &format!("{key}: {kind} action {name:?} started{}", if lane.is_empty() { " by hand".to_string() } else { format!(" in lane {lane}") }));
     {
         let mut log = sh.action_runs.lock().unwrap();
         log.push(ActionRun {
@@ -169,6 +170,10 @@ fn set_verdict(sh: &S, id: &str, ready: bool, missing: Vec<String>) {
 }
 
 fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
+    if let Some(r) = sh.action_runs.lock().unwrap().iter().find(|r| r.id == id) {
+        let line = format!("{}: action {:?} {state}{}", r.key, r.name, if detail.trim().is_empty() { String::new() } else { format!("\n{}", crate::debug::head(&detail, 12)) });
+        if state == "ok" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
+    }
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
         r.state = state.into();
         r.finished = now();

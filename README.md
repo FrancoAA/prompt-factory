@@ -244,6 +244,32 @@ Handoff adds the rules that the workflow needs after the template: for the imple
 
 **Settings → About** shows the version, the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
 
+## Debug mode
+
+Start Handoff with `handoff --debug` (or set `HANDOFF_DEBUG=1`) to find problems quickly. Debug mode changes four things:
+
+- **Its own profile.** Settings, runs and the cache go to `~/.config/handoff-debug`, `~/.local/share/handoff-debug` and `~/.cache/handoff-debug`. Your daily Handoff does not change, and both can run at the same time. The first start copies your daily settings, but not the tokens, and it turns web access off, so the two instances do not want the same port.
+- **Logins in a file.** Tokens go to `~/.config/handoff-debug/credentials.json` (mode 600), not to the system keyring. Handoff makes the file at the first start, with your Jira site and email. Put the tokens in it, or sign in once. At each start, a complete Jira or GitLab login in the file wins over the settings, so you can edit the file and restart. The tokens in the file are plain text: keep it private.
+
+  ```json
+  {
+    "jira": { "site": "https://example.atlassian.net", "email": "you@example.com", "token": "…" },
+    "gitlab": { "url": "https://gitlab.com", "token": "…" },
+    "webToken": "",
+    "actionSecrets": { "<action id>": "…" }
+  }
+  ```
+
+- **A log.** `~/.local/share/handoff-debug/logs/handoff.log` (the log of the previous start is `handoff.1.log`). It also goes to stderr. It records:
+  - Jira and GitLab requests: method, path, status, time and size, with the start of the body when a request fails
+  - each T3 CLI call: arguments, exit code, time, and stderr on failure
+  - run changes (phase and timeline events), lane actions and their results, and Jira syncs
+  - requests to the web server
+  - each UI command with its arguments, time and error, JavaScript errors, rejected promises, and `console.error`. A browser's lines start with `[browser]`.
+
+  Known tokens, the token of a login link, and arguments named like `token`, `secret`, `value`, `code` or `password` are replaced with `‹secret›` or `‹hidden›`.
+- **Settings → Debug.** It shows the log live, with an **Errors** filter. **Copy report** copies the versions, the connections, the runs, the settings (prompt texts as their size) and the last 300 log lines, ready for a bug report or a chat. **Open the inspector** opens the WebKit inspector of the window. A red **Debug** badge in the top bar opens this page.
+
 ## How it talks to T3 Code
 
 T3 Code's MCP endpoint accepts only credentials that T3 Code gives to its own agents. So this app uses the `t3` CLI, which talks to the same running server:
@@ -280,6 +306,8 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
 | `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |
 | `src/config.rs` | Settings file and token storage |
+| `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
+| `src/debug.rs` | Debug mode: its profile, the log and `credentials.json` |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
 | `mockups/` | The first design mockups |
 

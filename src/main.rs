@@ -3,6 +3,7 @@
 
 mod actions;
 mod config;
+mod debug;
 mod engine;
 mod files;
 mod gitlab;
@@ -306,8 +307,8 @@ fn app_info() -> AppInfo {
         tauri: tauri::VERSION,
         platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         data_dir: config::app_data_dir().to_string_lossy().into(),
-        cache_dir: dirs::cache_dir()
-            .map(|d| d.join("handoff").to_string_lossy().into_owned())
+        cache_dir: config::app_cache_dir()
+            .map(|d| d.to_string_lossy().into_owned())
             .unwrap_or_default(),
     }
 }
@@ -653,6 +654,155 @@ fn new_web_token(sh: State<'_, S>) -> Res<web::WebStatus> {
     Ok(web::status(&sh))
 }
 
+// ---------- debug mode (see debug.rs) ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugInfo {
+    on: bool,
+    log_file: String,
+    log_dir: String,
+    credentials_file: String,
+    config_dir: String,
+    data_dir: String,
+    /// Which logins have a token in credentials.json.
+    jira_login: bool,
+    gitlab_login: bool,
+}
+
+#[tauri::command]
+fn debug_info() -> DebugInfo {
+    let on = debug::on();
+    let c = if on { debug::credentials() } else { Default::default() };
+    let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    DebugInfo {
+        on,
+        log_file: if on { s(debug::log_file()) } else { String::new() },
+        log_dir: if on { s(debug::log_dir()) } else { String::new() },
+        credentials_file: if on { s(debug::credentials_path()) } else { String::new() },
+        config_dir: s(config::app_config_dir()),
+        data_dir: s(config::app_data_dir()),
+        jira_login: !c.jira.token.trim().is_empty(),
+        gitlab_login: !c.gitlab.token.trim().is_empty(),
+    }
+}
+
+/// The log lines after `after`, at most 500.
+#[tauri::command]
+fn debug_tail(after: u64) -> Vec<debug::Line> {
+    debug::tail(after, 500)
+}
+
+#[derive(serde::Deserialize)]
+struct UiLine {
+    level: String,
+    text: String,
+}
+
+/// Lines from the UI: errors, failed commands, slow commands.
+#[tauri::command]
+fn debug_log(lines: Vec<UiLine>) {
+    for l in lines.into_iter().take(100) {
+        let text: String = l.text.chars().take(4000).collect();
+        if l.level == "error" { debug::error("ui", &text) } else { debug::log("ui", &text) }
+    }
+}
+
+/// A text to paste into a bug report: versions, connections, runs, settings
+/// and the last log lines. Secrets are removed.
+#[tauri::command]
+fn debug_report(sh: State<'_, S>) -> String {
+    let snap = sh.snapshot();
+    let info = app_info();
+    let mut r = String::new();
+    let mut line = |s: String| {
+        r.push_str(&s);
+        r.push('\n');
+    };
+    line(format!("# Handoff debug report, {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S %Z")));
+    line(format!(
+        "Handoff {} ({} build, commit {}, built {}), Tauri {}, {}",
+        info.version,
+        info.profile,
+        if info.commit.is_empty() { "none" } else { info.commit },
+        chrono::DateTime::from_timestamp(info.built as i64, 0).map_or("unknown".into(), |d| d.to_rfc3339()),
+        info.tauri,
+        info.platform
+    ));
+    line(format!("Debug mode: {}. Config: {}. Data: {}.", if debug::on() { "on" } else { "off" }, config::app_config_dir().display(), config::app_data_dir().display()));
+    line(String::new());
+    line("## Connections".into());
+    line(format!(
+        "Jira: {}{}{}",
+        if snap.connected { format!("connected to {} as {}", snap.config.jira.site, snap.me.as_ref().map_or("?", |m| m.display_name.as_str())) } else { "not connected".into() },
+        snap.last_sync.as_ref().map_or(String::new(), |t| format!(", last sync {t}")),
+        snap.sync_error.as_ref().map_or(String::new(), |e| format!(", sync error: {e}"))
+    ));
+    line(format!(
+        "GitLab: {}",
+        snap.gitlab.as_ref().map_or("not connected".into(), |g| format!("{}{}", g.url, g.error.as_ref().map_or(String::new(), |e| format!(", error: {e}"))))
+    ));
+    line(format!("T3 Code: {}, CLI {}", if snap.t3_online { "online" } else { "offline" }, sh.t3.cli_path().display()));
+    let w = web::status(&sh);
+    line(format!(
+        "Web access: {}",
+        if !w.enabled { "off".to_string() } else if w.running { format!("on, {}:{}, {} browser pages", w.address, w.port, w.clients) } else { format!("not running: {}", w.error) }
+    ));
+    line(format!("Tickets on the board: {}", snap.tickets.len()));
+    line(String::new());
+    line("## Runs".into());
+    if snap.runs.is_empty() {
+        line("None".into());
+    }
+    for run in snap.runs.values() {
+        let last = run.events.last().map_or(String::new(), |e| format!(", last event [{}] {}", e.kind, e.text));
+        line(format!("- {}: {:?}, round {}, since {}{}{}", run.key, run.phase, run.round, run.phase_since, if run.live { ", live" } else { "" }, last));
+    }
+    let running: Vec<_> = snap.action_runs.iter().filter(|a| a.state == "running").collect();
+    if !running.is_empty() {
+        line(String::new());
+        line("## Running actions".into());
+        for a in running {
+            line(format!("- {}: {} since {}", a.key, a.name, a.started));
+        }
+    }
+    line(String::new());
+    line("## Settings".into());
+    let mut cfg = serde_json::to_value(&snap.config).unwrap_or_default();
+    // Prompt texts are long: only their size goes in.
+    if let Some(p) = cfg.get_mut("prompts").and_then(|p| p.as_object_mut()) {
+        for v in p.values_mut() {
+            if let Some(s) = v.as_str() {
+                *v = if s.is_empty() { "default".into() } else { format!("custom, {} characters", s.chars().count()).into() };
+            }
+        }
+    }
+    line(format!("```json\n{}\n```", serde_json::to_string_pretty(&cfg).unwrap_or_default()));
+    line(String::new());
+    line("## Log (last 300 lines)".into());
+    let lines = debug::tail(0, 300);
+    if lines.is_empty() {
+        line(if debug::on() { "Empty".into() } else { "Start Handoff with --debug to get a log.".into() });
+    } else {
+        line("```".into());
+        for l in lines {
+            line(format!("{} {:5} {:6} {}", l.time, l.level.to_uppercase(), l.area, l.text));
+        }
+        line("```".into());
+    }
+    debug::redact(&r)
+}
+
+/// Opens the WebKit inspector of the window. Debug mode only.
+#[tauri::command]
+fn debug_inspector(window: tauri::WebviewWindow) -> Res<()> {
+    if !debug::on() {
+        return Err("The inspector opens only in debug mode. Start Handoff with --debug.".into());
+    }
+    window.open_devtools();
+    Ok(())
+}
+
 fn arg<T: serde::de::DeserializeOwned>(a: &serde_json::Value, name: &str) -> Res<T> {
     serde_json::from_value(a.get(name).cloned().unwrap_or(serde_json::Value::Null))
         .map_err(|e| format!("Bad value for {name}: {e}"))
@@ -674,6 +824,13 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "prompt_defaults" => out(prompt_defaults()),
         "preview_prompt" => out(preview_prompt(st(), arg(&a, "kind")?, arg(&a, "template")?, key()?).await?),
         "app_info" => out(app_info()),
+        "debug_info" => out(debug_info()),
+        "debug_tail" => out(debug_tail(arg(&a, "after")?)),
+        "debug_log" => {
+            debug_log(arg(&a, "lines")?);
+            out(())
+        }
+        "debug_report" => out(debug_report(st())),
         "ticket_details" => out(ticket_details(st(), key()?).await?),
         "add_comment" => out(add_comment(st(), key()?, arg(&a, "text")?, arg(&a, "replyTo")?).await?),
         "delete_comment" => out(delete_comment(st(), key()?, arg(&a, "id")?).await?),
@@ -725,6 +882,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
 }
 
 fn main() {
+    debug::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         // Jira attachments for <img>: the backend adds the Jira credentials (see files.rs).
@@ -736,6 +894,17 @@ fn main() {
             });
         })
         .setup(|app| {
+            // The window: made here, so debug mode can change it. The inspector
+            // is on in debug mode and in debug builds. Debug mode keeps its
+            // own web storage, next to its other data.
+            if let Some(conf) = app.config().app.windows.first() {
+                let mut b = tauri::WebviewWindowBuilder::from_config(app.handle(), conf)?
+                    .devtools(debug::on() || cfg!(debug_assertions));
+                if debug::on() {
+                    b = b.title("Handoff (debug)").data_directory(config::app_data_dir().join("webview"));
+                }
+                b.build()?;
+            }
             let shared: S = Arc::new(Shared::new(app.handle().clone()));
             app.manage(shared.clone());
             let web = shared.clone();
@@ -793,6 +962,11 @@ fn main() {
             web_status,
             set_web,
             new_web_token,
+            debug_info,
+            debug_tail,
+            debug_log,
+            debug_report,
+            debug_inspector,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Handoff");

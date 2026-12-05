@@ -3,7 +3,65 @@
 /** True in a browser (Settings → Web access), false in the Handoff window. */
 const WEB = !window.__TAURI__;
 const T = window.__TAURI__ || webBridge();
-const invoke = (cmd, args) => T.core.invoke(cmd, args);
+/**
+ * Debug mode (`handoff --debug`): boot() fills this from debug_info. Then each
+ * command, its time and its error, and each UI error go to the Handoff log.
+ */
+let DEBUG = null;
+// Frequent calls that say nothing about a problem when they work.
+const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
+const invoke = (cmd, args) => {
+  if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
+  const t0 = performance.now();
+  const ms = () => Math.round(performance.now() - t0);
+  return T.core.invoke(cmd, args).then(
+    (v) => {
+      if (!QUIET_CMDS.has(cmd) || ms() > 1000) debugLine("info", `${cmd}${debugArgs(args)} ok in ${ms()} ms`);
+      return v;
+    },
+    (e) => {
+      debugLine("error", `${cmd}${debugArgs(args)} failed in ${ms()} ms: ${e}`);
+      throw e;
+    }
+  );
+};
+const debugBuf = [];
+let debugTimer = 0;
+function debugLine(level, text) {
+  if (!DEBUG?.on) return;
+  debugBuf.push({ level, text: `${WEB ? "[browser] " : ""}${String(text).slice(0, 4000)}` });
+  if (debugBuf.length > 200) debugBuf.splice(0, debugBuf.length - 200);
+  clearTimeout(debugTimer);
+  debugTimer = setTimeout(() => {
+    const lines = debugBuf.splice(0);
+    if (lines.length) T.core.invoke("debug_log", { lines }).catch(() => {});
+  }, level === "error" ? 0 : 800);
+}
+/** Command arguments for the log: secrets hidden, long values cut. */
+function debugArgs(args) {
+  if (!args || !Object.keys(args).length) return "";
+  try {
+    const s = JSON.stringify(args, (k, v) => (k && /token|secret|value|code|password/i.test(k) && typeof v === "string" && v ? "‹hidden›" : v));
+    return ` ${s.length > 300 ? `${s.slice(0, 300)}…` : s}`;
+  } catch (_) {
+    return " (arguments)";
+  }
+}
+/** An error's message and its stack, for the log. */
+const errText = (e) => (e instanceof Error ? `${e.name}: ${e.message}${e.stack ? `\n${e.stack}` : ""}` : String(e));
+window.addEventListener("error", (e) =>
+  debugLine("error", `JS error: ${e.message}${String(e.filename || "").split("/").pop() ? ` at ${e.filename.split("/").pop()}:${e.lineno}:${e.colno}` : ""}${e.error?.stack ? `\n${e.error.stack}` : ""}`)
+);
+window.addEventListener("unhandledrejection", (e) => debugLine("error", `Promise rejected and not handled: ${errText(e.reason)}`));
+for (const [name, level] of [["error", "error"], ["warn", "info"]]) {
+  const orig = console[name].bind(console);
+  console[name] = (...a) => {
+    orig(...a);
+    debugLine(level, `console.${name}: ${a.map((x) => (x instanceof Error ? errText(x) : x && typeof x === "object" ? debugArgs(x).trim() : String(x))).join(" ")}`);
+  };
+}
+/** Where Handoff keeps tokens: the keyring, or the file of debug mode. */
+const secretHome = () => (DEBUG?.on ? "credentials.json (debug mode)" : "the system keyring");
 
 /**
  * The browser's stand-in for Tauri: commands go to `/api/invoke/<command>`,
@@ -1196,6 +1254,7 @@ async function syncNow() {
 }
 $("#btn-settings").addEventListener("click", () => openSettings());
 $("#btn-settings-compact").addEventListener("click", () => openSettings());
+$("#btn-debug").addEventListener("click", () => openSettings("debug"));
 $("#topbar").addEventListener("click", (e) => {
   const b = e.target.closest("[data-needs]");
   if (b) openDrawer(b.dataset.needs);
@@ -3566,7 +3625,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
-        <button data-tab="about">${ic("info")}About</button>
+        ${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
       <div class="smain" id="s-main"></div>
     </div>
@@ -3700,6 +3759,87 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     );
   }
 
+  /** Settings → Debug (debug mode only): the files, a report to copy, and the live log. */
+  async function showDebug() {
+    const info = await invoke("debug_info").catch(() => DEBUG);
+    if (tab !== "debug" || !info?.on) return;
+    const fileRow = (label, file, dir) =>
+      `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" dir="rtl" title="${esc(file)}"><bdi>${esc(file)}</bdi></span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(file)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button>${
+        WEB ? "" : `<button class="btn ghost-muted xs icon-xs" data-open-path="${esc(dir)}" aria-label="Open the folder" title="Open the folder">${ic("folder")}</button>`
+      }</span></dd>`;
+    const has = (on) => (on ? "a token" : "no token");
+    main.innerHTML = `
+      <div><h3>Debug mode</h3><p class="d">Handoff started with <code>--debug</code>, in its own profile: your daily settings and runs do not change. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
+        <div class="dbg-acts"><button class="btn outline sm" id="d-report" title="Versions, connections, runs, settings and the last 300 log lines, for a bug report or a chat">${ic("copy")}Copy report</button>${
+          WEB ? "" : `<button class="btn outline sm" id="d-inspect" title="The WebKit inspector of this window">${ic("terminal")}Open the inspector</button>`
+        }</div></div>
+      <div class="dbg-log-wrap">
+        <div class="dbg-log-h"><h3>Log</h3><div class="tabs dbg-filter" role="radiogroup" aria-label="Lines to show"><button data-dl="all" class="on" role="radio" aria-checked="true">All</button><button data-dl="error" role="radio" aria-checked="false">Errors <span class="tab-count" id="d-errs">0</span></button></div></div>
+        <div class="dbg-log" id="d-log" role="log" tabindex="0" aria-label="Debug log"><p class="dbg-empty">No lines yet.</p></div>
+      </div>
+      <div class="dbg-files"><h3>Files</h3>
+        <dl class="kv about">
+          ${fileRow("Log", info.logFile, info.logDir)}
+          ${fileRow("Logins", info.credentialsFile, info.configDir)}
+        </dl>
+        <p class="help">The logins file has ${has(info.jiraLogin)} for Jira and ${has(info.gitlabLogin)} for GitLab. Edit it and restart Handoff to sign in with other values. Only your user can read the file, but the tokens in it are plain text.</p></div>`;
+    main.querySelectorAll("[data-copy-path]").forEach((b) => (b.onclick = () => copyText(b.dataset.copyPath, "Path copied")));
+    main.querySelectorAll("[data-open-path]").forEach(
+      (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch((e) => toast("Could not open the folder", String(e), "warn")))
+    );
+    $("#d-report", main).onclick = async () => {
+      try {
+        copyText(await invoke("debug_report"), "Report copied");
+      } catch (e) {
+        toast("Could not make the report", String(e), "error");
+      }
+    };
+    const insp = $("#d-inspect", main);
+    if (insp) insp.onclick = () => invoke("debug_inspector").catch((e) => toast("Could not open the inspector", String(e), "warn"));
+    const box = $("#d-log", main);
+    const lines = [];
+    let after = 0;
+    let only = "all";
+    const row = (l) =>
+      `<div class="dl ${l.level === "error" ? "err" : ""}"><span class="dl-t">${esc(l.time)}</span><span class="dl-a">${esc(l.area)}</span><span class="dl-x">${esc(l.text)}</span></div>`;
+    const draw = (fresh) => {
+      const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      const pick = (ls) => ls.filter((l) => only === "all" || l.level === "error");
+      if (!fresh) box.innerHTML = pick(lines).map(row).join("") || `<p class="dbg-empty">${only === "all" ? "No lines yet." : "No errors."}</p>`;
+      else if (pick(fresh).length) {
+        box.querySelector(".dbg-empty")?.remove();
+        box.insertAdjacentHTML("beforeend", pick(fresh).map(row).join(""));
+        while (box.children.length > 1500) box.firstElementChild.remove();
+      }
+      $("#d-errs", main).textContent = lines.filter((l) => l.level === "error").length;
+      if (atEnd || !fresh) box.scrollTop = box.scrollHeight;
+    };
+    main.querySelectorAll("[data-dl]").forEach(
+      (b) =>
+        (b.onclick = () => {
+          only = b.dataset.dl;
+          main.querySelectorAll("[data-dl]").forEach((x) => {
+            x.classList.toggle("on", x === b);
+            x.setAttribute("aria-checked", x === b);
+          });
+          draw(null);
+        })
+    );
+    // Poll while this page shows; stop when the tab or the dialog closes.
+    const poll = async () => {
+      if (tab !== "debug" || !box.isConnected) return;
+      const fresh = await invoke("debug_tail", { after }).catch(() => []);
+      if (fresh.length && box.isConnected) {
+        after = fresh[fresh.length - 1].seq;
+        lines.push(...fresh);
+        if (lines.length > 2000) lines.splice(0, lines.length - 2000);
+        draw(fresh);
+      }
+      setTimeout(poll, 1500);
+    };
+    poll();
+  }
+
   async function showAbout() {
     let info;
     try {
@@ -3743,12 +3883,14 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
     });
     // Environments and GitLab act at once (Link, Connect); they have nothing to save.
-    const instant = name === "environments" || name === "gitlab" || name === "web" || name === "about";
+    const instant = ["environments", "gitlab", "web", "about", "debug"].includes(name);
     $("#s-save", modal).classList.toggle("hidden", instant);
     $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
-    $("#s-note", modal).textContent = instant && name !== "about" ? "Changes on this page apply at once." : "";
+    $("#s-note", modal).textContent = instant && name !== "about" && name !== "debug" ? "Changes on this page apply at once." : "";
     if (name === "about") {
       await showAbout();
+    } else if (name === "debug") {
+      await showDebug();
     } else if (name === "prompts") {
       await showPrompts();
     } else if (name === "jira") {
@@ -4127,7 +4269,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
             <p class="help">Handoff sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
           <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
-              typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
+              typed === "" ? "Deleted on Save" : saved ? `Saved in ${DEBUG?.on ? "credentials.json" : "the keyring"}. Type to change.` : "Not saved"
             }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>`;
       }
       return `<section class="lane-ed act-ed ${focusAction === a.id ? "focus" : ""}" data-act-id="${esc(a.id)}" aria-label="${esc(a.name)} action">
@@ -4393,7 +4535,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div class="stack">
         <div class="field"><label>GitLab URL</label><input class="input mono" id="s-gl-url" value="${esc(snap.config.gitlab?.url || "https://gitlab.com")}" spellcheck="false" autocomplete="off"></div>
         <div class="field"><label>Access token</label><input class="input mono" id="s-gl-token" type="password" spellcheck="false" autocomplete="off">
-          <p class="help">A personal access token with the <code>api</code> scope. Make one in GitLab under Preferences → Access tokens. Handoff keeps it in the system keyring.</p></div>
+          <p class="help">A personal access token with the <code>api</code> scope. Make one in GitLab under Preferences → Access tokens. Handoff keeps it in ${secretHome()}.</p></div>
         <div><button class="btn primary sm" id="s-gl-on">${ic("link")}Connect</button></div>
         <div id="s-gl-err" class="alert error hidden"></div>
       </div></div>`;
@@ -4490,6 +4632,12 @@ window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change",
 });
 
 (async function boot() {
+  DEBUG = await T.core.invoke("debug_info").catch(() => null);
+  if (DEBUG?.on) {
+    $("#btn-debug").classList.remove("hidden");
+    debugLine("info", `UI started${WEB ? " in a browser" : ""}, ${innerWidth}×${innerHeight}, ${navigator.userAgent}`);
+  }
+  document.querySelectorAll(".token-home").forEach((el) => (el.textContent = secretHome()));
   applySidebar();
   await syncTheme();
   try {
