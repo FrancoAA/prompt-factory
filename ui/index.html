@@ -51,6 +51,10 @@
         <input id="search" placeholder="Search tickets" spellcheck="false" aria-label="Search tickets">
         <kbd>/</kbd>
       </label>
+      <nav class="sb-views" aria-label="Views">
+        <button class="sb-row on" data-view="board" data-open-board><span data-icon="kanban"></span><span class="lbl">Board</span></button>
+        <button class="sb-row" data-view="stats" data-open-stats><span data-icon="chart"></span><span class="lbl">Stats</span></button>
+      </nav>
       <nav class="sb-scroll" id="sb-nav"></nav>
       <div class="sb-foot">
         <div id="sb-status"></div>
@@ -69,6 +73,7 @@
             <span data-icon="search"></span>
             <input id="search-compact" placeholder="Search" spellcheck="false" aria-label="Search tickets">
           </label>
+ <button class="btn ghost-muted icon-sm" id="btn-view-compact" title="Stats" aria-label="Stats" data-open-stats data-icon="chart"></button>
           <button class="btn ghost-muted icon-sm" id="btn-settings-compact" title="Settings" aria-label="Settings" data-icon="settings"></button>
         </div>
       </header>
@@ -110,6 +115,8 @@
           </div>
         </aside>
       </div>
+      <!-- Stats (ui/stats.js): shows in place of the filter bar and the board. -->
+      <section class="stats-view" id="stats-view" tabindex="-1" aria-label="Stats"></section>
     </main>
   </div>
 
@@ -117,5 +124,7 @@
   <div id="toasts" aria-live="polite" aria-label="Notifications"></div>
   <script src="theme.js"></script>
   <script src="app.js"></script>
+  <script src="stats.js"></script>
+  <script src="optimize.js"></script>
 </body>
 </html>

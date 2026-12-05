@@ -174,6 +174,8 @@ const ACTIVE = new Set(["implementing", "qa"]);
 
 let snap = null; // latest Snapshot from the backend
 const ui = {
+  /** The main area: "board", or "stats" (ui/stats.js). */
+  view: "board",
   /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
   stateOpen: new Map(),
   /** Cards the user moved that the filter hides: they stay until the filter changes. */
@@ -294,6 +296,7 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   chevronLeft: '<path d="m15 18-6-6 6-6"/>',
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
 };
 
@@ -1037,12 +1040,20 @@ function renderShell() {
   setHtml(
     $("#me"),
     me
-      ? `<div class="avatar">${esc(initials(me.displayName))}</div><div class="who"><b>${esc(me.displayName)}</b><span>${esc(site)}</span></div>`
+      ? `<div class="avatar me" aria-hidden="true"></div><div class="who"><b>${esc(me.displayName)}</b><span>${esc(site)}</span></div>`
       : ""
   );
 
   // Top bar: where you are and what runs.
-  const name = ui.project === "all" ? "All tickets" : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
+  const stats = ui.view === "stats";
+  const name = stats ? "Stats" : ui.project === "all" ? "All tickets" : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
+  // Board and Stats: the sidebar marks the open view; the narrow top bar has one button that switches.
+  document.querySelectorAll(".sb-views [data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === ui.view));
+  const sw = $("#btn-view-compact");
+  sw.toggleAttribute("data-open-stats", !stats);
+  sw.toggleAttribute("data-open-board", stats);
+  sw.title = sw.ariaLabel = stats ? "Board" : "Stats";
+  sw.innerHTML = ic(stats ? "kanban" : "chart");
   const shown = visibleTickets().length;
   const inScope = count(ui.project);
   const narrowed = shown !== inScope;
@@ -1054,7 +1065,7 @@ function renderShell() {
       needs.length
         ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
         : ""
-    }<span class="tb-part tb-count"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : `${shown} ticket${shown === 1 ? "" : "s"} assigned to you`}</span></span>${
+    }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : `${shown} ticket${shown === 1 ? "" : "s"} assigned to you`}</span></span>${
       busy
         ? `<span class="tb-part"><span class="sep"></span><span class="meta live" title="${busy} agent${busy === 1 ? "" : "s"} at work">${spinner()}<span class="live-txt">${busy} agent${busy === 1 ? "" : "s"} at work</span></span></span>`
         : ""
@@ -1279,6 +1290,7 @@ $("#sb-nav").addEventListener("click", (e) => {
   const p = e.target.closest("[data-project]");
   if (p) {
     ui.project = p.dataset.project;
+    if (ui.view === "stats") return closeStats();
     return render();
   }
   const k = e.target.closest("[data-key]");
@@ -1287,6 +1299,8 @@ $("#sb-nav").addEventListener("click", (e) => {
 /** The sidebar search and the narrow-window search are one search. */
 function setSearch(text) {
   ui.search = text.trim().toLowerCase();
+  // The search finds tickets on the board.
+  if (ui.search && ui.view === "stats") closeStats();
   for (const id of ["#search", "#search-compact"]) if ($(id).value !== text) $(id).value = text;
   renderShell();
   renderBoard();
@@ -1963,6 +1977,11 @@ async function act(fn, { ok = "", err: errTitle = "The action did not work", btn
 // ------------------------------------------------------------ drawer
 
 function openDrawer(key) {
+  // A ticket opens on the board.
+  if (ui.view === "stats") {
+    ui.view = "board";
+    document.body.classList.remove("view-stats");
+  }
   ui.menuOpen = false;
   if (ui.dismiss?.key !== key) ui.dismiss = null;
   if (ui.drawerKey !== key) {
@@ -2656,7 +2675,7 @@ function commentHtml(t, r, c, atts) {
     }Send to agent</button>`;
   } else agentBtn = btn("start", "play", "Start agent with this");
   return `<article class="cmt" data-cid="${esc(c.id)}">
-    <div class="cmt-h"><span class="avatar">${esc(initials(c.author || "?"))}</span><b>${esc(c.author || "Unknown")}</b>${mine ? '<span class="badge">You</span>' : ""}
+    <div class="cmt-h">${mine ? '<span class="avatar me" aria-hidden="true"></span>' : `<span class="avatar">${esc(initials(c.author || "?"))}</span>`}<b>${esc(c.author || "Unknown")}</b>${mine ? '<span class="badge">You</span>' : ""}
       <span class="when">${clock(c.created)}${edited ? " · edited" : ""}</span></div>
     <div class="cmt-body rich">${richHtml(c.body, atts)}</div>
     <div class="cmt-acts">${btn("reply", "reply", "Reply")}${agentBtn}<span class="spacer"></span>${btn("copy", "copy", "Copy the comment", { text: false })}${btn("open", "external", "Open in Jira", { text: false })}${
