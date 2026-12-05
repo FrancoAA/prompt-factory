@@ -3,16 +3,52 @@
 const T = window.__TAURI__;
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
 
-const COLUMNS = [
-  { id: "todo", name: "To Do" },
-  { id: "inProgress", name: "In Progress" },
-  { id: "qa", name: "QA" },
-  { id: "done", name: "Done" },
+// Board lanes come from Settings → Board. The four built-in lanes always exist;
+// this list is only the fallback before the first snapshot.
+const DEFAULT_LANES = [
+  { id: "todo", name: "To Do", actions: [], statuses: [] },
+  { id: "inProgress", name: "In Progress", actions: [{ action: "startAgent", from: [], comment: "" }], statuses: [] },
+  { id: "qa", name: "QA", actions: [{ action: "startQa", from: [], comment: "" }], statuses: [] },
+  { id: "done", name: "Done", actions: [], statuses: [] },
 ];
+const BUILTIN_LANES = new Set(DEFAULT_LANES.map((l) => l.id));
+const lanes = () => (snap?.config?.lanes?.length ? snap.config.lanes : DEFAULT_LANES);
+const lane = (id) => lanes().find((l) => l.id === id);
+// What a lane can run when a card enters it: the built-in steps, and the
+// user's own actions (Settings → Actions) by id.
+const BUILTIN_STEPS = {
+  startAgent: { name: "Start the implementation agent", icon: "play", hint: "Start an agent" },
+  startQa: { name: "Start the QA agent", icon: "shield", hint: "Start QA" },
+  openMr: { name: "Open a merge request", icon: "gitMerge", hint: "Open a merge request" },
+  comment: { name: "Add a Jira comment", icon: "message", hint: "Add a Jira comment" },
+};
+const KINDS = {
+  agent: { name: "Agent", icon: "bot" },
+  shell: { name: "Shell command", icon: "terminal" },
+  webhook: { name: "Webhook", icon: "webhook" },
+};
+/** Name, icon and drop hint of a step id. `list`: the custom actions to look in. */
+function stepInfo(id, list = snap?.config?.actions || []) {
+  if (BUILTIN_STEPS[id]) return BUILTIN_STEPS[id];
+  const a = list.find((x) => x.id === id);
+  if (!a) return { name: "Deleted action", icon: "alert", hint: "" };
+  return { name: a.name, icon: KINDS[a.kind]?.icon || "zap", hint: `Run ${a.name}`, kind: KINDS[a.kind]?.name };
+}
+/** The lane's steps for a card from the lane `from`. No `from`: all steps. */
+const stepsFrom = (l, from) => (l?.actions || []).filter((s) => from == null || !s.from?.length || s.from.includes(from));
+const hasStep = (l, id, from) => stepsFrom(l, from).some((s) => s.action === id);
 const ACTIVE = new Set(["implementing", "qa"]);
 
 let snap = null; // latest Snapshot from the backend
 const ui = {
+  /** Cards the user moved that the filter hides: they stay until the filter changes. */
+  keep: new Set(),
+  /** Answers the user types to a readiness check's questions: { [action run id]: [text] }. */
+  answers: {},
+  /** "Also add my answers to Jira", per action run id. */
+  answersToJira: {},
+  /** The finding the user dismisses now: { key, i, text }. */
+  dismiss: null,
   project: "all",
   search: "",
   drawerKey: null,
@@ -69,6 +105,9 @@ const ICONS = {
   loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
   branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  webhook:
+    '<path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>',
   arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
   bug: '<path d="M12 20v-9"/><path d="M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z"/><path d="M14.12 3.88 16 2"/><path d="M21 21a4 4 0 0 0-3.81-4"/><path d="M21 5a4 4 0 0 1-3.55 3.97"/><path d="M22 13h-4"/><path d="M3 21a4 4 0 0 1 3.81-4"/><path d="M3 5a4 4 0 0 0 3.55 3.97"/><path d="M6 13H2"/><path d="m8 2 1.88 1.88"/><path d="M9 7.13V6a3 3 0 1 1 6 0v1.13"/>',
@@ -152,6 +191,32 @@ function clock(ts) {
   const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return sameDay ? t : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
 }
+/** A date for a field: the year shows when it is not this year. */
+function day(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (isNaN(d)) return "";
+  const year = d.getFullYear() !== new Date().getFullYear();
+  const date = d.toLocaleDateString([], { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) });
+  return `${date}, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+}
+/** How long ago, in words: "today", "3 days ago", "2 months ago", "1 year ago". */
+function since(ts) {
+  const days = Math.floor((Date.now() - new Date(ts).getTime()) / 86400000);
+  if (!(days >= 0)) return "";
+  const n = (v, unit) => `${v} ${unit}${v === 1 ? "" : "s"} ago`;
+  if (days < 1) return "today";
+  if (days < 2) return "yesterday";
+  if (days < 30) return n(days, "day");
+  if (days < 365) return n(Math.floor(days / 30), "month");
+  return n(Math.floor(days / 365), "year");
+}
+/** The date only: the year shows when it is not this year. */
+function date(ts) {
+  const d = new Date(ts);
+  if (!ts || isNaN(d)) return "";
+  return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+}
 function initials(name) {
   return String(name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
 }
@@ -222,7 +287,19 @@ async function openUrl(url) {
 function setHtml(el, html) {
   if (el._html === html) return;
   el._html = html;
+  // A redraw must not take a text field away from the user while they type.
+  const a = document.activeElement;
+  const field = a && el.contains(a) ? a.dataset?.field : null;
+  const sel = field ? [a.selectionStart, a.selectionEnd, a.scrollTop] : null;
   el.innerHTML = html;
+  if (!field) return;
+  const n = el.querySelector(`[data-field="${CSS.escape(field)}"]`);
+  if (!n) return;
+  n.focus({ preventScroll: true });
+  try {
+    n.setSelectionRange(sel[0], sel[1]);
+  } catch (_) {}
+  n.scrollTop = sel[2];
 }
 const TOAST_ICON = { error: "xCircle", good: "checkCircle", warn: "alert", "": "bot" };
 const MAX_TOASTS = 3;
@@ -230,15 +307,18 @@ const MAX_TOASTS = 3;
  * A toast. `key`: a ticket that waits for the user. Such a toast stays until
  * a click, and the click opens the ticket.
  */
-function toast(title, body = "", kind = "", { key = null } = {}) {
+function toast(title, body = "", kind = "", { key = null, action = null } = {}) {
   const el = document.createElement("div");
   el.className = `toast ${kind} ${key ? "sticky" : ""}`;
   el.setAttribute("role", kind === "error" || key ? "alert" : "status");
   el.innerHTML = `<span class="st">${ic(TOAST_ICON[kind] || "bot")}</span><div class="tx"><b>${esc(title)}</b>${
     body ? `<span class="body">${esc(String(body))}</span>` : ""
-  }${key ? `<span class="act">Open ${esc(key)} ${ic("arrowRight")}</span>` : ""}</div><button class="x" aria-label="Close">${ic("x")}</button>`;
+  }${key ? `<span class="act">Open ${esc(key)} ${ic("arrowRight")}</span>` : ""}${
+    action ? `<button class="btn outline xs t-act">${esc(action.label)}</button>` : ""
+  }</div><button class="x" aria-label="Close">${ic("x")}</button>`;
   el.onclick = (e) => {
     el.remove();
+    if (action && e.target.closest(".t-act")) return action.run();
     if (key && !e.target.closest(".x")) openDrawer(key);
   };
   const box = $("#toasts");
@@ -252,7 +332,7 @@ function toast(title, body = "", kind = "", { key = null } = {}) {
     if (box.children.length <= MAX_TOASTS) break;
     if (!t.classList.contains("sticky") || all.filter((x) => x.classList.contains("sticky")).length > MAX_TOASTS) t.remove();
   }
-  if (!key) setTimeout(() => el.remove(), kind === "error" ? 10000 : 6000);
+  if (!key) setTimeout(() => el.remove(), kind === "error" || action ? 10000 : 6000);
 }
 /** Copies text. The Clipboard API can be missing in the webview; then a hidden text area does it. */
 async function copyText(text, what = "Copied") {
@@ -372,6 +452,8 @@ document.addEventListener("click", (e) => {
 // ------------------------------------------------------------ state flow
 
 function applySnapshot(next) {
+  // A command's answer can arrive after a newer event: keep the newer state.
+  if (snap && next && next.seq < snap.seq) return;
   const prev = snap;
   snap = next;
   notifyChanges(prev, next);
@@ -396,6 +478,17 @@ function notifyChanges(prev, next) {
     else if (r.mr && pm && r.mr.state === "merged" && pm.state !== "merged") say(key, `${key}: merge request !${r.mr.iid} merged`, "", "good");
     if (r.mrStep === "error" && prev.runs?.[key]?.mrStep !== "error") say(key, `${key}: could not open the merge request`, clip(r.mrError, 160), "error", true);
   }
+  const before = new Map((prev.actionRuns || []).map((x) => [x.id, x.state]));
+  for (const x of next.actionRuns || []) {
+    const was = before.get(x.id);
+    if (x.state === "running" || (was && was !== "running")) continue;
+    // A quick shell or webhook step of a move is quiet when it works; the panel lists it.
+    if (x.state === "ok") {
+      if (x.kind === "agent" || !x.lane) say(x.key, `${x.key}: ${x.name} finished`, clip(x.detail, 140), "good");
+    }
+    else if (x.state === "input") say(x.key, `${x.key}: ${x.name} waits for your answer`, "Answer it in T3 Code.", "warn", true);
+    else say(x.key, `${x.key}: ${x.name} failed`, clip(x.detail, 160), "error");
+  }
   for (const [key, r] of Object.entries(next.runs || {})) {
     const p = prev.runs?.[key];
     if (!p || (p.phase === r.phase && p.pendingRequests === r.pendingRequests)) continue;
@@ -404,7 +497,7 @@ function notifyChanges(prev, next) {
     else if (r.phase === "implDone") say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
     else if (r.phase === "qa" && p.phase !== "qa") say(key, title, `QA agent: ${harnessLabel(r.qa, r.environmentId)}`);
     else if (r.phase === "passed" && p.phase !== "passed") say(key, title, clip(r.qaSummary, 140), "good");
-    else if (r.phase === "needsYou") say(key, title, "Send the findings back, or run QA again.", "error", true);
+    else if (r.phase === "needsYou") say(key, title, r.question || "Send the findings back, or mark the ticket done.", "error", true);
     else if (r.phase === "failed") {
       const ev = [...r.events].reverse().find((e) => e.kind === "error");
       say(key, title, ev ? ev.text : "", "error", true);
@@ -513,6 +606,51 @@ function runLook(r) {
   }
   return { tone: "idle", iconTone: "idle", icon: st("circle") };
 }
+/** The user said the ticket is done (not QA). */
+const doneByYou = (r) => r.phase === "passed" && /^Marked done by you/.test([...(r.events || [])].reverse().find((e) => e.kind === "pass")?.text || "");
+
+/** The run's QA blockers. Older runs keep only the texts. */
+const findingList = (r) => (r.findingInfo?.length ? r.findingInfo : (r.findings || []).map((text) => ({ text })));
+
+/**
+ * QA blockers with their proof: the ticket requirement and the evidence.
+ * When the ticket waits for the user, each one can be dismissed with a reason.
+ */
+function findingsHtml(r) {
+  const list = findingList(r);
+  if (!list.length) return "";
+  const canDismiss = r.phase === "needsYou";
+  const proof = (f) =>
+    f.requirement || f.evidence
+      ? `<div class="f-proof">${f.requirement ? `<span><b>Ticket:</b> ${esc(f.requirement)}</span>` : ""}${f.evidence ? `<span><b>Evidence:</b> ${esc(f.evidence)}</span>` : ""}</div>`
+      : "";
+  const control = (f, i) => {
+    if (!canDismiss) return "";
+    if (f.dismissed)
+      return `<div class="f-dismissed"><span>You dismissed it: ${esc(f.dismissed)}</span><button class="btn ghost-muted xs" data-act="undismiss:${i}">${ic("rotate")}Undo</button></div>`;
+    const d = ui.dismiss;
+    if (d && d.key === r.key && d.i === i)
+      return `<form class="f-why" data-dismiss="${i}">
+        <input class="input" name="why" data-field="why-${i}" maxlength="500" value="${esc(d.text)}" placeholder="Why? The next QA round reads this." aria-label="Why you dismiss finding ${i + 1}" autocomplete="off" />
+        <button class="btn xs primary" type="submit">Dismiss</button>
+        <button class="btn xs ghost-muted" type="button" data-act="dismiss-cancel">Cancel</button>
+      </form>`;
+    return `<button class="btn ghost-muted xs f-dismiss" data-act="dismiss:${i}" title="This finding does not go back, and QA must not report it again">${ic("x")}Dismiss</button>`;
+  };
+  return `<ol class="findings">${list
+    .map((f, i) => `<li class="${f.dismissed ? "is-dismissed" : ""}"><span class="f-text">${esc(f.text)}</span>${proof(f)}${control(f, i)}</li>`)
+    .join("")}</ol>`;
+}
+
+/** Findings that did not go back: minor ones and the reviewer's notes and drops. */
+function notesHtml(r) {
+  const n = r.notes?.length || 0;
+  if (!n) return "";
+  return `<details class="state-details notes"><summary>${n} note${n === 1 ? "" : "s"} that did not go back</summary><ul>${r.notes
+    .map((x) => `<li>${esc(x)}</li>`)
+    .join("")}</ul></details>`;
+}
+
 /**
  * The name of a run's state. One name per state, used on cards, in the
  * sidebar, the panel, toasts and notifications (DESIGN.md → State names).
@@ -520,6 +658,7 @@ function runLook(r) {
 function runLine(r) {
   switch (r.phase) {
     case "implementing":
+      if (r.fixing) return r.fixing === "conflicts" ? "Fixing merge conflicts" : "Fixing the pipeline";
       return r.round > 1 ? `Fixing QA findings · round ${r.round}` : "Implementing";
     case "qa":
       return `QA checking${r.round > 1 ? ` · round ${r.round}` : ""}`;
@@ -528,7 +667,7 @@ function runLine(r) {
     case "implDone":
       return "Ready for QA";
     case "passed":
-      return "QA passed";
+      return doneByYou(r) ? "Marked done" : "QA passed";
     case "needsYou":
       return `QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`;
     case "failed":
@@ -540,7 +679,9 @@ function runLine(r) {
 /** One line about a merge request: "!12 · Pipeline passed · 1 of 2 approvals". */
 function mrLine(mr) {
   const parts = [`!${mr.iid}`];
-  if (mr.state === "merged") parts.push("Merged");
+  // Only T3 Code's link is known.
+  if (!mr.projectId) parts.push(mr.projectPath || "Linked in T3 Code");
+  else if (mr.state === "merged") parts.push("Merged");
   else if (mr.state === "closed") parts.push("Closed");
   else {
     if (mr.draft) parts.push("Draft");
@@ -552,6 +693,10 @@ function mrLine(mr) {
     if (mr.approvalsRequired > 0) parts.push(`${mr.approvedBy} of ${mr.approvalsRequired} approvals`);
     else if (mr.approvedBy > 0) parts.push(`${mr.approvedBy} approval${mr.approvedBy === 1 ? "" : "s"}`);
     if (mr.hasConflicts) parts.push("Conflicts");
+    else if (mr.rebaseInProgress) parts.push("Rebasing");
+    else if (mr.behind > 0) parts.push(`${mr.behind} behind`);
+    if (mr.trainStatus) parts.push("On the merge train");
+    else if (mr.autoMerge) parts.push("Auto-merge");
   }
   return parts.join(" · ");
 }
@@ -562,6 +707,122 @@ function mrTone(mr) {
   if (mr.pipelineStatus === "success") return "pass";
   return "run";
 }
+/** The ticket's merge request: the run's, else one that GitLab search found. */
+const ticketMr = (key) => snap.mrs?.[key] || null;
+
+const PIPE_RUNNING = ["running", "pending", "created", "preparing", "waiting_for_resource", "scheduled"];
+/** Why GitLab cannot merge now, from `detailed_merge_status`. "" = it can. */
+function mrBlocker(mr, hasAgent) {
+  if (mr.rebaseInProgress) return "GitLab is rebasing the branch.";
+  if (mr.hasConflicts || mr.mergeStatus === "conflict")
+    return `It has conflicts with ${mr.targetBranch}. A rebase in GitLab cannot fix them. ${
+      hasAgent ? "The developer agent can fix them." : "Fix them in GitLab or on your computer."
+    }`;
+  const need = Math.max(0, mr.approvalsRequired - mr.approvedBy);
+  const map = {
+    mergeable: "",
+    ci_still_running: "",
+    not_approved: need ? `It needs ${need} more approval${need === 1 ? "" : "s"}.` : "It needs approval.",
+    discussions_not_resolved: "Resolve all threads first.",
+    need_rebase: `Rebase it onto ${mr.targetBranch} first.`,
+    ci_must_pass: "The pipeline must pass first.",
+    draft_status: "It is a draft. Mark it ready first.",
+    requested_changes: "A reviewer requested changes.",
+    merge_request_blocked: "Another merge request blocks it.",
+    jira_association_missing: "GitLab needs a Jira key in the title or the description.",
+    not_open: "It is not open.",
+    merge_time: "A rule does not let it merge at this time.",
+    security_policy_violations: "A security policy blocks it.",
+    commits_status: "A commit status rule blocks it.",
+    approvals_syncing: "GitLab is checking if it can merge.",
+    checking: "GitLab is checking if it can merge.",
+    unchecked: "GitLab is checking if it can merge.",
+    preparing: "GitLab is checking if it can merge.",
+  };
+  return mr.mergeStatus in map ? map[mr.mergeStatus] : `GitLab cannot merge it: ${mr.mergeStatus.replace(/_/g, " ")}.`;
+}
+
+/** The Merge request tab: its state, why GitLab cannot merge yet, and what you can do. */
+function mrBoxHtml(t, r, mr) {
+  const open = mr.state === "opened";
+  // Only T3 Code's link is known: GitLab is not connected, or did not answer yet.
+  const basic = !mr.projectId;
+  const badge = mr.state === "merged" ? ["pass", "Merged"] : mr.state === "closed" ? ["idle", "Closed"] : !mr.state ? ["idle", "State unknown"] : mr.draft ? ["idle", "Draft"] : ["run", "Open"];
+  const p = mr.pipelineStatus;
+  const pipe = !p
+    ? ["idle", "No pipeline"]
+    : p === "success"
+      ? ["pass", "Passed"]
+      : p === "failed"
+        ? ["fail", "Failed"]
+        : PIPE_RUNNING.includes(p)
+          ? ["run", "Running"]
+          : ["idle", p.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())];
+  const rows = [];
+  const row = (label, value, tone = "") => rows.push(`<dt>${label}</dt><dd class="${tone ? `tone-${tone}` : ""}">${value}</dd>`);
+  if (mr.sourceBranch) row("Branch", `<span class="mono">${esc(mr.sourceBranch)}</span><span class="sub">into <span class="mono">${esc(mr.targetBranch)}</span></span>`);
+  if (mr.author) row("Author", esc(mr.author));
+  if (open) row("Pipeline", mr.pipelineUrl ? `<a href="#" class="link" data-url="${esc(mr.pipelineUrl)}">${esc(pipe[1])}</a>` : esc(pipe[1]), pipe[0]);
+  if (open && (mr.approvalsRequired > 0 || mr.approvedBy > 0))
+    row("Approvals", mr.approvalsRequired > 0 ? `${mr.approvedBy} of ${mr.approvalsRequired}` : String(mr.approvedBy), mr.approvalsRequired > 0 && mr.approvedBy >= mr.approvalsRequired ? "pass" : "");
+  if (open && !basic)
+    mr.hasConflicts
+      ? row("Target", `Conflicts with ${esc(mr.targetBranch)}`, "fail")
+      : mr.rebaseInProgress
+        ? row("Target", "Rebasing…", "run")
+        : mr.behind > 0
+          ? row("Target", `${mr.behind} commit${mr.behind === 1 ? "" : "s"} behind ${esc(mr.targetBranch)}`)
+          : row("Target", `Up to date with ${esc(mr.targetBranch)}`, "pass");
+  if (open && mr.trainStatus)
+    row("Merge train", { merging: "Merging", merged: "Merged", fresh: "On the train", stale: "On the train (stale)", idle: "Waiting" }[mr.trainStatus] || esc(mr.trainStatus), "run");
+  else if (open && mr.autoMerge) row("Auto-merge", mr.mergeTrains ? "Goes on the train when the pipeline passes" : "Merges when the pipeline passes", "run");
+
+  let why = "";
+  const acts = [];
+  if (basic)
+    why = snap.gitlab
+      ? "Handoff cannot read this merge request in GitLab. Check that GitLab can be reached (VPN) and that your token can see the project."
+      : "Connect GitLab to see the pipeline and the approvals, and to merge, rebase or use the merge train here.";
+  else if (open) {
+    // The developer agent can fix the branch when its work is complete.
+    const canFix = !!r?.implThread?.id && !isBusy(r) && ["passed", "implDone", "needsYou"].includes(r.phase);
+    const blocker = mrBlocker(mr, canFix);
+    const running = PIPE_RUNNING.includes(p);
+    const onTrain = !!mr.trainStatus;
+    if (r?.fixing && isBusy(r)) why = r.fixing === "conflicts" ? "The developer agent is fixing the merge conflicts." : "The developer agent is fixing the pipeline.";
+    if (canFix && mr.hasConflicts) acts.push({ act: "fix-conflicts", label: "Fix the conflicts", icon: "bot" });
+    if (canFix && p === "failed" && !mr.hasConflicts) acts.push({ act: "fix-pipeline", label: "Fix the pipeline", icon: "bot" });
+    if (p === "failed" && mr.pipelineId && !(r?.fixing && isBusy(r))) acts.push({ act: "retry", label: "Retry the pipeline", icon: "refresh" });
+    if (r?.fixing && isBusy(r)) {
+      // Nothing more while the agent changes the branch.
+    } else if (!mr.canMerge) why = "Your GitLab user cannot merge this merge request.";
+    else if (onTrain) why = "";
+    else if (mr.autoMerge) acts.push({ act: "cancel", label: "Cancel auto-merge", icon: "x" });
+    else if (!blocker || (running && ["ci_must_pass", "ci_still_running", "not_approved", "discussions_not_resolved"].includes(mr.mergeStatus))) {
+      // While the pipeline runs, GitLab can wait for it (auto-merge). Other blockers stay.
+      if (running && blocker && mr.mergeStatus !== "ci_must_pass" && mr.mergeStatus !== "ci_still_running") why = blocker;
+      else if (mr.mergeTrains)
+        acts.push(running ? { act: "train", label: "Add to the train when the pipeline passes", icon: "gitMerge" } : { act: "train", label: "Add to merge train", icon: "gitMerge" });
+      else acts.push(running ? { act: "auto", label: "Merge when the pipeline passes", icon: "gitMerge" } : { act: "merge", label: "Merge", icon: "gitMerge" });
+    } else why = blocker;
+    if (!mr.rebaseInProgress && !mr.hasConflicts && (mr.behind > 0 || mr.mergeStatus === "need_rebase") && !onTrain) acts.push({ act: "rebase", label: "Rebase", icon: "rotate" });
+    if (mr.draft) acts.push({ act: "ready", label: "Mark as ready", icon: "checkCircle" });
+    if (mr.mergeError && !mr.rebaseInProgress) why = [why, `Last GitLab error: ${mr.mergeError}`].filter(Boolean).join(" ");
+  }
+  const busy = (a) => ui.busy.has(`${t.key}:mr:${a}`);
+  const btn = (a, i) =>
+    `<button class="btn sm ${i === 0 && !["ready", "cancel", "retry"].includes(a.act) ? "primary" : "outline"}" data-mr-act="${a.act}" ${busy(a.act) ? "disabled" : ""}>${busy(a.act) ? spinner() : ic(a.icon)}${esc(a.label)}</button>`;
+  if (basic && !snap.gitlab) acts.push({ act: "connect", label: "Connect GitLab", icon: "gitMerge" });
+  const title = mr.title.replace(/^(draft:|\[draft\]|\(draft\))\s*/i, "");
+  return `<section class="mr-tab" aria-label="Merge request !${mr.iid}">
+    <div class="mr-h"><span class="mr-badge tone-${badge[0]}">${badge[1]}</span><span class="mr-ref">!${mr.iid}${mr.projectPath ? ` · ${esc(mr.projectPath)}` : ""}</span>
+      <button class="btn ghost xs" data-url="${esc(mr.webUrl)}">${ic("gitMerge")}Open in GitLab${ic("external")}</button></div>
+    ${title ? `<h3 class="mr-title">${esc(title)}</h3>` : ""}
+    ${rows.length ? `<dl class="kv">${rows.join("")}</dl>` : ""}
+    ${why || acts.length ? `<div class="mr-do">${why ? `<p class="mr-why">${esc(why)}</p>` : ""}${acts.length ? `<div class="mr-acts">${acts.map(btn).join("")}</div>` : ""}</div>` : ""}
+  </section>`;
+}
+
 /** "on work-box" for runs in a linked environment. */
 const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another machine"}` : "");
 
@@ -607,16 +868,6 @@ function renderShell() {
       ))
   );
 
-  const t3 = snap.t3Online
-    ? `<div class="sb-row sb-status-row static"><span class="dot ok"></span><span class="lbl">T3 Code is running</span></div>`
-    : `<div class="sb-row sb-status-row static"><span class="dot bad"></span><span class="lbl">T3 Code is not running</span></div>`;
-  let jira;
-  if (snap.syncing) jira = `<button class="sb-row sb-status-row" id="btn-sync">${spinner()}<span class="lbl">Syncing Jira…</span></button>`;
-  else if (snap.syncError)
-    jira = `<button class="sb-row sb-status-row" id="btn-sync" title="${esc(snap.syncError)}"><span class="dot bad"></span><span class="lbl">Jira sync failed</span>${ic("refresh")}</button>`;
-  else
-    jira = `<button class="sb-row sb-status-row" id="btn-sync" title="Sync now"><span class="dot ok"></span><span class="lbl">Jira synced ${ago(snap.lastSync)} ago</span>${ic("refresh")}</button>`;
-  setHtml($("#sb-status"), t3 + jira);
 
   const me = snap.me;
   let site = snap.config.jira.site || "";
@@ -688,7 +939,7 @@ function renderFilters() {
   // The bar is drawn again on each change; keep the focus on the same control.
   const bar = $("#filterbar");
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
-  const keep = had && (had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
+  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
   const chips = FILTERS.map((def, i) => {
     const open = ui.filterOpen === def.id;
     // A thin rule between the Jira query filters and the board filters.
@@ -697,7 +948,11 @@ function renderFilters() {
   }).join("");
   const n = filterCount(f) + (ui.search ? 1 : 0);
   const label = ui.filterLoading ? `<span class="fb-label">${spinner()}Loading from Jira…</span>` : `<span class="fb-label">${ic("filter")}Filter</span>`;
-  setHtml(bar, `${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}`);
+  // Jira sync: the time of the last load, and the button that loads again. T3 Code
+  // and sync problems show in the banner over the board.
+  const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
+  const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
+  setHtml(bar, `${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${sync}`);
   const menu = ui.filterOpen && bar.querySelector(".fmenu");
   if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
   else if (menu && had?.dataset.filter) menu.querySelector('[role^="menuitem"]')?.focus();
@@ -742,6 +997,7 @@ function chipHtml(def, f, open) {
 
 async function applyFilter(f) {
   const prev = boardFilter();
+  ui.keep.clear();
   snap.config.filter = f;
   // Updated and Open sprints change the Jira query: show that the board loads.
   ui.filterLoading = prev.updatedDays !== f.updatedDays || prev.sprint !== f.sprint;
@@ -765,6 +1021,7 @@ function clearAll() {
 }
 
 $("#filterbar").addEventListener("click", (e) => {
+  if (e.target.closest("#btn-sync")) return syncNow();
   const f = boardFilter();
   if (e.target.closest("[data-filter-clear]")) return clearAll();
   const menu = e.target.closest(".fmenu");
@@ -830,14 +1087,20 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   searchBox().focus();
 });
-$("#sb-status").addEventListener("click", async (e) => {
-  if (!e.target.closest("#btn-sync")) return;
+/** Loads the tickets from Jira again (the button at the end of the filter bar). */
+async function syncNow() {
+  if (snap.syncing) return;
+  snap.syncing = true;
+  renderFilters();
   try {
     applySnapshot(await invoke("refresh"));
   } catch (err) {
     toast("Jira sync failed", err, "error");
+    try {
+      applySnapshot(await invoke("get_state"));
+    } catch (_) {}
   }
-});
+}
 $("#btn-settings").addEventListener("click", () => openSettings());
 $("#btn-settings-compact").addEventListener("click", () => openSettings());
 $("#topbar").addEventListener("click", (e) => {
@@ -876,7 +1139,9 @@ document.addEventListener("keydown", (e) => {
  */
 const DRAWER_DEFAULT = 520;
 const DRAWER_MIN = 380;
-const DOCK_BOARD_MIN = 660; // four 150px columns with their gaps
+// The board keeps 150px per lane, 10px gaps and its padding beside a docked
+// panel (the add-lane button hides then). Four lanes: 654px.
+const dockBoardMin = () => lanes().length * 160 - 10 + 24;
 let drawerWidth = Number(store.get("drawerWidth")) || DRAWER_DEFAULT;
 const workWidth = () => $(".work").clientWidth || window.innerWidth;
 const drawerMax = () => Math.max(DRAWER_MIN, Math.min(1100, workWidth() - 240));
@@ -884,7 +1149,7 @@ const clampDrawer = (w) => Math.round(Math.max(DRAWER_MIN, Math.min(drawerMax(),
 function syncDock() {
   const w = clampDrawer(drawerWidth);
   document.documentElement.style.setProperty("--drawer-w", `${w}px`);
-  document.body.classList.toggle("drawer-docked", workWidth() - w >= DOCK_BOARD_MIN);
+  document.body.classList.toggle("drawer-docked", workWidth() - w >= dockBoardMin());
   const h = $("#drawer-resize");
   h.setAttribute("aria-valuenow", String(w));
   h.setAttribute("aria-valuemin", String(DRAWER_MIN));
@@ -958,14 +1223,20 @@ function visibleTickets() {
   return snap.tickets.filter((t) => {
     if (ui.project !== "all" && t.projectKey !== ui.project) return false;
     if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
-    return passesFilter(t, f);
+    return passesFilter(t, f) || ui.keep.has(t.key);
   });
 }
 
 const COLUMN_ICON = { todo: "circleDashed", inProgress: "circleHalf", qa: "shield", done: "checkCircle" };
+const laneIcon = (l, list) => COLUMN_ICON[l.id] || (l.actions?.length ? stepInfo(l.actions[0].action, list).icon : "circle");
 
-// What a drop on each column does, shown in the column head during a drag.
-const DROP_HINT = { todo: "Move to To Do", inProgress: "Start an agent", qa: "Start QA", done: "Move to Done" };
+/** What a drop on the lane does for a card from `from`, shown in the lane head during a drag. */
+function dropHint(l, from) {
+  const steps = stepsFrom(l, from);
+  if (!steps.length) return `Move to ${l.name}`;
+  const first = stepInfo(steps[0].action).hint || `Move to ${l.name}`;
+  return steps.length > 1 ? `${first} + ${steps.length - 1} more` : first;
+}
 const waits = (t) => NEEDS_YOU.has(run(t.key)?.phase);
 
 function renderBoard() {
@@ -980,7 +1251,9 @@ function renderBoard() {
     return;
   }
   board.classList.remove("is-empty");
-  const html = COLUMNS.map((c) => {
+  const all = lanes();
+  board.style.setProperty("--lanes", String(all.length));
+  const html = all.map((c, i) => {
     // Tickets that wait for you go to the top of their column, the oldest wait first.
     const list = tickets.filter((t) => t.column === c.id);
     const sorted = [...list.filter(waits).sort((a, b) => String(run(a.key).phaseSince).localeCompare(String(run(b.key).phaseSince))), ...list.filter((t) => !waits(t))];
@@ -988,21 +1261,83 @@ function renderBoard() {
     let empty = "";
     if (!list.length) {
       const [icon, text] =
-        c.id === "inProgress"
-          ? ["play", "Drag a ticket here to start an agent"]
-          : c.id === "todo" && !snap.tickets.length
-            ? ["search", "No tickets match the board query"]
-            : c.id === "qa"
-              ? ["shield", "Tickets come here when an agent finishes"]
-              : [COLUMN_ICON[c.id], "No tickets"];
+        c.id === "todo" && !snap.tickets.length
+          ? ["search", "No tickets match the board query"]
+          : hasStep(c, "startAgent")
+            ? ["play", "Drag a ticket here to start an agent"]
+            : hasStep(c, "startQa")
+              ? ["shield", snap.config.automation.afterAgent === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
+              : [laneIcon(c), "No tickets"];
       empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
     }
-    return `<section class="col" data-col="${c.id}" aria-label="${c.name}">
-      <div class="col-h" data-drop="${DROP_HINT[c.id]}">${ic(COLUMN_ICON[c.id])}${c.name}<span class="count">${list.length}</span></div>
+    const open = ui.laneMenu === c.id;
+    const item = (act, icon, label, danger = false) =>
+      `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
+    const menu = open
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+          i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
+        }${BUILTIN_LANES.has(c.id) ? "" : `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}`}</div>`
+      : "";
+    return `<section class="col" data-col="${esc(c.id)}" aria-label="${esc(c.name)}">
+      <div class="col-h" data-drop="${esc(dropHint(c))}">${ic(laneIcon(c))}<span class="col-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="count">${list.length}</span>
+        <span class="col-tools"><button class="btn ghost-muted icon-xs lane-btn" data-lane-menu="${esc(c.id)}" aria-label="${esc(c.name)} lane actions" title="Lane actions" aria-haspopup="menu" aria-expanded="${open}">${ic("more")}</button>${menu}</span></div>
       <div class="col-list">${cards}${empty}</div>
     </section>`;
   }).join("");
-  setHtml(board, html);
+  const add = `<button class="lane-add" data-lane-add="1" title="Add a lane" aria-label="Add a lane">${ic("plus")}</button>`;
+  setHtml(board, html + add);
+}
+
+/**
+ * The newest readiness verdict for a ticket with no agent run yet: a check
+ * that runs now (`checking`), or the last check's verdict (`ready`, `notReady`).
+ */
+function readiness(key) {
+  if (run(key)) return null;
+  const list = (snap.actionRuns || []).filter((x) => x.key === key && x.kind === "agent");
+  for (let i = list.length - 1; i >= 0; i--) {
+    const x = list[i];
+    if (x.ready === true || x.ready === false) return { ...x, verdict: x.ready ? "ready" : "notReady" };
+    const a = (snap.config.actions || []).find((c) => c.id === x.action);
+    if (x.state === "running" && a?.readiness) return { ...x, verdict: "checking" };
+  }
+  return null;
+}
+function needsLine(v) {
+  const n = v.missing.length;
+  const answered = n - openQuestions(v).length;
+  return answered ? `${answered} of ${n} questions answered` : `${n} question${n === 1 ? "" : "s"} for the reporter`;
+}
+function readinessRow(v) {
+  const [tone, icon, l1, l2] =
+    v.verdict === "checking"
+      ? ["run", spinner(), `${v.name} checks the ticket`, ""]
+      : v.verdict === "ready"
+        ? ["pass", ic("checkCircle"), "Ready to implement", v.name]
+        : ["wait", ic("help"), "Needs information", needsLine(v)];
+  return `<div class="card-agent"><span class="tone-${tone}">${icon}</span><div class="tx"><div class="l1 tone-${tone}">${esc(l1)}</div>${l2 ? `<div class="l2">${esc(l2)}</div>` : ""}</div></div>`;
+}
+/** The answer the user has for question `i`: typed now, else saved. */
+function answerOf(v, i) {
+  return ui.answers[v.id]?.[i] ?? v.answers?.[i] ?? "";
+}
+/** The questions that have no answer yet. */
+function openQuestions(v) {
+  return v.missing.filter((_, i) => !answerOf(v, i).trim());
+}
+/** The open questions of a "needs information" verdict, as text for Jira. */
+function questionsText(v) {
+  return `Before we start ${v.key}, we need this information:\n${openQuestions(v).map((m) => `- ${m}`).join("\n")}`;
+}
+function questionsHtml(v) {
+  const items = v.missing
+    .map(
+      (m, i) => `<li><span class="q-text" id="q-${esc(v.id)}-${i}">${esc(m)}</span>
+      <textarea class="input q-answer" rows="1" data-field="ans-${esc(v.id)}-${i}" data-answer="${i}" maxlength="4000" placeholder="Your answer, if you know it" aria-labelledby="q-${esc(v.id)}-${i}">${esc(answerOf(v, i))}</textarea></li>`
+    )
+    .join("");
+  return `<ol class="findings questions" data-run="${esc(v.id)}">${items}</ol>
+    <label class="check q-jira"><input type="checkbox" data-answers-jira ${ui.answersToJira[v.id] ? "checked" : ""}><span>Also add my answers to Jira as a comment</span></label>`;
 }
 
 function cardHtml(t) {
@@ -1012,7 +1347,7 @@ function cardHtml(t) {
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
-    ${r ? agentRow(r) : ""}
+    ${r ? agentRow(r) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
   </article>`;
 }
 
@@ -1035,11 +1370,11 @@ function agentRow(r) {
       break;
     case "passed":
       if (r.mrStep === "pushing") detail = "Opening the merge request…";
-      else if (r.mr) return agentRowHtml(r, look, `<div class="l2 mr"><span class="tone-${mrTone(r.mr)}">${ic("gitMerge")}${esc(mrLine(r.mr))}</span></div>`);
+      else if (ticketMr(r.key)) return agentRowHtml(r, look, mrLineHtml(ticketMr(r.key)));
       else detail = r.implThread?.branch || r.branch;
       break;
     case "needsYou":
-      detail = `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back, or run QA again.`;
+      detail = `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back, or mark the ticket done.`;
       break;
     case "failed": {
       const ev = [...r.events].reverse().find((e) => e.kind === "error");
@@ -1049,6 +1384,7 @@ function agentRow(r) {
   }
   return agentRowHtml(r, look, detail ? `<div class="l2 ${r.phase === "passed" && !r.mrStep ? "mono" : ""}">${esc(detail)}</div>` : "");
 }
+const mrLineHtml = (mr) => `<div class="l2 mr"><span class="tone-${mrTone(mr)}">${ic("gitMerge")}${esc(mrLine(mr))}</span></div>`;
 function agentRowHtml(r, look, l2) {
   // How long it works, or how long it waits for you.
   const timed = (isBusy(r) && ACTIVE.has(r.phase)) || NEEDS_YOU.has(r.phase);
@@ -1059,8 +1395,72 @@ function agentRowHtml(r, look, l2) {
 // ---- drag and drop (pointer events: works the same in every webview)
 
 $("#board").addEventListener("click", (e) => {
-  if (e.target.closest("[data-filter-clear-board]")) clearAll();
+  if (e.target.closest("[data-filter-clear-board]")) return clearAll();
+  if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
+  const tog = e.target.closest("[data-lane-menu]");
+  if (tog) {
+    ui.laneMenu = ui.laneMenu === tog.dataset.laneMenu ? null : tog.dataset.laneMenu;
+    renderBoard();
+    if (ui.laneMenu) $("#board .lane-menu [role=menuitem]")?.focus({ preventScroll: true });
+    else $(`[data-lane-menu="${CSS.escape(tog.dataset.laneMenu)}"]`)?.focus();
+    return;
+  }
+  const b = e.target.closest("[data-lane-act]");
+  if (b) laneAction(b.dataset.laneAct, b.dataset.lane);
 });
+$("#board").addEventListener("keydown", (e) => {
+  const m = e.target.closest(".lane-menu");
+  if (!m || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const items = [...m.querySelectorAll("[role=menuitem]")];
+  const i = items.indexOf(document.activeElement);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+  items[next]?.focus();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (ui.laneMenu && !e.target.closest(".col-tools")) {
+    ui.laneMenu = null;
+    renderBoard();
+  }
+});
+
+/** Saves a new lane list (move or delete from the board) at once. */
+async function saveLanes(list, done) {
+  try {
+    applySnapshot(await invoke("save_settings", { config: { ...structuredClone(snap.config), lanes: list } }));
+    if (done) toast(done);
+  } catch (err) {
+    toast("Could not change the lanes", err, "error");
+  }
+}
+async function laneAction(act, id) {
+  ui.laneMenu = null;
+  renderBoard();
+  const list = structuredClone(lanes());
+  const i = list.findIndex((l) => l.id === id);
+  if (i < 0) return;
+  if (act === "edit") return openSettings("board", { lane: id });
+  if (act === "left" || act === "right") {
+    const j = act === "left" ? i - 1 : i + 1;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    await saveLanes(list);
+    return $(`[data-lane-menu="${CSS.escape(id)}"]`)?.focus();
+  }
+  if (act === "delete") {
+    const a = snap.config.automation;
+    const used = [a.afterAgent, a.afterPass, a.afterFail].includes(id);
+    const ok = await confirmDialog({
+      title: `Delete the ${list[i].name} lane?`,
+      text: `Its tickets go to the lane of their Jira status. Jira does not change.${used ? " The agent pipeline stops moving tickets to it." : ""}`,
+      ok: "Delete lane",
+      danger: true,
+    });
+    if (!ok) return;
+    list.splice(i, 1);
+    await saveLanes(list, "Lane deleted");
+  }
+}
 $("#board").addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   if (e.target.closest("button")) return;
@@ -1095,7 +1495,11 @@ $("#board").addEventListener("pointermove", (e) => {
   const over = col ? col.dataset.col : null;
   if (over !== d.over) {
     document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
-    if (col && over !== d.from) col.classList.add("drop");
+    if (col && over !== d.from) {
+      col.classList.add("drop");
+      const head = col.querySelector(".col-h");
+      if (head && lane(over)) head.dataset.drop = dropHint(lane(over), d.from);
+    }
     $("#board").classList.toggle("dragging", true);
     d.over = over;
   }
@@ -1177,13 +1581,18 @@ document.addEventListener("keydown", (e) => {
 
 async function onDrop(key, from, to) {
   const r = run(key);
-  if (to === "inProgress" && !isBusy(r) && from !== "qa") {
+  const target = lane(to);
+  const source = lane(from);
+  // QA findings that wait go back to the agent (the backend does it); a card
+  // that comes back from a QA lane only moves.
+  const findingsWait = r?.phase === "needsYou" && r.findings?.length;
+  if (hasStep(target, "startAgent", from) && !isBusy(r) && !findingsWait && !hasStep(source, "startQa")) {
     renderBoard();
-    return openDispatch(key);
+    return openDispatch(key, { lane: to });
   }
-  if (to === "qa" && r && !isBusy(r) && r.implThread?.id && r.phase !== "passed") {
+  if (hasStep(target, "startQa", from) && r && !isBusy(r) && r.implThread?.id && r.phase !== "passed") {
     renderBoard();
-    return act(() => invoke("start_qa", { key }), { ok: `${key}: QA checking`, err: `Could not start QA for ${key}` });
+    return act(() => invoke("move_ticket", { key, lane: to }), { ok: `${key}: QA checking`, err: `Could not start QA for ${key}` });
   }
   if (isBusy(r)) toast(`An agent is at work on ${key}`, "Moving the ticket in Jira does not stop the agent.", "warn");
   // Move the card at once; the backend confirms or the next snapshot corrects it.
@@ -1191,13 +1600,42 @@ async function onDrop(key, from, to) {
   if (t) t.column = to;
   renderBoard();
   try {
-    applySnapshot(await invoke("move_ticket", { key, column: to }));
+    applySnapshot(await invoke("move_ticket", { key, lane: to }));
+    dropFeedback(key, from, target);
   } catch (err) {
     toast(`Could not move ${key}`, err, "error");
     try {
       applySnapshot(await invoke("get_state"));
     } catch (_) {}
   }
+}
+
+/**
+ * After a move: say which lane steps started, and keep the card on the board
+ * when the filter hides its new status (else it seems to go nowhere).
+ */
+function dropFeedback(key, from, target) {
+  const t = ticket(key);
+  if (!t || !target) return;
+  const started = stepsFrom(target, from)
+    .map((s) => (snap.config.actions || []).find((a) => a.id === s.action))
+    .filter((a) => a?.kind === "agent")
+    .map((a) => a.name);
+  const f = boardFilter();
+  const hidden = !passesFilter(t, f);
+  if (hidden) ui.keep.add(key);
+  if (!hidden && !started.length) return;
+  const parts = [];
+  if (started.length) parts.push(`${started.join(" and ")} started. The result shows on the card.`);
+  if (hidden) {
+    const why = f.statuses.length && !f.statuses.includes(t.status) ? `The Status filter hides "${t.status}"` : "The board filter hides it";
+    parts.push(`${why}. The card stays until you change the filter.`);
+  }
+  const showStatus = hidden && f.statuses.length && !f.statuses.includes(t.status);
+  toast(`${key} is in ${target.name}`, parts.join(" "), hidden ? "warn" : "", {
+    action: showStatus ? { label: `Show "${t.status}" on the board`, run: () => applyFilter({ ...f, statuses: [...f.statuses, t.status] }) } : null,
+  });
+  renderBoard();
 }
 
 /**
@@ -1234,6 +1672,7 @@ async function act(fn, { ok = "", err: errTitle = "The action did not work", btn
 
 function openDrawer(key) {
   ui.menuOpen = false;
+  if (ui.dismiss?.key !== key) ui.dismiss = null;
   if (ui.drawerKey !== key) {
     $("#composer-text").value = "";
     ui.composerOpen = null;
@@ -1255,15 +1694,17 @@ function openDrawer(key) {
 function closeDrawer() {
   const back = ui.drawerReturn;
   ui.drawerKey = null;
+  ui.dismiss = null;
   render();
   focusCard(back);
 }
 
-const TABS = ["agent", "ticket", "comments"];
+/** The panel tabs. "Merge request" shows only when the ticket has one. */
+const tabs = () => ["agent", "ticket", "comments", ...(ticketMr(ui.drawerKey) ? ["mr"] : [])];
 function showTab(tab) {
   ui.drawerTab = tab;
   // Comments and attachments: read again when the copy is older than a minute.
-  if (tab !== "agent") loadDetails(ui.drawerKey, { maxAge: 60_000 });
+  if (tab === "ticket" || tab === "comments") loadDetails(ui.drawerKey, { maxAge: 60_000 });
   renderDrawer();
 }
 $("#drawer-tabs").addEventListener("click", (e) => {
@@ -1272,8 +1713,9 @@ $("#drawer-tabs").addEventListener("click", (e) => {
 });
 $("#drawer-tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const i = TABS.indexOf(ui.drawerTab) + (e.key === "ArrowRight" ? 1 : -1);
-  showTab(TABS[(i + TABS.length) % TABS.length]);
+  const list = tabs();
+  const i = list.indexOf(ui.drawerTab) + (e.key === "ArrowRight" ? 1 : -1);
+  showTab(list[(i + list.length) % list.length]);
   $(`#drawer-tabs [data-tab="${ui.drawerTab}"]`).focus();
 });
 
@@ -1332,6 +1774,13 @@ function renderDrawer() {
       }
       <button class="btn ghost-muted icon-sm" data-act="close" title="Close (Esc)" aria-label="Close">${ic("x")}</button></div>
     <h2 id="drawer-title" tabindex="-1">${esc(t.summary)}</h2>
+    ${
+      t.reporter || t.created
+        ? `<p class="dh-meta">${t.reporter ? `Reported by <b>${esc(t.reporter)}</b>` : ""}${t.reporter && t.created ? " · " : ""}${
+            t.created ? `<time datetime="${esc(t.created)}" title="Created ${esc(day(t.created))}">${t.reporter ? "" : "Created "}${date(t.created)}</time>` : ""
+          }</p>`
+        : ""
+    }
     <div class="dh-links">${links.join("")}</div>
     <div class="state ${card.tone}" role="status">
       <div class="state-h">${card.icon}<span>${esc(card.title)}</span></div>
@@ -1339,7 +1788,13 @@ function renderDrawer() {
       ${card.html || ""}
       ${card.actions.length ? `<div class="state-acts">${card.actions.map(actionBtn).join("")}</div>` : ""}
     </div>`);
+  $("#drawer-head").querySelectorAll(".q-answer").forEach(growTextarea);
 
+  const mr = ticketMr(t.key);
+  if (!mr && ui.drawerTab === "mr") ui.drawerTab = r ? "agent" : "ticket";
+  $("#tab-mr").classList.toggle("hidden", !mr);
+  $("#tab-mr-dot").className = mr ? `tab-dot tone-${mrTone(mr)}` : "tab-dot";
+  $("#tab-mr").title = mr ? mrLine(mr) : "";
   document.querySelectorAll("#drawer-tabs button").forEach((b) => {
     const on = b.dataset.tab === ui.drawerTab;
     b.classList.toggle("on", on);
@@ -1349,7 +1804,7 @@ function renderDrawer() {
   const details = ui.details[t.key];
   const nComments = details?.data?.comments.length;
   $("#tab-comments-count").textContent = nComments ? String(nComments) : "";
-  const tabHtml = { agent: agentTab, ticket: ticketTab, comments: commentsTab }[ui.drawerTab] || agentTab;
+  const tabHtml = { agent: agentTab, ticket: ticketTab, comments: commentsTab, mr: (t, r) => mrBoxHtml(t, r, mr) }[ui.drawerTab] || agentTab;
   setHtml($("#drawer-body"), tabHtml(t, r));
   renderComposer(t, r);
   renderJiraComposer(t);
@@ -1408,6 +1863,38 @@ function stateCard(t, r) {
   const repo = r ? r.projectTitle || (r.autoRepo ? "finding the repository" : "") : "";
   if (!r) {
     if (t.column === "done") return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
+    const v = readiness(t.key);
+    const thread = v?.link ? [{ url: v.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
+    if (v?.verdict === "checking")
+      return {
+        tone: "run",
+        icon: spin,
+        title: `${v.name} checks the ticket · ${ago(v.started)}`,
+        text: "It says if an agent can implement the ticket now, or what information is missing.",
+        actions: [{ act: "dispatch", label: "Start agent now", icon: "play", kind: "outline" }, ...thread],
+      };
+    if (v?.verdict === "notReady")
+      return {
+        tone: "wait",
+        icon: st("help"),
+        title: "The ticket needs more information",
+        text: `${v.name} found questions to answer before an agent can implement it. Answer the ones you know here. Ask the reporter the rest.`,
+        html: questionsHtml(v),
+        actions: [
+          { act: "answers-check", label: "Check again", icon: "rotate" },
+          { act: "post-questions", label: "Ask the rest in Jira", icon: "message", kind: "outline" },
+          { act: "copy-questions", label: "Copy questions", icon: "copy", kind: "ghost" },
+          { act: "answers-start", label: "Start agent", icon: "play", kind: "ghost" },
+        ],
+      };
+    if (v?.verdict === "ready")
+      return {
+        tone: "pass",
+        icon: st("checkCircle"),
+        title: "Ready to implement",
+        text: `${v.name} found enough information. Its result goes into the agent's instructions.`,
+        actions: [{ act: "dispatch", label: "Start agent", icon: "play" }, ...thread],
+      };
     return {
       tone: "idle",
       icon: st("bot"),
@@ -1473,32 +1960,42 @@ function stateCard(t, r) {
         return { tone: "pass", icon: spin, title, text: "The agent pushes the branch. Then Handoff opens the merge request.", actions: [] };
       const canMr = snap.gitlab && r.implThread?.id;
       if (r.mr) {
-        const acts = [{ url: r.mr.webUrl, label: `Open !${r.mr.iid} in GitLab`, icon: "external" }];
-        if (r.mr.pipelineUrl) acts.push({ url: r.mr.pipelineUrl, label: "Pipeline", icon: "external" });
-        if (r.mr.state === "closed" && canMr) acts.unshift({ act: "mr", label: "Open a new merge request", icon: "gitMerge" });
-        const bad = mrTone(r.mr) === "fail";
+        // The merge request section under this card shows the details.
         return {
-          tone: bad ? "fail" : "pass",
-          icon: st(bad ? "alert" : "gitMerge"),
+          tone: "pass",
+          icon: st("checkCircle"),
           title,
-          text: r.mr.state === "closed" ? `Merge request ${mrLine(r.mr)}. The branch is still there.` : `Merge request ${mrLine(r.mr)}.`,
-          actions: acts,
+          text: r.mr.state === "closed" ? "The merge request is closed. The branch is still there." : "",
+          html: notesHtml(r),
+          actions:
+            r.mr.state === "closed" && canMr
+              ? [{ act: "mr", label: "Open a new merge request", icon: "gitMerge" }]
+              : [{ act: "tab-mr", label: `Merge request !${r.mr.iid}`, icon: "gitMerge", kind: "outline" }],
         };
       }
       const acts = canMr ? [{ act: "mr", label: r.mrStep === "error" ? "Try again" : "Open merge request", icon: "gitMerge" }] : [];
       if (r.mrStep === "error")
         return { tone: "fail", icon: st("alert"), title: "Could not open the merge request", text: clip(r.mrError, 240), actions: [...acts, ...branchActs()] };
-      return { tone: "pass", icon: st("checkCircle"), title, text: branchText, actions: [...acts, ...branchActs()] };
+      return { tone: "pass", icon: st("checkCircle"), title, text: branchText, html: notesHtml(r), actions: [...acts, ...branchActs()] };
     }
-    case "needsYou":
+    case "needsYou": {
+      const list = findingList(r);
+      const kept = list.filter((f) => !f.dismissed).length;
+      const all = list.length > 0 && kept === 0;
+      const send = kept === list.length ? "Send findings back" : `Send ${kept} finding${kept === 1 ? "" : "s"} back`;
       return {
         tone: "wait",
         icon: `<span class="st tone-fail">${ic("xCircle")}</span>`,
         title: runLine(r),
-        text: `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back for one more round, run QA again, or take over the branch.`,
-        html: r.findings.length ? `<ol class="findings">${r.findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ol>` : "",
-        actions: [{ act: "sendback", label: "Send findings back", icon: "reply" }, { act: "qa", label: "Run QA again", icon: "shield" }, ...branchActs()],
+        text: all
+          ? "You dismissed all findings. Mark the ticket done, or run QA again."
+          : r.question || `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back for one more round, or mark the ticket done.`,
+        html: findingsHtml(r) + notesHtml(r),
+        actions: all
+          ? [{ act: "done", label: "Mark as done", icon: "checkCircle" }, ...(r.implThread?.id ? [{ act: "qa", label: "Run QA again", icon: "shield" }] : []), ...branchActs()]
+          : [{ act: "sendback", label: send, icon: "reply" }, { act: "done", label: "Mark as done", icon: "checkCircle" }, ...branchActs()],
       };
+    }
     case "failed": {
       const ev = [...r.events].reverse().find((e) => e.kind === "error");
       const hasThread = r.implThread?.id || r.qaThread?.id;
@@ -1525,14 +2022,21 @@ function menuItems(t, r) {
   const items = [];
   if (isBusy(r)) items.push({ note: "Handoff cannot stop an agent. To stop it, stop it in T3 Code." });
   else if (r) {
-    if (r.phase === "passed" && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
+    if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
+    if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)
+      items.push({ act: "done", icon: "checkCircle", label: "Mark as done", hint: "No more QA rounds. The ticket moves to Done." });
     if (t.column !== "done" && r.phase !== "needsInput")
       items.push({ act: "dispatch", icon: "rotate", label: "Start over with a new agent", hint: "New thread and new branch. The old ones stay." });
   }
   // The keyboard path for a drag: move the ticket in Jira.
-  const moves = COLUMNS.filter((c) => c.id !== t.column);
+  const moves = lanes().filter((c) => c.id !== t.column);
   items.push({ head: "Move to" });
-  for (const c of moves) items.push({ act: `move:${c.id}`, icon: COLUMN_ICON[c.id], label: c.name, compact: true });
+  for (const c of moves) items.push({ act: `move:${c.id}`, icon: laneIcon(c), label: c.name, compact: true });
+  const own = snap.config.actions || [];
+  if (own.length) {
+    items.push({ head: "Run an action" });
+    for (const a of own) items.push({ act: `run-action:${a.id}`, icon: KINDS[a.kind]?.icon || "zap", label: a.name, compact: true });
+  }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
   return items;
 }
@@ -1573,11 +2077,36 @@ function evHtml(e, quiet) {
   return `<div class="ev ${e.kind === "jira" ? "minor" : ""}"><div class="ic ${cls}">${ic(icon)}</div><div><div class="what"><span>${esc(oldNames(effortCase(e.text)))}</span><span class="when">${clock(e.at)}</span></div>${body}</div></div>`;
 }
 
+const ACTION_STATE = {
+  running: ["run", "loader", "Running"],
+  ok: ["pass", "check", "Finished"],
+  failed: ["fail", "alert", "Failed"],
+  input: ["wait", "help", "Waits for your answer in T3 Code"],
+};
+/** The lane steps and custom actions that ran for the ticket, newest first. */
+function actionRunsHtml(t) {
+  const list = (snap.actionRuns || []).filter((x) => x.key === t.key).slice(-8).reverse();
+  if (!list.length) return "";
+  const rows = list.map((x) => {
+    const [cls, icon, label] = ACTION_STATE[x.state] || ACTION_STATE.failed;
+    const why = x.lane ? `Entered ${x.lane}` : "Run by hand";
+    const long = x.detail.length > 420 || x.detail.split("\n").length > 6;
+    const detail = x.detail
+      ? `<div class="quote ${x.kind === "shell" || x.kind === "webhook" ? "mono" : ""} ${long ? "clamp" : ""}">${esc(x.detail)}</div>${long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""}`
+      : "";
+    const link = x.link ? `<div><button class="btn ghost xs" data-url="${esc(x.link)}">${ic("thread")}Open the agent thread${ic("external")}</button></div>` : "";
+    return `<div class="ev"><div class="ic ${cls}">${ic(icon, x.state === "running" ? "spin" : "")}</div><div class="ev-body"><div class="what"><span>${esc(x.name)}</span><span class="when">${clock(x.started)}</span></div>
+      <div class="when">${esc(why)} · ${esc(label)}</div>${detail}${link}</div></div>`;
+  });
+  return `<div class="act-runs"><h4 class="sec-h">${ic("zap")}Lane actions</h4><div class="tl">${rows.join("")}</div></div>`;
+}
+
 function agentTab(t, r) {
+  const acts = actionRunsHtml(t);
   if (!r) {
     return `<div class="empty-note">The agent's steps show here after it starts.${
       t.column === "todo" ? " You can also drag the card to In Progress, or press S on the card." : ""
-    }</div>`;
+    }</div>${acts}`;
   }
   const last = r.events.length - 1;
   // The state card shows the open question and the last error: no second copy here.
@@ -1610,7 +2139,7 @@ function agentTab(t, r) {
         [r.projectTitle || "Finding the repository", r.implThread?.branch || r.branch, where(r)].filter(Boolean).join(" · ")
       )}</div></div></div>`
     : "";
-  return `<div class="tl">${parts.join("")}${live}</div>`;
+  return `<div class="tl">${parts.join("")}${live}</div>${acts}`;
 }
 
 function ticketTab(t, r) {
@@ -1623,7 +2152,9 @@ function ticketTab(t, r) {
       <dt>Project</dt><dd>${esc(t.projectName || t.projectKey)}</dd>
       ${(t.components || []).length ? `<dt>Components</dt><dd>${badges(t.components)}</dd>` : ""}
       ${t.labels.length ? `<dt>Labels</dt><dd>${badges(t.labels)}</dd>` : ""}
-      <dt>Updated</dt><dd>${clock(t.updated)}</dd>
+      <dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>
+      ${t.created ? `<dt>Created</dt><dd><time datetime="${esc(t.created)}">${day(t.created)}</time> <span class="aside">· ${since(t.created)}</span></dd>` : ""}
+      <dt>Updated</dt><dd><time datetime="${esc(t.updated)}">${day(t.updated)}</time></dd>
       ${
         r
           ? `${r.environmentId ? `<dt>Runs on</dt><dd>${esc(r.environmentLabel)}</dd>` : ""}<dt>Repository</dt><dd>${
@@ -1999,6 +2530,103 @@ document.addEventListener(
   true
 );
 
+/** Merge, rebase, merge train and the rest. The ones you cannot undo ask first. */
+async function mrAct(key, action) {
+  const mr = ticketMr(key);
+  if (!mr) return;
+  const r = run(key);
+  const qaNote = r && r.phase !== "passed" ? " QA did not pass on this ticket." : "";
+  const ask = {
+    merge: { title: `Merge !${mr.iid} into ${mr.targetBranch}?`, text: `GitLab merges ${mr.sourceBranch} now. You cannot undo a merge.${qaNote}`, ok: "Merge" },
+    auto: { title: `Merge !${mr.iid} when its pipeline passes?`, text: `GitLab merges it into ${mr.targetBranch} without asking again.${qaNote}`, ok: "Set auto-merge" },
+    train: {
+      title: `Add !${mr.iid} to the merge train?`,
+      text: `GitLab tests it together with the merge requests ahead of it, then merges it into ${mr.targetBranch}.${PIPE_RUNNING.includes(mr.pipelineStatus) ? " It goes on the train when its pipeline passes." : ""}${qaNote}`,
+      ok: "Add to merge train",
+    },
+    rebase: {
+      title: `Rebase !${mr.iid} onto ${mr.targetBranch}?`,
+      text: `GitLab rewrites ${mr.sourceBranch} on top of ${mr.targetBranch}. A new pipeline starts. A local copy of the branch must pull before its next push.`,
+      ok: "Rebase",
+    },
+    "fix-pipeline": {
+      title: `Ask the agent to fix the pipeline of !${mr.iid}?`,
+      text: "Handoff gives the developer agent the failed jobs and the end of their logs. The agent fixes the cause and pushes. This uses one agent turn. QA does not run again.",
+      ok: "Fix the pipeline",
+    },
+    "fix-conflicts": {
+      title: `Ask the agent to fix the conflicts of !${mr.iid}?`,
+      text: `The developer agent rebases ${mr.sourceBranch} onto ${mr.targetBranch}, resolves the conflicts, runs the tests and pushes. This uses one agent turn. QA does not run again.`,
+      ok: "Fix the conflicts",
+    },
+  }[action];
+  if (ask && !(await confirmDialog(ask))) return;
+  const id = `${key}:mr:${action}`;
+  if (ui.busy.has(id)) return;
+  ui.busy.add(id);
+  renderDrawer();
+  const done = {
+    merge: `${key}: merge started`,
+    auto: `${key}: auto-merge set`,
+    train: `${key}: on the merge train`,
+    rebase: `${key}: rebased`,
+    cancel: `${key}: auto-merge canceled`,
+    ready: `${key}: ready for review`,
+    retry: `${key}: pipeline started again`,
+    "fix-pipeline": `${key}: fixing the pipeline`,
+    "fix-conflicts": `${key}: fixing merge conflicts`,
+  }[action];
+  const fix = action.startsWith("fix-") ? action.slice(4) : "";
+  try {
+    await act(() => (fix ? invoke("fix_mr", { key, what: fix }) : invoke("mr_action", { key, action })), { ok: done, err: `Could not do that on !${mr.iid}` });
+  } finally {
+    ui.busy.delete(id);
+    renderDrawer();
+  }
+}
+
+/** Stops dismissing a finding. `refocus`: put focus back on its button. */
+function cancelDismiss(refocus) {
+  const i = ui.dismiss?.i;
+  ui.dismiss = null;
+  renderDrawer();
+  if (refocus) $(`#drawer-head [data-act="dismiss:${i}"]`)?.focus();
+}
+$("#drawer-head").addEventListener("input", (e) => {
+  if (ui.dismiss && e.target.name === "why") ui.dismiss.text = e.target.value;
+  const ans = e.target.closest("[data-answer]");
+  if (ans) {
+    const id = ans.closest("[data-run]").dataset.run;
+    const v = readiness(ui.drawerKey);
+    if (!v || v.id !== id) return;
+    const list = (ui.answers[id] ||= v.missing.map((_, i) => answerOf(v, i)));
+    list[Number(ans.dataset.answer)] = ans.value;
+    growTextarea(ans);
+    // The card line counts the answers.
+    renderBoard();
+  }
+});
+$("#drawer-head").addEventListener("change", (e) => {
+  if (!e.target.matches("[data-answers-jira]")) return;
+  const id = e.target.closest(".state")?.querySelector("[data-run]")?.dataset.run;
+  if (id) ui.answersToJira[id] = e.target.checked;
+});
+/** A text area grows with its text, up to a limit (CSS max-height). */
+function growTextarea(el) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + 2}px`;
+}
+$("#drawer-head").addEventListener("submit", (e) => {
+  const form = e.target.closest("form[data-dismiss]");
+  if (!form) return;
+  e.preventDefault();
+  const key = ui.drawerKey;
+  const index = Number(form.dataset.dismiss);
+  const reason = form.elements.why.value.trim();
+  ui.dismiss = null;
+  act(() => invoke("dismiss_finding", { key, index, reason }), { err: `Could not dismiss the finding` });
+});
+
 /** Actions from the panel head, its menu and the state card. */
 const ACT = {
   qa: (key) => ({ fn: () => invoke("start_qa", { key }), ok: `${key}: QA checking`, err: `Could not start QA for ${key}` }),
@@ -2026,7 +2654,49 @@ $("#drawer-head").addEventListener("click", async (e) => {
   }
   const r = run(key);
   if (what === "close") return closeDrawer();
+  if (what.startsWith("dismiss:")) {
+    ui.dismiss = { key, i: Number(what.slice(8)), text: "" };
+    renderDrawer();
+    return $("#drawer-head .f-why input")?.focus();
+  }
+  if (what === "dismiss-cancel") return cancelDismiss(true);
+  if (what.startsWith("undismiss:"))
+    return act(() => invoke("dismiss_finding", { key, index: Number(what.slice(10)), reason: null }), { err: `Could not undo the dismissal` });
   if (what === "dispatch") return openDispatch(key);
+  if (what === "answers-check" || what === "answers-start") {
+    const v = readiness(key);
+    if (v?.verdict !== "notReady") return;
+    const answers = v.missing.map((_, i) => answerOf(v, i));
+    const check = what === "answers-check";
+    const saved = await act(
+      () => invoke("answer_questions", { key, runId: v.id, answers, checkAgain: check, toJira: !!ui.answersToJira[v.id] }),
+      {
+        ok: check ? `${key}: ${v.name} checks again${answers.some((a) => a.trim()) ? " with your answers" : ""}` : "",
+        err: "Could not save the answers",
+        btn: document.querySelector(`#drawer-head [data-act="${what}"]`),
+      }
+    );
+    if (!saved) return;
+    delete ui.answers[v.id];
+    if (!check) return openDispatch(key);
+    return;
+  }
+  if (what === "copy-questions" || what === "post-questions") {
+    const v = readiness(key);
+    if (!v?.missing?.length) return;
+    if (!openQuestions(v).length) return toast("You answered all the questions", "Click Check again.");
+    if (what === "copy-questions") return copyText(questionsText(v), "Questions copied");
+    const yes = await confirmDialog({
+      title: `Ask the questions in ${key}?`,
+      text: `Handoff adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
+      ok: "Add the comment",
+    });
+    if (!yes) return;
+    return act(() => invoke("add_comment", { key, text: questionsText(v), replyTo: null }).then(() => invoke("get_state")), {
+      ok: `${key}: questions added to Jira`,
+      err: "Could not add the comment",
+    });
+  }
   if (what === "copy-branch") return copyText(r.implThread?.branch || r.branch, "Branch copied");
   if (what === "open-worktree")
     return invoke("open_path", { path: r.implThread.worktreePath }).catch((err) => toast("Could not open the worktree", err, "error"));
@@ -2034,6 +2704,30 @@ $("#drawer-head").addEventListener("click", async (e) => {
     const t = ticket(key);
     return onDrop(key, t.column, what.slice(5));
   }
+  if (what.startsWith("run-action:")) {
+    const a = (snap.config.actions || []).find((x) => x.id === what.slice(11));
+    if (!a) return;
+    return act(() => invoke("run_action", { key, action: a.id }), { ok: `${key}: ${a.name} started`, err: `Could not run ${a.name} for ${key}` });
+  }
+  if (what === "done") {
+    const to = snap.config.lanes?.find((l) => l.id === (snap.config.automation.afterPass || "done"))?.name || "Done";
+    const yes = await confirmDialog({
+      title: `Mark ${key} as done?`,
+      text: `Handoff stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
+      ok: "Mark as done",
+    });
+    if (yes) act(() => invoke("mark_done", { key }), { ok: `${key}: Marked done`, err: `Could not mark ${key} as done` });
+    return;
+  }
+  if (what === "sendback" && r && r.round >= (snap.config.automation.maxRounds || 2)) {
+    const yes = await confirmDialog({
+      title: `Start round ${r.round + 1}?`,
+      text: `QA ran ${r.round} round${r.round === 1 ? "" : "s"}, and the limit in Settings → Board is ${snap.config.automation.maxRounds}. Each round costs a developer turn and a QA turn.`,
+      ok: "Send findings back",
+    });
+    if (!yes) return;
+  }
+  if (what === "tab-mr") return showTab("mr");
   if (what === "forget") {
     const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Handoff stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
     if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
@@ -2053,6 +2747,8 @@ $("#drawer-head").addEventListener("click", async (e) => {
   }
 });
 $("#drawer-body").addEventListener("click", (e) => {
+  const mrb = e.target.closest("[data-mr-act]");
+  if (mrb) return mrb.dataset.mrAct === "connect" ? openSettings("gitlab") : mrAct(ui.drawerKey, mrb.dataset.mrAct);
   const copy = e.target.closest("[data-copy]");
   if (copy) return copyText(copy.dataset.copy, copy.dataset.copyWhat || "Copied");
   const att = e.target.closest("[data-att]");
@@ -2161,11 +2857,19 @@ async function closeModal(force = false) {
 }
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  // In an answer field, Escape only leaves the field: the text stays.
+  if (!ui.modalOpen && e.target.matches?.(".q-answer")) return e.target.blur();
   if (ui.modalOpen) closeModal();
-  else if (ui.filterOpen) {
+  else if (ui.laneMenu) {
+    const id = ui.laneMenu;
+    ui.laneMenu = null;
+    renderBoard();
+    $(`[data-lane-menu="${CSS.escape(id)}"]`)?.focus();
+  } else if (ui.filterOpen) {
     ui.filterOpen = null;
     renderFilters();
-  } else if (ui.menuOpen) {
+  } else if (ui.dismiss) cancelDismiss(true);
+  else if (ui.menuOpen) {
     ui.menuOpen = false;
     renderDrawer();
   } else if (ui.drawerKey) closeDrawer();
@@ -2335,13 +3039,14 @@ function envStatus(e) {
 // ------------------------------------------------------------ dispatch dialog
 
 /** `note`: a Jira comment { author, text } to add to the agent's instructions. */
-async function openDispatch(key, { note = null } = {}) {
+/** `lane`: the lane the card was dropped on; the ticket moves there when the agent starts. */
+async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const t = ticket(key);
   if (!t) return;
   let dirty = () => null;
   const modal = openModal(
     `
-    <div class="mh"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div></div>
+    <div class="mh sep"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div><button class="btn ghost-muted icon-sm" id="d-close" aria-label="Close">${ic("x")}</button></div>
     <div class="mb" id="d-body"><div class="loading">${spinner()}Reading the ticket and T3 Code…</div></div>
     <div id="d-error" class="alert error mf-alert hidden" role="alert"></div>
     <div class="mf"><span class="note" id="d-note">Jira moves to In Progress when the agent starts.</span><span class="spacer"></span>
@@ -2349,6 +3054,7 @@ async function openDispatch(key, { note = null } = {}) {
     { guard: () => dirty() }
   );
   $("#d-cancel", modal).onclick = () => closeModal();
+  $("#d-close", modal).onclick = () => closeModal();
 
   let draft, projects, harnesses, envs;
   try {
@@ -2383,7 +3089,18 @@ async function openDispatch(key, { note = null } = {}) {
       <div class="hsrc hidden" id="d-hsrc" aria-live="polite"></div>`
     : "";
 
+  const verdict = readiness(key);
+  const open = verdict?.verdict === "notReady" ? openQuestions(verdict) : [];
+  const answered = verdict?.verdict === "notReady" ? verdict.missing.length - open.length : 0;
+  const notReady = open.length
+    ? `<div class="alert warning">${ic("help")}<div class="alert-body"><b>${esc(verdict.name)} says the ticket needs more information</b><ol class="d-missing">${open
+        .map((m) => `<li>${esc(m)}</li>`)
+        .join("")}</ol>The agent can start, but it may ask these questions or guess.${answered ? ` Your ${answered} answer${answered === 1 ? "" : "s"} go${answered === 1 ? "es" : ""} into the instructions.` : ""}</div></div>`
+    : answered
+      ? `<p class="help with-icon">${ic("checkCircle")}<span>Your answers to the questions of ${esc(verdict.name)} go into the instructions.</span></p>`
+      : "";
   $("#d-body", modal).innerHTML = `
+    ${notReady}
     <div id="d-offline"></div>
     ${envRow}
     <div id="d-impl"></div>
@@ -2399,9 +3116,11 @@ async function openDispatch(key, { note = null } = {}) {
       <div class="field" id="d-base-field"><label>Worktree from</label><select class="input mono" id="d-base"><option>…</option></select></div>
     </div>
     <p class="help" id="d-repo-hint"></p>
-    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${cfg.automation.moveToQa ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(cfg.lanes?.find((l) => l.id === cfg.automation.afterAgent), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
       <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
     <div id="d-qa-picker" class="qa-picker hidden"></div>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>Open a draft merge request before QA</span></label></div>
+    <p class="help mr-help">Off: the merge request opens after QA passes. On: it opens as a draft when the agent finishes, gets each fix, and becomes ready when QA passes.</p>
     ${note ? `<p class="help with-icon">${ic("message")}<span>The instructions include the comment from ${esc(note.author)}. Open "Instructions and branch" to read them.</span></p>` : ""}
     <details class="more" id="d-more" ${ui.moreOpen ? "open" : ""}><summary>${ic("chevronDown", "chev")}Instructions and branch</summary>
       <div class="stack">
@@ -2585,8 +3304,10 @@ async function openDispatch(key, { note = null } = {}) {
       implement: impl.value(),
       qa: qa.value(),
       qaEnabled: $("#d-qa", modal).checked,
+      mrEarly: $("#d-mr", modal).checked,
       prompt: promptBox.value,
       environmentId: envSel?.value || null,
+      lane: dropLane,
     };
     startBtn.dataset.busy = "1";
     startBtn.disabled = true;
@@ -2622,7 +3343,8 @@ async function openDispatch(key, { note = null } = {}) {
 
 // ------------------------------------------------------------ settings
 
-async function openSettings(tab = "jira") {
+/** `lane`: on the Board page, the lane to show. `addLane`: add a new lane there. */
+async function openSettings(tab = "jira", { lane: focusLane = null, addLane = false, action: focusAction = null } = {}) {
   const harnesses = await loadHarnesses().catch(() => []);
   const cfg = structuredClone(snap.config);
   const saved = JSON.stringify(snap.config);
@@ -2631,13 +3353,20 @@ async function openSettings(tab = "jira") {
     if (pickers.implement) cfg.agents.implement = pickers.implement.value();
     if (pickers.qa) cfg.agents.qa = pickers.qa.value();
     if (pickers.coordinator) cfg.agents.coordinator = pickers.coordinator.value();
+    if (pickers.reviewer) cfg.agents.reviewer = pickers.reviewer.value();
+    for (const [id, p] of Object.entries(pickers.actions || {})) {
+      const a = cfg.actions.find((x) => x.id === id);
+      if (a) a.harness = p.value();
+    }
   };
+  // Secret header values typed on the Actions page. They go to the keyring on Save.
+  const secrets = {};
   const modal = openModal(
     `<div class="mh"><div><h2>Settings</h2><p>Handoff follows your T3 Code theme. Change it in T3 Code.</p></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
-        <button data-tab="columns">${ic("columns")}Columns</button><button data-tab="automation">${ic("sliders")}Automation</button><button data-tab="prompts">${ic("message")}Prompts</button>
+        <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>
         <button data-tab="about">${ic("info")}About</button>
       </div>
@@ -2650,7 +3379,7 @@ async function openSettings(tab = "jira") {
       // Ask only after the user changed a field (the pickers fill in defaults themselves).
       guard: () => {
         collect();
-        return touched && JSON.stringify(cfg) !== saved ? "Discard the changes to your settings?" : null;
+        return touched && (JSON.stringify(cfg) !== saved || Object.keys(secrets).length) ? "Discard the changes to your settings?" : null;
       },
     }
   );
@@ -2840,72 +3569,465 @@ async function openSettings(tab = "jira") {
     } else if (name === "agents") {
       main.innerHTML = `<div><h3>Implementation agent</h3><p class="d">The default in the start dialog.</p><div id="s-impl"></div></div>
         <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
+        <div><h3>Finding reviewer</h3><p class="d">Reads each QA blocker with the ticket and its evidence before it goes back. Findings the ticket does not need become notes, so the developer does not get them. It gets no repository, so a small model is enough.</p>
+          <label class="check"><input type="checkbox" id="s-review" ${cfg.automation.reviewFindings !== false ? "checked" : ""}><span>Check QA blockers before they go back</span></label>
+          <div id="s-reviewer" class="gap-top"></div></div>
         <div><h3>Coordinator</h3><p class="d">Used only for linked machines. It runs on this machine, starts the agents there, waits for them and relays their results. It also reads the harness list of each linked machine. A fast model is enough.</p><div id="s-coord"></div></div>
         <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Handoff keeps your last choice for each machine.</p>`;
       pickers.implement = harnessPicker($("#s-impl", main), harnesses, cfg.agents.implement);
       pickers.qa = harnessPicker($("#s-qa", main), harnesses, cfg.agents.qa);
       pickers.coordinator = harnessPicker($("#s-coord", main), harnesses, cfg.agents.coordinator);
-    } else if (name === "columns") {
-      main.innerHTML = `<div><h3>Columns</h3><p class="d">Each Jira status goes to one column. <b>Automatic</b> uses the status category, and names like "QA", "Review" or "Testing" go to QA.</p>
-        <div id="s-status"><div class="loading">${spinner()}Reading statuses from Jira…</div></div></div>
-        <div class="field"><label>QA label</label><input class="input mono" id="s-label" value="${esc(cfg.qaLabel)}" spellcheck="false">
-          <p class="help">If the workflow has no QA status, the ticket stays In Progress in Jira and gets this label.</p></div>`;
-      $("#s-label", main).addEventListener("input", (e) => (cfg.qaLabel = e.target.value.trim()));
-      try {
-        statuses = statuses || (await invoke("jira_statuses"));
-      } catch (err) {
-        $("#s-status", main).innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
-        return;
-      }
-      if (tab !== "columns") return;
-      const auto = (s) => {
-        if (s.category === "done") return "Done";
-        if (s.category === "new") return "To Do";
-        return /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(s.name) ? "QA" : "In Progress";
-      };
-      $("#s-status", main).innerHTML = `<table class="map"><tr><th>Jira status</th><th>Category</th><th>Column</th></tr>${statuses
-        .map((s) => {
-          const cur = cfg.statusColumns[s.name.toLowerCase()] || "";
-          return `<tr><td>${esc(s.name)}</td><td class="cat">${esc(CATEGORY_NAME[s.category] || s.category)}</td><td><select class="input" data-status="${esc(s.name.toLowerCase())}">
-            <option value="">Automatic (${auto(s)})</option>
-            ${COLUMNS.map((c) => `<option value="${c.id}" ${cur === c.id ? "selected" : ""}>${c.name}</option>`).join("")}
-          </select></td></tr>`;
-        })
-        .join("")}</table>`;
-      $("#s-status", main).addEventListener("change", (e) => {
-        const k = e.target.dataset.status;
-        if (!k) return;
-        if (e.target.value) cfg.statusColumns[k] = e.target.value;
-        else delete cfg.statusColumns[k];
-      });
+      pickers.reviewer = harnessPicker($("#s-reviewer", main), harnesses, cfg.agents.reviewer);
+      $("#s-review", main).addEventListener("change", (e) => (cfg.automation.reviewFindings = e.target.checked));
+    } else if (name === "board") {
+      await showBoard();
+    } else if (name === "actions") {
+      await showActions();
     } else if (name === "environments") {
       await showEnvironments();
     } else if (name === "gitlab") {
       showGitLab();
-    } else if (name === "automation") {
-      const a = cfg.automation;
-      const rule = (id, title, text, on) =>
-        `<div class="rule"><div class="txt"><b>${title}</b><span>${text}</span></div><input type="checkbox" class="switch" data-auto="${id}" ${on ? "checked" : ""}></div>`;
-      main.innerHTML = `<div><h3>Automation</h3><p class="d">What happens when an agent finishes.</p><div class="rules" id="s-auto">
-        ${rule("moveToQa", "Move to QA when the agent finishes", "Then start the QA agent on a worktree made from the agent's branch.", a.moveToQa)}
-        ${rule("doneOnPass", "Move to Done when QA passes", "Also adds a Jira comment with the QA summary. When off, the ticket stays in QA for you to review.", a.doneOnPass)}
-        ${rule("sendBackOnFail", "Send QA findings back to the first agent", "The ticket goes back to In Progress, and the agent fixes the findings.", a.sendBackOnFail)}
-        <div class="rule sub"><div class="txt"><b><label for="s-rounds">QA rounds before Handoff asks you</label></b><span>After this many failed QA rounds, Handoff stops and waits for you.</span></div><input type="number" class="input" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div>
-        ${rule(
-          "openPrOnPass",
-          "Open a merge request when QA passes",
-          snap.gitlab
-            ? "The agent pushes its branch. Then Handoff opens the merge request in GitLab and adds its link to the Jira ticket."
-            : "The implementation agent pushes its branch and opens the merge request. Connect GitLab to let Handoff open merge requests and show their pipelines.",
-          a.openPrOnPass
-        )}
-      </div></div>`;
-      $("#s-auto", main).addEventListener("change", (e) => {
-        if (e.target.dataset.auto) a[e.target.dataset.auto] = e.target.checked;
-        if (e.target.id === "s-rounds") a.maxRounds = Math.max(1, parseInt(e.target.value, 10) || 1);
-      });
     }
   }
+  /**
+   * Settings → Board: the lanes (Jira statuses, the status a drop sets, a
+   * label, the action on enter) and the agent pipeline between them.
+   */
+  async function showBoard() {
+    cfg.actions ||= [];
+    if (addLane) {
+      addLane = false;
+      const id = `lane-${Date.now().toString(36)}`;
+      const at = cfg.lanes.length && cfg.lanes[cfg.lanes.length - 1].id === "done" ? cfg.lanes.length - 1 : cfg.lanes.length;
+      cfg.lanes.splice(at, 0, { id, name: "New lane", statuses: [], dropStatus: "", label: "", actions: [] });
+      focusLane = id;
+      touched = true;
+    }
+    main.innerHTML = `<div class="loading">${spinner()}Reading statuses from Jira…</div>`;
+    let err = "";
+    try {
+      statuses = statuses || (await invoke("jira_statuses"));
+    } catch (e) {
+      err = String(e);
+      statuses = [];
+    }
+    if (tab !== "board") return;
+    const autoLane = (st) =>
+      st.category === "done" ? "done" : st.category === "new" ? "todo" : /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(st.name) ? "qa" : "inProgress";
+    const owner = (name) => cfg.lanes.find((l) => l.statuses.includes(name.toLowerCase()));
+    const laneOf = (st) => owner(st.name)?.id || autoLane(st);
+    const nameOf = (id) => cfg.lanes.find((l) => l.id === id)?.name || id;
+    const stepHelp = (s) => {
+      const a = cfg.actions.find((x) => x.id === s.action);
+      if (a) {
+        if (a.kind === "shell") return a.command.trim() ? `Runs <code>${esc(clip(a.command.trim().split("\n")[0], 90))}</code>` : "No command yet. Add it in Settings → Actions.";
+        if (a.kind === "webhook") return a.url.trim() ? `Posts to <code>${esc(clip(a.url.trim(), 90))}</code>` : "No address yet. Add it in Settings → Actions.";
+        return a.prompt.trim()
+          ? `An agent with your prompt${a.readiness ? ". It says if the ticket is ready to implement" : ""}${a.postComment ? ". Its summary goes to Jira as a comment" : ""}.`
+          : "No prompt yet. Add it in Settings → Actions.";
+      }
+      return (
+        {
+          startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that comes back from a QA lane only moves.",
+          startQa: "Starts the QA agent on the agent's branch.",
+          openMr: snap.gitlab
+            ? "The agent pushes its branch. Then Handoff opens the merge request and adds its link to the Jira ticket."
+            : "The agent pushes its branch and opens the merge request. Connect GitLab so Handoff opens it and shows its pipeline.",
+          comment: "",
+        }[s.action] || ""
+      );
+    };
+    const stepHtml = (l, s, j) => {
+      const info = stepInfo(s.action, cfg.actions);
+      const others = cfg.lanes.filter((x) => x.id !== l.id && !s.from.includes(x.id));
+      const fromChips = s.from
+        .map((f) => `<span class="st-chip">${esc(nameOf(f))}<button type="button" data-from-del="${esc(f)}" aria-label="Remove ${esc(nameOf(f))}" title="Remove">${ic("x")}</button></span>`)
+        .join("");
+      const fromAdd = others.length
+        ? `<select class="input st-add" data-from-add aria-label="Run step ${j + 1} only for cards from a lane"><option value="">${s.from.length ? "Add a lane…" : "Any lane"}</option>${others
+            .map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`)
+            .join("")}</select>`
+        : "";
+      const hint = stepHelp(s);
+      const own = cfg.actions.find((x) => x.id === s.action);
+      return `<li class="step" data-step="${j}">
+        <div class="step-h"><span class="step-n">${j + 1}</span>${ic(info.icon)}<b class="step-name">${esc(info.name)}</b>${info.kind ? `<span class="badge">${esc(info.kind)}</span>` : ""}<span class="spacer"></span>
+          ${own ? `<button type="button" class="btn ghost-muted xs" data-step-edit="${esc(own.id)}" title="Edit in Settings → Actions">${ic("pencil")}Edit</button>` : ""}
+          <button type="button" class="btn ghost-muted icon-xs" data-step-mv="-1" ${j === 0 ? "disabled" : ""} aria-label="Move step ${j + 1} up" title="Run earlier">${ic("chevronUp")}</button>
+          <button type="button" class="btn ghost-muted icon-xs" data-step-mv="1" ${j === l.actions.length - 1 ? "disabled" : ""} aria-label="Move step ${j + 1} down" title="Run later">${ic("chevronDown")}</button>
+          <button type="button" class="btn ghost-muted icon-xs" data-step-del aria-label="Remove step ${j + 1}" title="Remove step">${ic("x")}</button></div>
+        <div class="step-from"><span class="step-from-l">Only for cards from</span>${fromChips}${fromAdd}</div>
+        ${s.action === "comment" ? `<textarea class="input" data-step-comment rows="2" placeholder="For example: Blocked. Waiting for the API team." aria-label="Comment text">${esc(s.comment || "")}</textarea>` : ""}
+        ${hint ? `<p class="help">${hint}</p>` : ""}
+      </li>`;
+    };
+    const stepAdd = (l) => {
+      const has = (id) => l.actions.some((s) => s.action === id);
+      const builtins = Object.entries(BUILTIN_STEPS)
+        .filter(([id]) => id === "comment" || !has(id))
+        .map(([id, b]) => `<option value="${id}">${esc(b.name)}</option>`)
+        .join("");
+      const own = cfg.actions.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(KINDS[a.kind]?.name || a.kind)})</option>`).join("");
+      return `<select class="input st-add step-add" data-step-add aria-label="Add a step to ${esc(l.name)}"><option value="">Add a step…</option><optgroup label="Built-in">${builtins}</optgroup>${
+        own ? `<optgroup label="Your actions">${own}</optgroup>` : ""
+      }<option value="__new">New action…</option></select>`;
+    };
+    const laneHtml = (l, i) => {
+      const mine = statuses.filter((st) => laneOf(st) === l.id);
+      const autoHere = mine.filter((st) => !owner(st.name));
+      const free = statuses.filter((st) => !owner(st.name));
+      const chips = l.statuses
+        .map((k) => {
+          const st = statuses.find((x) => x.name.toLowerCase() === k);
+          return `<span class="st-chip">${esc(st?.name || k)}<button type="button" data-st-del="${esc(k)}" aria-label="Remove ${esc(st?.name || k)}" title="Remove">${ic("x")}</button></span>`;
+        })
+        .join("");
+      const add = free.length
+        ? `<select class="input st-add" data-st-add aria-label="Add a Jira status to ${esc(l.name)}"><option value="">Add a status…</option>${free
+            .map((st) => `<option value="${esc(st.name.toLowerCase())}">${esc(st.name)} (now ${esc(nameOf(laneOf(st)))})</option>`)
+            .join("")}</select>`
+        : "";
+      const drops = mine.map((st) => `<option value="${esc(st.name)}" ${st.name.toLowerCase() === (l.dropStatus || "").toLowerCase() ? "selected" : ""}>${esc(st.name)}</option>`).join("");
+      const missingDrop = l.dropStatus && !mine.some((st) => st.name.toLowerCase() === l.dropStatus.toLowerCase());
+      const builtin = BUILTIN_LANES.has(l.id);
+      return `<section class="lane-ed ${focusLane === l.id ? "focus" : ""}" data-lane="${esc(l.id)}" aria-label="${esc(l.name)} lane">
+        <div class="lane-ed-h">${ic(laneIcon(l, cfg.actions))}<input class="input lane-name" data-f="name" value="${esc(l.name)}" aria-label="Lane name" spellcheck="false">${
+          builtin ? `<span class="badge" title="Built-in lanes can change, but not go away">Built-in</span>` : ""
+        }<span class="spacer"></span>
+          <button type="button" class="btn ghost-muted icon-xs" data-mv="-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(l.name)} up" title="Move up">${ic("chevronUp")}</button>
+          <button type="button" class="btn ghost-muted icon-xs" data-mv="1" ${i === cfg.lanes.length - 1 ? "disabled" : ""} aria-label="Move ${esc(l.name)} down" title="Move down">${ic("chevronDown")}</button>
+          ${builtin ? "" : `<button type="button" class="btn ghost-muted icon-xs" data-lane-del aria-label="Delete ${esc(l.name)}" title="Delete lane">${ic("trash")}</button>`}</div>
+        <div class="field"><label>Jira statuses</label><div class="st-chips">${chips}${add}${!chips && !add ? `<span class="hint">No statuses.</span>` : ""}</div>
+          ${autoHere.length ? `<p class="help">Also here by the automatic rules: ${autoHere.map((st) => esc(st.name)).join(", ")}.</p>` : ""}</div>
+        <div class="row2">
+          <div class="field"><label>A drop sets the status</label><select class="input" data-f="dropStatus"><option value="">Any status of this lane</option>${drops}${
+            missingDrop ? `<option value="${esc(l.dropStatus)}" selected>${esc(l.dropStatus)}</option>` : ""
+          }</select></div>
+          <div class="field"><label title="Tickets with this label show in this lane, also when Jira has no status for it">Label <span class="hint">optional</span></label><input class="input mono" data-f="label" value="${esc(l.label || "")}" placeholder="none" spellcheck="false" autocomplete="off"></div>
+        </div>
+        ${l.label ? `<p class="help">Tickets with the label <code>${esc(l.label)}</code> show here. Handoff adds it when Jira has no status for this lane, and removes it when the card leaves.</p>` : ""}
+        <div class="field"><label>When a card enters, in order</label>
+          ${l.actions.length ? `<ol class="steps">${l.actions.map((st, j) => stepHtml(l, st, j)).join("")}</ol>` : `<p class="help steps-none">Nothing runs. Handoff only changes the Jira status.</p>`}
+          <div>${stepAdd(l)}</div></div>
+      </section>`;
+    };
+    const a = cfg.automation;
+    const pipeSel = (f, label, hint) =>
+      `<div class="field"><label for="s-${f}">${label}</label><select class="input" id="s-${f}" data-pipe="${f}"><option value="">Stay in its lane</option>${cfg.lanes
+        .map((l) => `<option value="${esc(l.id)}" ${a[f] === l.id ? "selected" : ""}>${esc(l.name)}</option>`)
+        .join("")}</select><p class="help">${hint}</p></div>`;
+    // Draws the page again and keeps the focus on the same control (Tab from a
+    // name or label field moves on as normal).
+    const draw = () => {
+      const keepY = main.scrollTop;
+      const act = document.activeElement;
+      const actLane = act?.closest?.("[data-lane]")?.dataset.lane;
+      const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
+      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Handoff sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes to a built-in lane by its Jira category. Status changes made in Jira run nothing.</p>
+          ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
+        <div class="lanes-ed">${cfg.lanes.map(laneHtml).join("")}</div>
+        <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
+        <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Handoff moves the ticket after each agent step. Then the lane's steps run.</p>
+          <div class="row3">
+            ${pipeSel("afterAgent", "When the agent finishes", "A lane that starts QA runs the QA agent.")}
+            ${pipeSel("afterPass", "When QA passes", "Handoff also adds a Jira comment with the QA summary.")}
+            ${pipeSel("afterFail", "When QA fails", "A lane that starts the agent sends the findings back.")}
+          </div>
+          <div class="field inline"><label for="s-rounds">QA rounds before Handoff asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div></div>`;
+      main.scrollTop = keepY;
+      if (actSel && main.contains(act) === false) {
+        const scope = actLane ? main.querySelector(`[data-lane="${CSS.escape(actLane)}"]`) : main;
+        scope?.querySelector(actSel)?.focus({ preventScroll: true });
+      }
+    };
+    draw();
+    if (focusLane) {
+      const el = main.querySelector(`[data-lane="${CSS.escape(focusLane)}"]`);
+      el?.scrollIntoView({ block: "center" });
+      const name = el?.querySelector(".lane-name");
+      name?.focus();
+      if (cfg.lanes.find((l) => l.id === focusLane)?.name === "New lane") name?.select();
+      focusLane = null;
+    }
+    const laneAt = (el) => cfg.lanes.find((l) => l.id === el.closest("[data-lane]")?.dataset.lane);
+    const stepAt = (el) => {
+      const li = el.closest("[data-step]");
+      return li ? laneAt(el)?.actions[Number(li.dataset.step)] : null;
+    };
+    // After a redraw: focus the same control of the same lane (and step).
+    // Returns undefined when no such control is left (the caller can try another).
+    const refocus = (l, sel, j = null) => {
+      const el = main.querySelector(`[data-lane="${CSS.escape(l.id)}"] ${j == null ? "" : `[data-step="${j}"] `}${sel}`);
+      el?.focus({ preventScroll: true });
+      return el ? true : undefined;
+    };
+    main.oninput = (e) => {
+      const l = laneAt(e.target);
+      const f = e.target.dataset.f;
+      if (l && (f === "name" || f === "label")) l[f] = e.target.value;
+      if (e.target.matches("[data-step-comment]")) stepAt(e.target).comment = e.target.value;
+    };
+    main.onchange = (e) => {
+      const t = e.target;
+      if (t.id === "s-rounds") return (a.maxRounds = Math.max(1, Math.min(9, parseInt(t.value, 10) || 1)));
+      if (t.dataset.pipe) return (a[t.dataset.pipe] = t.value);
+      const l = laneAt(t);
+      if (!l) return;
+      if (t.dataset.f === "dropStatus") l.dropStatus = t.value;
+      else if (t.matches("[data-step-add]") && t.value) {
+        if (t.value === "__new") {
+          const a = newAction();
+          l.actions.push({ action: a.id, from: [], comment: "" });
+          focusAction = a.id;
+          return show("actions");
+        }
+        l.actions.push({ action: t.value, from: [], comment: "" });
+        draw();
+        if (t.value === "comment") refocus(l, "[data-step-comment]", l.actions.length - 1);
+        else refocus(l, "[data-step-add]");
+      } else if (t.matches("[data-from-add]") && t.value) {
+        const j = Number(t.closest("[data-step]").dataset.step);
+        l.actions[j].from.push(t.value);
+        draw();
+        refocus(l, "[data-from-add]", j);
+      } else if (t.matches("[data-st-add]") && t.value) {
+        l.statuses.push(t.value);
+        draw();
+        main.querySelector(`[data-lane="${CSS.escape(l.id)}"] [data-st-add]`)?.focus();
+      }
+    };
+    main.onclick = async (e) => {
+      if (e.target.closest("#s-lane-add")) {
+        addLane = true;
+        touched = true;
+        return showBoard();
+      }
+      const b = e.target.closest("button");
+      const l = b && laneAt(b);
+      if (!l) return;
+      const i = cfg.lanes.indexOf(l);
+      touched = true;
+      const li = b.closest("[data-step]");
+      const j = li ? Number(li.dataset.step) : -1;
+      if (b.dataset.stepEdit) {
+        focusAction = b.dataset.stepEdit;
+        return show("actions");
+      } else if (b.dataset.fromDel) {
+        l.actions[j].from = l.actions[j].from.filter((f) => f !== b.dataset.fromDel);
+        draw();
+        refocus(l, "[data-from-add]", j);
+      } else if (b.dataset.stepMv) {
+        const k = j + Number(b.dataset.stepMv);
+        if (k < 0 || k >= l.actions.length) return;
+        [l.actions[j], l.actions[k]] = [l.actions[k], l.actions[j]];
+        draw();
+        refocus(l, `[data-step-mv="${b.dataset.stepMv}"]:not(:disabled)`, k) ?? refocus(l, "[data-step-mv]:not(:disabled)", k);
+      } else if (b.matches("[data-step-del]")) {
+        l.actions.splice(j, 1);
+        draw();
+        refocus(l, "[data-step-add]");
+      } else if (b.dataset.stDel) {
+        l.statuses = l.statuses.filter((k) => k !== b.dataset.stDel);
+        if (l.dropStatus.toLowerCase() === b.dataset.stDel) l.dropStatus = "";
+        draw();
+      } else if (b.dataset.mv) {
+        const j = i + Number(b.dataset.mv);
+        if (j < 0 || j >= cfg.lanes.length) return;
+        [cfg.lanes[i], cfg.lanes[j]] = [cfg.lanes[j], cfg.lanes[i]];
+        draw();
+        main.querySelector(`[data-lane="${CSS.escape(l.id)}"] [data-mv="${b.dataset.mv}"]:not(:disabled)`)?.focus();
+      } else if (b.matches("[data-lane-del]")) {
+        if (!(await confirmDialog({ title: `Delete the ${l.name} lane?`, text: "Its tickets go to the lane of their Jira status when you save. Jira does not change.", ok: "Delete lane", danger: true }))) return;
+        cfg.lanes.splice(i, 1);
+        for (const f of ["afterAgent", "afterPass", "afterFail"]) if (a[f] === l.id) a[f] = "";
+        for (const x of cfg.lanes) for (const st of x.actions) st.from = st.from.filter((f) => f !== l.id);
+        draw();
+      }
+    };
+  }
+
+  function newAction() {
+    const a = {
+      id: `act-${Date.now().toString(36)}`,
+      name: "New action",
+      kind: "agent",
+      harness: structuredClone(cfg.agents.implement),
+      prompt: "",
+      postComment: false,
+      readiness: false,
+      command: "",
+      folder: "",
+      timeoutMinutes: 10,
+      url: "",
+      body: "",
+      secretHeader: "",
+    };
+    cfg.actions.push(a);
+    touched = true;
+    return a;
+  }
+
+  /**
+   * Settings → Actions: the user's own actions. A lane runs them when a card
+   * enters (Settings → Board); the ticket panel's ⋯ menu runs them by hand.
+   */
+  async function showActions() {
+    let info;
+    try {
+      info = await invoke("action_info");
+    } catch (err) {
+      main.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+      return;
+    }
+    if (tab !== "actions") return;
+    cfg.actions ||= [];
+    const usedIn = (a) => cfg.lanes.filter((l) => l.actions.some((st) => st.action === a.id));
+    // One "Insert" menu per editor: 20 chips would bury the fields.
+    const TICKET_VARS = new Set(["ticket", "key", "summary", "url", "type", "priority", "project", "labels", "components", "description", "comments"]);
+    const insertMenu = (kind, label) => {
+      const opt = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
+      const items =
+        kind === "shell"
+          ? info.shellVars.map((v) => opt(`$${v}`, `$${v}`)).join("")
+          : `<optgroup label="Ticket">${info.placeholders
+              .filter((v) => TICKET_VARS.has(v.name))
+              .map((v) => opt(`{{${v.name}}}`, `{{${v.name}}} · ${v.help}`))
+              .join("")}</optgroup><optgroup label="Move and agent">${info.placeholders
+              .filter((v) => !TICKET_VARS.has(v.name))
+              .map((v) => opt(`{{${v.name}}}`, `{{${v.name}}} · ${v.help}`))
+              .join("")}</optgroup>`;
+      return `<select class="input st-add ins-sel" data-ins-sel aria-label="Insert a ${kind === "shell" ? "variable" : "placeholder"}"><option value="">${label}</option>${items}</select>`;
+    };
+    const labelRow = (text, kind, menuLabel) => `<div class="field-h"><label>${text}</label>${insertMenu(kind, menuLabel)}</div>`;
+    const actHtml = (a) => {
+      const used = usedIn(a);
+      const seg = `<div class="seg kind-seg" role="group" aria-label="Kind">${Object.entries(KINDS)
+        .map(([k, x]) => `<button type="button" data-kind="${k}" class="${a.kind === k ? "on" : ""}" aria-pressed="${a.kind === k}">${ic(x.icon)}${x.name}</button>`)
+        .join("")}</div>`;
+      let body = "";
+      if (a.kind === "agent") {
+        body = `<div data-harness></div>
+          <div class="field">${labelRow("Prompt", "agent", "Insert a placeholder…")}<textarea class="input mono" data-af="prompt" rows="7" spellcheck="false" placeholder="For example: Write release notes for {{key}} from the changes on {{branch}}. Keep them short.">${esc(a.prompt)}</textarea>
+            <p class="help">Handoff adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project. When the ticket's agent works on a linked machine, this agent works there too.</p></div>
+          <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
+          <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
+          <p class="help check-help">The card shows "Ready to implement" or "Needs information" with the questions for the reporter. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
+      } else if (a.kind === "shell") {
+        body = `<div class="field">${labelRow("Command", "shell", "Insert a variable…")}<textarea class="input mono" data-af="command" rows="3" spellcheck="false" placeholder="For example: notify-send &quot;$HANDOFF_KEY entered $HANDOFF_LANE&quot;">${esc(a.command)}</textarea>
+            <p class="help">Runs with <code>sh</code> on this machine. The ticket's values are in environment variables, not placeholders, so text from Jira cannot run as a command. Exit code 0 means done; any other code means failed.</p></div>
+          <div class="row2"><div class="field"><label>Folder <span class="hint">optional</span></label><input class="input mono" data-af="folder" value="${esc(a.folder)}" placeholder="The agent's worktree, else your home folder" spellcheck="false" autocomplete="off"></div>
+            <div class="field"><label>Time limit (minutes)</label><input type="number" class="input rounds" data-af="timeoutMinutes" min="1" max="240" value="${a.timeoutMinutes || 10}"></div></div>`;
+      } else {
+        const saved = info.secrets.includes(a.id);
+        const typed = secrets[a.id];
+        body = `<div class="field"><label>Address</label><input class="input mono" data-af="url" value="${esc(a.url)}" placeholder="https://hooks.example.com/handoff" spellcheck="false" autocomplete="off"></div>
+          <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: Handoff sends its own JSON (event, ticket, lane, fromLane, agent). For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
+            <p class="help">Handoff sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
+          <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
+            <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
+              typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
+            }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>`;
+      }
+      return `<section class="lane-ed act-ed ${focusAction === a.id ? "focus" : ""}" data-act-id="${esc(a.id)}" aria-label="${esc(a.name)} action">
+        <div class="lane-ed-h">${ic(KINDS[a.kind]?.icon || "zap")}<input class="input lane-name" data-af="name" value="${esc(a.name)}" aria-label="Action name" spellcheck="false">
+          <span class="spacer"></span><span class="hint used">${used.length ? `Runs in ${used.map((l) => esc(l.name)).join(", ")}` : "In no lane yet"}</span>
+          <button type="button" class="btn ghost-muted icon-xs" data-act-del aria-label="Delete ${esc(a.name)}" title="Delete action">${ic("trash")}</button></div>
+        ${seg}${body}
+      </section>`;
+    };
+    const draw = () => {
+      collect();
+      pickers.actions = {};
+      const keepY = main.scrollTop;
+      main.innerHTML = `<div><h3>Actions</h3><p class="d">Your own steps for lanes: an agent with your prompt, a shell command, or a webhook. Add them to a lane in Settings → Board, and they run when a card enters it. The ⋯ menu of a ticket can also run one now.</p></div>
+        ${
+          cfg.actions.length
+            ? `<div class="lanes-ed">${cfg.actions.map(actHtml).join("")}</div>`
+            : `<div class="acts-empty">${ic("zap")}<b>No actions yet</b><span>For example: an agent that writes release notes when a card enters Done, a script that deploys a preview, or a Slack webhook.</span></div>`
+        }
+        <div><button type="button" class="btn outline sm" id="s-act-add">${ic("plus")}Add action</button></div>`;
+      main.scrollTop = keepY;
+      for (const a of cfg.actions.filter((x) => x.kind === "agent")) {
+        const box = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-harness]`);
+        pickers.actions[a.id] = harnessPicker(box, harnesses, a.harness);
+      }
+    };
+    draw();
+    if (focusAction) {
+      const el = main.querySelector(`[data-act-id="${CSS.escape(focusAction)}"]`);
+      el?.scrollIntoView({ block: "nearest" });
+      const name = el?.querySelector('[data-af="name"]');
+      name?.focus();
+      if (cfg.actions.find((x) => x.id === focusAction)?.name === "New action") name?.select();
+      focusAction = null;
+    }
+    const actAt = (el) => cfg.actions.find((x) => x.id === el.closest("[data-act-id]")?.dataset.actId);
+    const field = (a, f) => main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-af="${f}"]`);
+    main.oninput = (e) => {
+      const t = e.target;
+      const a = actAt(t);
+      if (!a) return;
+      if (t.matches("[data-secret]")) {
+        secrets[a.id] = t.value;
+        return;
+      }
+      const f = t.dataset.af;
+      if (!f) return;
+      if (f === "postComment" || f === "readiness") a[f] = t.checked;
+      else if (f === "timeoutMinutes") a.timeoutMinutes = Math.max(1, Math.min(240, parseInt(t.value, 10) || 10));
+      else a[f] = t.value;
+      if (f === "secretHeader") {
+        const v = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-secret]`);
+        if (v) v.disabled = !t.value.trim();
+      }
+    };
+    main.onchange = (e) => {
+      const t = e.target;
+      if (t.matches("[data-ins-sel]")) {
+        const a = actAt(t);
+        const v = t.value;
+        t.value = "";
+        if (!a || !v) return;
+        const area = field(a, a.kind === "agent" ? "prompt" : a.kind === "shell" ? "command" : "body");
+        area.focus();
+        area.setRangeText(v, area.selectionStart, area.selectionEnd, "end");
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      main.oninput(e);
+    };
+    main.onclick = async (e) => {
+      if (e.target.closest("#s-act-add")) {
+        focusAction = newAction().id;
+        return showActions();
+      }
+      const b = e.target.closest("button");
+      const a = b && actAt(b);
+      if (!a) return;
+      if (b.dataset.kind && b.dataset.kind !== a.kind) {
+        a.kind = b.dataset.kind;
+        touched = true;
+        draw();
+        main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-kind="${a.kind}"]`)?.focus();
+      } else if (b.matches("[data-act-del]")) {
+        const used = usedIn(a);
+        const yes = await confirmDialog({
+          title: `Delete the ${a.name} action?`,
+          text: used.length ? `It is a step in ${used.map((l) => l.name).join(", ")}. Those steps go too.` : "No lane uses it.",
+          ok: "Delete action",
+          danger: true,
+        });
+        if (!yes) return;
+        collect();
+        cfg.actions = cfg.actions.filter((x) => x !== a);
+        for (const l of cfg.lanes) l.actions = l.actions.filter((st) => st.action !== a.id);
+        delete secrets[a.id];
+        touched = true;
+        draw();
+      }
+    };
+  }
+
   async function showEnvironments() {
     main.innerHTML = `<div><h3>Environments</h3><p class="d">Agents can work on other machines that run T3 Code, for example your work machine. Handoff links this T3 Code to them. The agent there does the work, and an agent here coordinates it.</p>
         <div id="s-envs"><div class="loading">${spinner()}Reading linked environments…</div></div></div>
@@ -2976,7 +4098,7 @@ async function openSettings(tab = "jira") {
       } on <span class="mono">${esc(g.url)}</span>.</p>
         ${g.error ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>GitLab does not answer</b>${esc(g.error)}</div></div>` : ""}
         <button class="btn outline sm" id="s-gl-off">Disconnect and delete the token</button></div>
-        <div><h3>What Handoff does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Handoff opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on or off in Automation.</p></div>`;
+        <div><h3>What Handoff does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Handoff opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on with the "Open a merge request" action of a lane, in Board.</p></div>`;
       $("#s-gl-off", main).onclick = async () => {
         if (!(await confirmDialog({ title: "Disconnect GitLab?", text: "Handoff deletes the saved token and stops reading merge requests.", ok: "Disconnect", danger: true }))) return;
         applySnapshot(await invoke("disconnect_gitlab"));
@@ -3027,6 +4149,9 @@ async function openSettings(tab = "jira") {
     btn.innerHTML = `${spinner()}Saving…`;
     try {
       applySnapshot(await invoke("save_settings", { config: cfg }));
+      for (const [id, value] of Object.entries(secrets)) {
+        if (cfg.actions.some((a) => a.id === id)) await invoke("set_action_secret", { id, value });
+      }
       closeModal(true);
       toast("Settings saved");
     } catch (err) {

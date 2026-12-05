@@ -1,7 +1,77 @@
 //! Messages sent to the agents, and the JSON shapes they must return.
 
 use crate::jira::{Comment, Ticket};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// One QA finding, with what QA gave as proof and the developer's reply.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Finding {
+    pub text: String,
+    /// blocker | minor
+    pub severity: String,
+    pub requirement: String,
+    pub evidence: String,
+    /// The number of the last round's finding that this one repeats; 0 = new.
+    pub repeat_of: u32,
+    /// The developer's reply in the next round: "fixed", or "won't fix: <reason>".
+    pub reply: String,
+    /// The user's reason when they dismissed the finding. Empty: not dismissed.
+    /// A dismissed finding does not go back, and QA must not report it again.
+    pub dismissed: String,
+}
+
+impl Finding {
+    /// A finding from a QA output item. Older outputs give a plain string.
+    pub fn from_json(v: &Value) -> Option<Self> {
+        if let Some(text) = v.as_str() {
+            let text = text.trim();
+            return (!text.is_empty()).then(|| Finding { text: text.into(), severity: "blocker".into(), ..Default::default() });
+        }
+        let f = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
+        let text = f("text");
+        if text.is_empty() {
+            return None;
+        }
+        let severity = if f("severity") == "minor" { "minor" } else { "blocker" };
+        Some(Finding {
+            text,
+            severity: severity.into(),
+            requirement: f("requirement"),
+            evidence: f("evidence"),
+            repeat_of: v["repeat_of"].as_u64().unwrap_or(0) as u32,
+            ..Default::default()
+        })
+    }
+
+    pub fn is_blocker(&self) -> bool {
+        self.severity != "minor"
+    }
+}
+
+/// The findings as a numbered list with their proof, for an agent.
+fn numbered(findings: &[Finding], with_reply: bool) -> String {
+    let mut s = String::new();
+    for (i, f) in findings.iter().enumerate() {
+        s.push_str(&format!("{}. {}\n", i + 1, f.text));
+        if !f.requirement.is_empty() {
+            s.push_str(&format!("   Ticket requirement: {}\n", f.requirement));
+        }
+        if !f.evidence.is_empty() {
+            s.push_str(&format!("   Evidence: {}\n", f.evidence));
+        }
+        if with_reply && !f.dismissed.is_empty() {
+            s.push_str(&format!(
+                "   The user dismissed this finding: {}. Do not report it again.\n",
+                f.dismissed.trim_end_matches('.')
+            ));
+        } else if with_reply && !f.reply.is_empty() {
+            s.push_str(&format!("   Developer: {}\n", f.reply));
+        }
+    }
+    s
+}
 
 pub fn implement_schema() -> Value {
     json!({
@@ -17,9 +87,23 @@ pub fn implement_schema() -> Value {
             "repository": { "type": "string", "description": "Absolute path of the main checkout of the repository you changed. Empty if you did not choose one yet." },
             "worktree": { "type": "string", "description": "Absolute path of the git worktree where you made the change. Empty if none yet." },
             "branch": { "type": "string", "description": "The branch that has your commits. Empty if none yet." },
-            "base_branch": { "type": "string", "description": "The branch or ref you started from, for example main or origin/main. Empty if none yet." }
+            "base_branch": { "type": "string", "description": "The branch or ref you started from, for example main or origin/main. Empty if none yet." },
+            "replies": {
+                "type": "array",
+                "description": "When you got QA findings: one reply for each finding, by its number. Empty otherwise.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "finding": { "type": "integer", "description": "The finding's number." },
+                        "status": { "type": "string", "enum": ["fixed", "wont_fix"] },
+                        "reason": { "type": "string", "description": "For wont_fix: why, in one sentence. For fixed: empty or the commit." }
+                    },
+                    "required": ["finding", "status", "reason"],
+                    "additionalProperties": false
+                }
+            }
         },
-        "required": ["result", "summary", "question", "repository", "worktree", "branch", "base_branch"],
+        "required": ["result", "summary", "question", "repository", "worktree", "branch", "base_branch", "replies"],
         "additionalProperties": false
     })
 }
@@ -31,16 +115,52 @@ pub fn qa_schema() -> Value {
             "verdict": {
                 "type": "string",
                 "enum": ["pass", "fail"],
-                "description": "pass only when every requirement of the ticket is met and the tests pass."
+                "description": "fail when there is at least one blocker; else pass. Minor findings do not fail the ticket."
             },
             "summary": { "type": "string", "description": "What you checked and the result, in 1 to 5 short sentences." },
+            "reviewed_commit": { "type": "string", "description": "The full SHA of the branch head that you reviewed." },
             "findings": {
                 "type": "array",
-                "items": { "type": "string" },
-                "description": "For fail: each problem as one concrete sentence that the developer can act on. Empty for pass."
+                "description": "Each problem you found. Empty when there are none.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "The problem and what to change, in one concrete sentence." },
+                        "severity": { "type": "string", "enum": ["blocker", "minor"], "description": "See the rules for blockers in the message." },
+                        "requirement": { "type": "string", "description": "The ticket requirement or acceptance criterion that is not met, quoted or named. \"regression\" for a bug the change causes, \"tests\" for failing tests. Empty for most minor findings." },
+                        "evidence": { "type": "string", "description": "How you know: the command and its output, the steps and what happened, or file:line." },
+                        "repeat_of": { "type": "integer", "description": "From round 2: the number of the last round's finding that this one repeats. 0 for a new finding." }
+                    },
+                    "required": ["text", "severity", "requirement", "evidence", "repeat_of"],
+                    "additionalProperties": false
+                }
             }
         },
-        "required": ["verdict", "summary", "findings"],
+        "required": ["verdict", "summary", "reviewed_commit", "findings"],
+        "additionalProperties": false
+    })
+}
+
+/// What the finding reviewer returns: a decision for each QA blocker.
+pub fn review_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "decisions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "finding": { "type": "integer", "description": "The finding's number." },
+                        "decision": { "type": "string", "enum": ["send", "note", "drop"] },
+                        "reason": { "type": "string", "description": "One short sentence." }
+                    },
+                    "required": ["finding", "decision", "reason"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["decisions"],
         "additionalProperties": false
     })
 }
@@ -53,8 +173,26 @@ pub fn remote_schema(base: Value) -> Value {
     props.insert("remote_project_id".into(), json!({ "type": "string", "description": "The T3 project id in the linked environment. Empty if not known yet." }));
     props.insert("remote_thread_id".into(), json!({ "type": "string", "description": "The id of the agent thread in the linked environment. Empty if none yet." }));
     props.insert("remote_thread_link".into(), json!({ "type": "string", "description": "The `link` of that thread. Empty if none yet." }));
+    props.insert(
+        "remote_merge_requests".into(),
+        json!({
+            "type": "array",
+            "description": "The `pullRequests` of that thread, from `t3_thread_read`. Empty if none.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "repository": { "type": "string", "description": "The project path, for example group/app." },
+                    "number": { "type": "integer" },
+                    "state": { "type": "string", "description": "open, merged or closed. Empty if not known." }
+                },
+                "required": ["url", "repository", "number", "state"],
+                "additionalProperties": false
+            }
+        }),
+    );
     let req = v["required"].as_array_mut().expect("schema has required");
-    for k in ["remote_project_id", "remote_thread_id", "remote_thread_link"] {
+    for k in ["remote_project_id", "remote_thread_id", "remote_thread_link", "remote_merge_requests"] {
         req.push(json!(k));
     }
     v
@@ -201,7 +339,9 @@ Keep waiting until the run there ends. Do not end your turn while it still works
    - If it returned its output, copy every field into your report without changes.\n\
    - If it waits for an answer (check `t3_pending_request` with action \"list\" and \"read\" there), report `needs_input` (or, for QA, `fail`) with that question word for word.\n\
    - If its run failed, report it the same way and give the error.\n\
-   Always fill `remote_project_id`, `remote_thread_id` and `remote_thread_link` (the `link` that `t3_thread_launch` returned).\n\n\
+   Always fill `remote_project_id`, `remote_thread_id` and `remote_thread_link` (the `link` that `t3_thread_launch` returned).\n\
+5. Read the thread there with `t3_thread_read` (environmentId, threadId). Copy each item of its `pullRequests` (url, repository, number, state) into `remote_merge_requests`. \
+Use an empty list when it has none. Do not open or change merge requests.\n\n\
 ## Later messages\n\
 I can send you more messages about this ticket (answers, QA findings, other requests). Give each one to the same thread there: \
 if that thread waits on a pending request, answer it with `t3_pending_request` action \"respond\"; else send it with `t3_thread_send` \
@@ -263,6 +403,88 @@ Do not change files on this machine. Use T3 Code's tools with `environmentId: \"
 ## Message for the QA agent\n-----\n{message}\n-----\n",
         model = model_selection(r.harness),
         schema = serde_json::to_string_pretty(&qa_schema()).unwrap_or_default(),
+        message = message.trim(),
+    )
+}
+
+/// What an agent of a custom action returns.
+pub fn action_schema(readiness: bool) -> Value {
+    let mut v = json!({
+        "type": "object",
+        "properties": {
+            "summary": { "type": "string", "description": "What you did and the result, in 1 to 6 short sentences." }
+        },
+        "required": ["summary"],
+        "additionalProperties": false
+    });
+    if readiness {
+        v["properties"]["ready"] = json!({ "type": "boolean", "description": "True when a developer agent can implement the ticket now." });
+        v["properties"]["missing"] = json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "When not ready: each question or piece of information that the reporter must give, one short item each. Empty when ready."
+        });
+        v["required"] = json!(["summary", "ready", "missing"]);
+    }
+    v
+}
+
+/// Added to an agent action's message when the action is a readiness check.
+pub const READINESS: &str = "\n## Readiness\n\
+Also decide if a developer agent can implement this ticket now, with the information in the ticket, its comments and the code. \
+Set `ready` to true when it can. Else set `ready` to false and list in `missing` each question or piece of information that the reporter must give. \
+Make each item one short question that the reporter can answer. Do not list work that the developer agent can do itself (for example, finding the code).\n";
+
+/// The user's answers to the questions of an earlier readiness check.
+pub fn answers_block(answers: &[(String, String)]) -> String {
+    if answers.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n## Answers from the user\nAn earlier check asked these questions, and the user answered them. Use the answers. Do not ask these questions again.\n");
+    for (q, a) in answers {
+        s.push_str(&format!("- Question: {q}\n  Answer: {}\n", truncate(a.trim(), 4_000).replace('\n', "\n  ")));
+    }
+    s
+}
+
+/// The results of earlier agent actions (for example a triage), for the
+/// implementation prompt: (action name, date, result).
+pub fn earlier_findings(list: &[(String, String, String)]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n## Earlier findings\nOther agents looked at this ticket before you. Use their results, but check them in the code.\n");
+    for (name, date, detail) in list {
+        s.push_str(&format!("\n### {name} ({date})\n{}\n", truncate(detail.trim(), 6_000)));
+    }
+    s
+}
+
+/// First message for a coordinator that runs a custom action's agent in a linked environment.
+pub fn remote_action(r: &Remote, project_id: &str, message: &str, schema: &Value) -> String {
+    let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
+    let project = if project_id.is_empty() {
+        "Find the repository there: call `t3_project_list` with the environmentId and match it against the ticket in the message below. \
+If no project is a clear match, use the first one and say so in `summary`."
+            .to_string()
+    } else {
+        format!("The repository there is the T3 project `{project_id}`.")
+    };
+    format!(
+        "You are a coordinator. A task for Jira ticket {key} runs on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
+Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
+## Steps\n\
+1. {project}\n\
+2. Start the agent there with `t3_thread_launch`:\n\
+   - `environmentId`: \"{env}\", `projectId`: the project, `title`: \"{title}\"\n\
+   - `modelSelection`: {model}.\n\
+   - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
+   - `outputSchema`: the schema below. `message`: the text between the lines below.\n\
+{COORDINATOR_WAIT}\n\
+## Output schema for the agent\n```json\n{schema}\n```\n\n\
+## Message for the agent\n-----\n{message}\n-----\n",
+        model = model_selection(r.harness),
+        schema = serde_json::to_string_pretty(schema).unwrap_or_default(),
         message = message.trim(),
     )
 }
@@ -452,7 +674,7 @@ fn pick(template: &str, default: &'static str) -> String {
     if template.trim().is_empty() { default.to_string() } else { template.to_string() }
 }
 
-fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str, String)> {
+pub(crate) fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str, String)> {
     let comment_lines = comments
         .iter()
         .map(|c| {
@@ -532,7 +754,9 @@ pub struct QaContext<'a> {
     pub impl_worktree: &'a str,
     pub impl_summary: &'a str,
     pub round: u32,
-    pub previous_findings: &'a [String],
+    pub previous_findings: &'a [Finding],
+    /// The commit the last QA round reviewed. Empty in round 1 or when unknown.
+    pub last_reviewed: &'a str,
     /// Main checkout of the repository. Set when the QA agent must make its own worktree.
     pub own_worktree_from: &'a str,
 }
@@ -572,25 +796,46 @@ fn implementation_block(c: &QaContext) -> String {
     s
 }
 
-/// The `{{previous_findings}}` value: empty in round 1.
+/// The `{{previous_findings}}` value: empty in round 1. From round 2 it
+/// narrows the review to the last findings and the new commits, so QA does
+/// not start a full review again and find new things every round.
 fn previous_findings_block(c: &QaContext) -> String {
     if c.round <= 1 || c.previous_findings.is_empty() {
         return String::new();
     }
-    let mut s = format!(
-        "This is QA round {}. The last round found these problems. Make sure each one is fixed:\n",
-        c.round
-    );
-    for f in c.previous_findings {
-        s.push_str(&format!("- {f}\n"));
-    }
-    s
+    let since = if c.last_reviewed.is_empty() {
+        "The commits since the last round".to_string()
+    } else {
+        format!("The new commits (`git diff {}..HEAD`)", c.last_reviewed)
+    };
+    let code = if c.last_reviewed.is_empty() {
+        "code that did not change since the last round".to_string()
+    } else {
+        format!("code that did not change since `{}`", c.last_reviewed)
+    };
+    format!(
+        "## This is QA round {round}\n\
+The last round found these problems. The developer's reply, or the user's decision, is under each one.\n\
+{list}\n\
+Do not do a full review again. In this round, these two checks replace the full list of checks below. Do them in this order:\n\
+1. Each finding above that the user did not dismiss. Is it fixed? Accept a \"won't fix\" reason, unless you have new evidence that the ticket needs the change. Then report the finding again with that evidence.\n\
+2. {since}: do they break anything?\n\
+A new blocker in {code} is allowed only for a crash, a freeze, data loss or a security hole. Report anything else that you see there as minor.\n\
+For each finding, set `repeat_of` to the number above that it repeats, or 0 for a new one.\n",
+        round = c.round,
+        list = numbered(c.previous_findings, true),
+    )
 }
 
 /// The rules the workflow needs. The app adds them after the QA template.
 pub const QA_REPORT: &str = "\n## Report\n\
-Do not change the code and do not commit. Only check and report.\n\
-Report `pass` only when the ticket is fully done. For `fail`, write each finding as one concrete sentence that the developer can act on.\n";
+Do not change the code and do not commit. Only check and report.\n\n\
+A finding is a blocker only when one of these is true, and you can show the evidence:\n\
+- A requirement or acceptance criterion of the ticket is not met.\n\
+- The change causes a bug or a regression.\n\
+- The tests fail.\n\
+Everything else is minor: style, naming, edge cases that the ticket does not ask for, problems that were there before the change, tests that would be nice to have, and work that needs something outside the repository (data, access, another team). Minor findings do not send the work back.\n\n\
+Report `pass` when there is no blocker. Write each finding as one concrete sentence that the developer can act on, with its evidence. Set `reviewed_commit` to the SHA of the branch head that you reviewed.\n";
 
 /// The QA message: the template, then the fixed report rules. The parts the
 /// QA agent cannot work without (the ticket, where the change is, the last
@@ -629,20 +874,103 @@ pub fn findings_message(
     key: &str,
     round: u32,
     branch: &str,
-    findings: &[String],
+    findings: &[Finding],
     summary: &str,
+    push: bool,
 ) -> String {
     let mut s = format!("QA checked {key} and found problems (round {round}).\n");
     if !summary.trim().is_empty() {
         s.push_str(&format!("QA summary: {}\n", summary.trim()));
     }
-    s.push_str("\nFix each of these:\n");
-    for (i, f) in findings.iter().enumerate() {
-        s.push_str(&format!("{}. {f}\n", i + 1));
+    s.push('\n');
+    s.push_str(&numbered(findings, false));
+    s.push_str(&format!(
+        "\nFor each finding, do one of these:\n\
+- Fix it.\n\
+- If it is outside the ticket, not possible from the repository, or not true, do not change the code for it. Reply `wont_fix` with the reason. QA and the user read your reason.\n\n\
+Run the tests, then commit the fixes on branch `{branch}`.{push} Report `done` with one reply for each finding in `replies`, or `needs_input` with your question.\n",
+        push = if push { " Then push the branch: its merge request is open. If the remote branch has commits that you do not have (for example, a rebase in GitLab), run `git pull --rebase` first, then push." } else { "" }
+    ));
+    s
+}
+
+/// Asks the developer agent to fix a failed merge request pipeline.
+pub fn fix_pipeline_message(key: &str, mr: &crate::gitlab::MergeRequest, branch: &str, jobs: &[crate::gitlab::FailedJob]) -> String {
+    let mut s = format!(
+        "The pipeline of merge request !{iid} for {key} failed ({url}). The branch is `{branch}`.\n",
+        iid = mr.iid,
+        url = if mr.pipeline_url.is_empty() { &mr.web_url } else { &mr.pipeline_url },
+    );
+    if jobs.is_empty() {
+        s.push_str("Handoff could not read the failed jobs. Find them in GitLab, or run the project's checks (lint, types, tests, build) to find the failure.\n");
+    } else {
+        s.push_str("\n## Failed jobs\n");
+        for j in jobs {
+            s.push_str(&format!("- {} (stage {}): {}\n", j.name, j.stage, j.web_url));
+            if !j.log.trim().is_empty() {
+                s.push_str(&format!("  The end of its log:\n```\n{}\n```\n", j.log.trim()));
+            }
+        }
     }
     s.push_str(&format!(
-        "\nRun the tests, then commit the fixes on branch `{branch}`. Report `done` when the fixes are committed, or `needs_input` with your question.\n"
+        "\nFind the cause and fix it on branch `{branch}`. Change only what makes the pipeline fail. \
+If a job fails for a cause outside the code (the runner, the network, a service that was down), do not change the code: report `done` and say so in `summary`.\n\
+Run the same checks on your machine. Commit the fix, then push the branch. If the remote branch has commits that you do not have, run `git pull --rebase` first. \
+Report `done` with a short summary, or `needs_input` with your question. Leave `replies` empty.\n"
     ));
+    s
+}
+
+/// Asks the developer agent to fix the merge conflicts of its merge request.
+pub fn fix_conflicts_message(key: &str, mr: &crate::gitlab::MergeRequest, branch: &str) -> String {
+    let target = &mr.target_branch;
+    format!(
+        "Merge request !{iid} for {key} ({url}) has merge conflicts with `{target}`. The branch is `{branch}`.\n\n\
+1. Run `git fetch origin`, then `git rebase origin/{target}` on branch `{branch}`.\n\
+2. Resolve each conflict so that the change on `{target}` and the change for this ticket both work. Do not drop a change from either side, unless the other side clearly replaces it.\n\
+3. Run the tests.\n\
+4. Push with `git push --force-with-lease`.\n\n\
+If a conflict needs a decision that the code and the ticket do not answer, run `git rebase --abort` and report `needs_input` with your question. \
+Report `done` with a short summary of how you resolved the conflicts. Leave `replies` empty.\n",
+        iid = mr.iid,
+        url = mr.web_url,
+    )
+}
+
+/// The message for the finding reviewer: a cheap check of each QA blocker
+/// against the ticket before it goes back to the developer.
+pub fn review_message(t: &Ticket, round: u32, qa_summary: &str, findings: &[Finding], previous: &[Finding]) -> String {
+    let mut s = String::from(
+        "You review the findings of a QA agent before they go back to the developer. \
+You do not have the code: judge from the ticket and the evidence only. \
+Each round of fixes costs a lot, so send back only what the ticket needs.\n\n",
+    );
+    s.push_str(&ticket_block(t, &[]));
+    s.push_str(&format!("\n## QA round {round}\n"));
+    if !qa_summary.trim().is_empty() {
+        s.push_str(&format!("QA summary: {}\n", qa_summary.trim()));
+    }
+    if previous.iter().any(|f| !f.reply.is_empty()) {
+        s.push_str("\nThe last round's findings and the developer's replies:\n");
+        s.push_str(&numbered(previous, true));
+    }
+    s.push_str("\n## Findings to decide\n");
+    for (i, f) in findings.iter().enumerate() {
+        s.push_str(&numbered(std::slice::from_ref(f), false).replacen("1.", &format!("{}.", i + 1), 1));
+        if round > 1 {
+            s.push_str(&match f.repeat_of {
+                0 => "   New in this round.\n".to_string(),
+                n => format!("   Repeats finding {n} of the last round.\n"),
+            });
+        }
+    }
+    s.push_str(
+        "\nFor each finding, decide:\n\
+- send: the ticket needs it (a requirement is not met, the change broke something, or the tests fail), and the evidence supports it.\n\
+- note: it is true, but the ticket does not need it (an edge case outside the ticket, polish, a problem that was there before, work that needs something outside the repository). The user sees it; the developer does not get it.\n\
+- drop: the evidence does not support it, it asks for something that is not possible, or the developer gave a valid reason before and QA brings no new evidence.\n\
+When you are not sure, choose send. Do not use tools. Answer only with the decisions.\n",
+    );
     s
 }
 
@@ -713,6 +1041,21 @@ pub fn jira_pass_comment(
     s
 }
 
+/// The Jira comment when the user marks a ticket done in Handoff.
+pub fn jira_done_comment(round: u32, branch: &str, notes: &[String], impl_link: &str) -> String {
+    let mut s = format!("Marked done by hand in Handoff after {round} QA round(s).\n\nBranch: {branch}");
+    if !impl_link.is_empty() {
+        s.push_str(&format!("\nImplementation thread: {impl_link}"));
+    }
+    if !notes.is_empty() {
+        s.push_str("\n\nOpen QA notes:");
+        for n in notes {
+            s.push_str(&format!("\n- {n}"));
+        }
+    }
+    s
+}
+
 pub fn branch_name(key: &str, summary: &str) -> String {
     let mut slug = String::new();
     for ch in summary.to_lowercase().chars() {
@@ -747,6 +1090,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dismissed_findings_tell_qa_not_to_report_them() {
+        let list = [
+            Finding { text: "Fix the parser.".into(), reply: "fixed".into(), ..Default::default() },
+            Finding { text: "Index the contract.".into(), reply: "won't fix: no contract".into(), dismissed: "Out of scope.".into(), ..Default::default() },
+        ];
+        let s = numbered(&list, true);
+        assert!(s.contains("1. Fix the parser.\n   Developer: fixed"));
+        assert!(s.contains("2. Index the contract.\n   The user dismissed this finding: Out of scope. Do not report it again."));
+        assert!(!s.contains("no contract"));
+        // The developer sees only the findings that go back.
+        assert!(!numbered(&list[..1], false).contains("Developer"));
+    }
+
+    #[test]
     fn comment_is_quoted() {
         let m = comment_message("PAY-1", "Sam Lee", "Use a 2s delay.\nNot 5s.");
         assert!(m.starts_with("New comment on PAY-1 in Jira, from Sam Lee:\n\n> Use a 2s delay.\n> Not 5s.\n\n"));
@@ -772,7 +1129,8 @@ mod tests {
         let q = remote_qa(&r, "proj-9", "handoff/pay-1-fix", "handoff/pay-1-fix-qa1", "Check it.");
         assert!(q.contains(r#""baseRef": "handoff/pay-1-fix""#) && q.contains("proj-9"));
         let s = remote_schema(implement_schema());
-        assert_eq!(s["required"].as_array().unwrap().len(), 10);
+        assert_eq!(s["required"].as_array().unwrap().len(), 12);
+        assert!(p.contains("`remote_merge_requests`"));
 
         // No harness: the machine's default, so no modelSelection.
         let d = crate::config::Harness::default();
@@ -797,10 +1155,31 @@ mod tests {
             project_name: "Payments".into(),
             labels: vec!["backend".into(), "payments".into()],
             components: vec![],
+            reporter: String::new(),
+            created: String::new(),
             updated: String::new(),
             url: "https://acme.atlassian.net/browse/PAY-7".into(),
             description: "Retry 3 times.".into(),
         }
+    }
+
+    #[test]
+    fn readiness_adds_a_verdict_to_the_schema() {
+        let plain = action_schema(false);
+        assert_eq!(plain["required"], json!(["summary"]));
+        assert!(plain["properties"].get("ready").is_none());
+        let gate = action_schema(true);
+        assert_eq!(gate["required"], json!(["summary", "ready", "missing"]));
+        assert_eq!(gate["properties"]["missing"]["type"], "array");
+        // The coordinator copies every field, so the remote schema keeps them.
+        let remote = remote_schema(action_schema(true));
+        assert!(remote["required"].as_array().unwrap().contains(&json!("ready")));
+        assert_eq!(earlier_findings(&[]), "");
+        assert_eq!(answers_block(&[]), "");
+        let a = answers_block(&[("Which jobs?".into(), "The two in ops/cron.\nNot the backup.".into())]);
+        assert!(a.contains("## Answers from the user") && a.contains("- Question: Which jobs?\n  Answer: The two in ops/cron.\n  Not the backup."));
+        let e = earlier_findings(&[("Triage".into(), "2026-12-05".into(), "Root cause: x.".into())]);
+        assert!(e.contains("## Earlier findings") && e.contains("### Triage (2026-12-05)") && e.contains("Root cause: x."));
     }
 
     #[test]
@@ -828,7 +1207,7 @@ mod tests {
     #[test]
     fn qa_template_keeps_what_qa_needs() {
         let t = ticket();
-        let findings = vec!["The retry count is 5.".to_string()];
+        let findings = vec![Finding { text: "The retry count is 5.".into(), severity: "blocker".into(), reply: "won't fix: the ticket asks for 5".into(), ..Default::default() }];
         let ctx = QaContext {
             ticket: &t,
             comments: &[],
@@ -838,11 +1217,13 @@ mod tests {
             impl_summary: "Done.",
             round: 2,
             previous_findings: &findings,
+            last_reviewed: "abc123",
             own_worktree_from: "",
         };
         let d = qa_prompt(&ctx, "");
+        assert!(d.contains("`git diff abc123..HEAD`") && d.contains("Developer: won't fix: the ticket asks for 5"));
         assert!(d.contains("## The implementation\n- Branch: `handoff/pay-7`"));
-        assert!(d.contains("This is QA round 2.") && d.ends_with(QA_REPORT));
+        assert!(d.contains("## This is QA round 2") && d.ends_with(QA_REPORT));
         // A short template: the ticket, the implementation and the findings are added.
         let c = qa_prompt(&ctx, "Check {{key}} for security problems only.");
         assert!(c.starts_with("Check PAY-7 for security problems only.\n"));

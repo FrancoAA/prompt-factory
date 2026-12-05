@@ -252,3 +252,6 @@ const Theme = (() => {
 
   return { apply, resolve, vivid };
 })();
+
+// macOS: T3 Code shows the Apple system font there, so the sans stack puts it first (styles.css).
+if (/Mac/i.test(navigator.platform || navigator.userAgent || "")) document.documentElement.dataset.os = "mac";

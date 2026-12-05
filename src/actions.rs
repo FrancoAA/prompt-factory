@@ -1,0 +1,707 @@
+//! Custom lane actions (Settings → Actions): an agent with the user's prompt,
+//! a shell command, or a webhook. Lanes run them when a card enters; the
+//! ticket panel can run one by hand. Every run goes in a short log.
+
+use crate::config::{ActionKind, CustomAction, Vault, app_data_dir, load_secret, write_atomic};
+use crate::engine::{self, Run, S};
+use crate::jira::Ticket;
+use crate::prompts;
+use crate::t3::TurnTarget;
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::process::Stdio;
+use std::time::Duration;
+
+/// The log keeps this many runs.
+const KEEP: usize = 200;
+
+/// One run of a lane step or a custom action.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ActionRun {
+    pub id: String,
+    pub key: String,
+    /// The custom action id, or a built-in step id.
+    pub action: String,
+    pub name: String,
+    /// agent | shell | webhook | comment
+    pub kind: String,
+    /// The lane name. Empty for a run by hand.
+    pub lane: String,
+    /// running | ok | failed | input (the agent waits for an answer in T3 Code)
+    pub state: String,
+    pub started: String,
+    pub finished: String,
+    /// The result: the agent's summary, the end of the command output, or the HTTP answer.
+    pub detail: String,
+    /// The agent thread in T3 Code.
+    pub link: String,
+    /// A readiness check's verdict: can a developer agent implement the ticket now?
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+    /// When not ready: what the reporter must give.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    /// The user's answers to `missing`, in the same order. Empty text: no answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
+}
+
+/// The questions of readiness checks that the user answered in Handoff, for
+/// the ticket, oldest first: (question, answer). A question asked again keeps
+/// its newest answer.
+pub fn user_answers(sh: &S, key: &str) -> Vec<(String, String)> {
+    let log = sh.action_runs.lock().unwrap();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for r in log.iter().filter(|r| r.key == key) {
+        for (q, a) in r.missing.iter().zip(&r.answers) {
+            if a.trim().is_empty() {
+                continue;
+            }
+            out.retain(|(x, _)| x != q);
+            out.push((q.clone(), a.trim().to_string()));
+        }
+    }
+    out
+}
+
+/// Saves the user's answers to a readiness check's questions. Then, if asked,
+/// adds them to Jira as a comment and runs the check again (in the background).
+pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check_again: bool, to_jira: bool) -> Result<()> {
+    let (action, name, pairs) = {
+        let mut log = sh.action_runs.lock().unwrap();
+        let r = log
+            .iter_mut()
+            .find(|r| r.id == run_id && r.key == key)
+            .ok_or_else(|| anyhow!("The check is gone from the action log. Run it again."))?;
+        if r.missing.is_empty() {
+            bail!("This check has no questions.");
+        }
+        let mut a: Vec<String> = answers.into_iter().map(|x| x.trim().chars().take(4_000).collect()).collect();
+        a.resize(r.missing.len(), String::new());
+        r.answers = a;
+        let pairs: Vec<(String, String)> =
+            r.missing.iter().cloned().zip(r.answers.iter().cloned()).filter(|(_, a)| !a.is_empty()).collect();
+        (r.action.clone(), r.name.clone(), pairs)
+    };
+    save_log(sh);
+    sh.emit();
+    if to_jira && !pairs.is_empty() {
+        let text = format!(
+            "Answers to the questions from {name} (given in Handoff):\n{}",
+            pairs.iter().map(|(q, a)| format!("- {q}\n  {a}")).collect::<Vec<_>>().join("\n")
+        );
+        sh.jira()?.add_comment(key, &text).await?;
+    }
+    if check_again {
+        run_by_hand(sh, key, &action)?;
+    }
+    Ok(())
+}
+
+fn log_path() -> std::path::PathBuf {
+    app_data_dir().join("action-runs.json")
+}
+
+/// The saved log. Runs that were at work when Handoff stopped have no waiter now.
+pub fn load_log() -> Vec<ActionRun> {
+    let mut log: Vec<ActionRun> = std::fs::read_to_string(log_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    for r in log.iter_mut().filter(|r| r.state == "running") {
+        r.state = "failed".into();
+        r.finished = now();
+        r.detail = "Handoff stopped before the action finished.".into();
+    }
+    log
+}
+
+fn save_log(sh: &S) {
+    let log = sh.action_runs.lock().unwrap().clone();
+    let _ = std::fs::create_dir_all(app_data_dir());
+    if let Ok(text) = serde_json::to_string_pretty(&log) {
+        let _ = write_atomic(&log_path(), text.as_bytes());
+    }
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, lane: &str) -> String {
+    let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), fastrand());
+    {
+        let mut log = sh.action_runs.lock().unwrap();
+        log.push(ActionRun {
+            id: id.clone(),
+            key: key.into(),
+            action: action.into(),
+            name: name.into(),
+            kind: kind.into(),
+            lane: lane.into(),
+            state: "running".into(),
+            started: now(),
+            ..Default::default()
+        });
+        let extra = log.len().saturating_sub(KEEP);
+        log.drain(..extra);
+    }
+    save_log(sh);
+    sh.emit();
+    id
+}
+
+fn set_link(sh: &S, id: &str, link: &str) {
+    if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
+        r.link = link.into();
+    }
+    sh.emit();
+}
+
+fn set_verdict(sh: &S, id: &str, ready: bool, missing: Vec<String>) {
+    if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
+        r.ready = Some(ready);
+        r.missing = if ready { Vec::new() } else { missing };
+    }
+}
+
+fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
+    if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
+        r.state = state.into();
+        r.finished = now();
+        r.detail = detail.trim().to_string();
+        if !link.is_empty() {
+            r.link = link;
+        }
+    }
+    save_log(sh);
+    sh.emit();
+}
+
+/// A small random number for unique log ids (no extra crate).
+fn fastrand() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.finish() as u32
+}
+
+// ---------------------------------------------------------------- context
+
+/// Where the card goes, and from where. For a run by hand both are the current lane.
+#[derive(Debug, Clone, Default)]
+pub struct Moving {
+    pub lane: String,
+    pub from: String,
+    /// Run from the ticket panel, not by a move.
+    pub by_hand: bool,
+}
+
+/// Placeholders that actions add to the ticket placeholders of the prompts.
+pub const PLACEHOLDERS: &[(&str, &str)] = &[
+    ("status", "The Jira status after the move."),
+    ("lane", "The lane the card entered."),
+    ("from_lane", "The lane the card came from."),
+    ("branch", "The agent's branch. Empty when no agent worked on the ticket."),
+    ("base_branch", "The branch the agent's work started from."),
+    ("worktree", "The folder of the agent's worktree."),
+    ("repository", "The repository the agent changed."),
+    ("machine", "The machine where the agents work: \"this machine\" or a linked one."),
+    ("developer_summary", "The developer agent's summary of its work."),
+    ("qa_summary", "The QA agent's summary."),
+    ("mr_url", "The link to the merge request. Empty when there is none."),
+];
+
+/// Everything an action can know about the ticket, by name.
+struct Context {
+    ticket: Ticket,
+    run: Option<Run>,
+    vars: Vec<(&'static str, String)>,
+    /// The user's answers to earlier readiness questions.
+    answers: Vec<(String, String)>,
+}
+
+impl Context {
+    fn get(&self, name: &str) -> &str {
+        self.vars.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v.as_str())
+    }
+
+    /// Handoff's own JSON of the ticket: the webhook body and `$HANDOFF_JSON`.
+    fn payload(&self, action: &str) -> Value {
+        let v = |k: &str| self.get(k).to_string();
+        json!({
+            "event": "lane.enter",
+            "action": action,
+            "ticket": {
+                "key": self.ticket.key,
+                "summary": self.ticket.summary,
+                "url": self.ticket.url,
+                "status": self.ticket.status,
+                "type": self.ticket.issue_type,
+                "priority": self.ticket.priority,
+                "project": self.ticket.project_name,
+                "labels": self.ticket.labels,
+                "components": self.ticket.components,
+            },
+            "lane": v("lane"),
+            "fromLane": v("from_lane"),
+            "agent": self.run.as_ref().map(|_| json!({
+                "branch": v("branch"),
+                "baseBranch": v("base_branch"),
+                "worktree": v("worktree"),
+                "repository": v("repository"),
+                "machine": v("machine"),
+                "developerSummary": v("developer_summary"),
+                "qaSummary": v("qa_summary"),
+                "mergeRequest": v("mr_url"),
+            })),
+        })
+    }
+}
+
+async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
+    let jira = sh.jira()?;
+    let ticket = jira.issue(key).await?;
+    let comments = jira.comments(key, 5).await.unwrap_or_default();
+    let run = sh.get_run(key);
+    let mut vars = prompts::ticket_vars(&ticket, &comments);
+    let r = run.clone().unwrap_or_default();
+    let thread = r.impl_thread.clone().unwrap_or_default();
+    let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
+    vars.extend([
+        ("status", ticket.status.clone()),
+        ("lane", mv.lane.clone()),
+        ("from_lane", mv.from.clone()),
+        ("branch", branch),
+        ("base_branch", r.base_branch.clone()),
+        ("worktree", thread.worktree_path.clone()),
+        ("repository", r.project_root.clone()),
+        (
+            "machine",
+            if run.is_none() {
+                String::new()
+            } else if r.environment_label.is_empty() {
+                "this machine".into()
+            } else {
+                r.environment_label.clone()
+            },
+        ),
+        ("developer_summary", r.impl_summary.clone()),
+        ("qa_summary", r.qa_summary.clone()),
+        ("mr_url", r.mr.as_ref().map(|m| m.web_url.clone()).unwrap_or_default()),
+    ]);
+    let answers = user_answers(sh, key);
+    Ok(Context { ticket, run, vars, answers })
+}
+
+// ---------------------------------------------------------------- running
+
+/// Runs a custom action for a ticket and waits until it ends. The result goes
+/// in the log; an error is only for "could not start".
+pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
+    let kind = match action.kind {
+        ActionKind::Agent => "agent",
+        ActionKind::Shell => "shell",
+        ActionKind::Webhook => "webhook",
+    };
+    let busy = sh
+        .action_runs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.key == key && r.action == action.id && r.state == "running");
+    let id = begin(sh, key, &action.id, &action.name, kind, if mv.by_hand { "" } else { &mv.lane });
+    if busy {
+        finish(sh, &id, "failed", "Skipped: this action was still running for the ticket.".into(), String::new());
+        return;
+    }
+    let ctx = match context(sh, key, mv).await {
+        Ok(c) => c,
+        Err(e) => {
+            finish(sh, &id, "failed", format!("Could not read the ticket: {e}"), String::new());
+            return;
+        }
+    };
+    let (state, detail, link) = match action.kind {
+        ActionKind::Shell => shell(action, &ctx).await,
+        ActionKind::Webhook => webhook(action, &ctx).await,
+        ActionKind::Agent => agent(sh, &id, action, &ctx).await,
+    };
+    finish(sh, &id, state, detail.clone(), link.clone());
+    if action.kind == ActionKind::Agent && action.post_comment && state == "ok" && !detail.trim().is_empty() {
+        let missing = sh
+            .action_runs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.missing.clone())
+            .unwrap_or_default();
+        let questions = if missing.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nInformation needed before the work can start:\n{}", missing.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n"))
+        };
+        let text = format!("{} (Handoff action)\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
+        let res = match sh.jira() {
+            Ok(j) => j.add_comment(key, &text).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = res {
+            if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
+                r.detail.push_str(&format!("\n\nCould not add the Jira comment: {e}"));
+            }
+            save_log(sh);
+            sh.emit();
+        }
+    }
+}
+
+/// The built-in comment step, with placeholders, in the same log.
+pub async fn comment(sh: &S, key: &str, text: &str, mv: &Moving) {
+    let id = begin(sh, key, crate::config::step::COMMENT, "Jira comment", "comment", &mv.lane);
+    let res: Result<()> = async {
+        let ctx = context(sh, key, mv).await?;
+        let body = prompts::render(text, &ctx.vars);
+        sh.jira()?.add_comment(key, body.trim()).await
+    }
+    .await;
+    match res {
+        Ok(()) => finish(sh, &id, "ok", String::new(), String::new()),
+        Err(e) => finish(sh, &id, "failed", e.to_string(), String::new()),
+    }
+}
+
+/// The values for the shell command, as environment variables.
+fn env_vars(ctx: &Context, action: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = [
+        "key", "summary", "url", "status", "type", "priority", "project", "labels", "components",
+        "lane", "from_lane", "branch", "base_branch", "worktree", "repository", "machine", "mr_url",
+    ]
+    .iter()
+    .map(|k| (format!("HANDOFF_{}", k.to_uppercase()), ctx.get(k).to_string()))
+    .collect();
+    out.push(("HANDOFF_JSON".into(), ctx.payload(action).to_string()));
+    out
+}
+
+pub const SHELL_VARS: &[&str] = &[
+    "HANDOFF_KEY", "HANDOFF_SUMMARY", "HANDOFF_URL", "HANDOFF_STATUS", "HANDOFF_TYPE", "HANDOFF_PRIORITY",
+    "HANDOFF_PROJECT", "HANDOFF_LABELS", "HANDOFF_COMPONENTS", "HANDOFF_LANE", "HANDOFF_FROM_LANE",
+    "HANDOFF_BRANCH", "HANDOFF_BASE_BRANCH", "HANDOFF_WORKTREE", "HANDOFF_REPOSITORY", "HANDOFF_MACHINE",
+    "HANDOFF_MR_URL", "HANDOFF_JSON",
+];
+
+fn expand_home(p: &str) -> std::path::PathBuf {
+    let home = dirs::home_dir().unwrap_or_else(|| "/".into());
+    match p.strip_prefix('~') {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => p.into(),
+    }
+}
+
+/// The end of a long text: the last lines are where errors are.
+fn tail(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &s[start..])
+}
+
+async fn shell(a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {
+    if a.command.trim().is_empty() {
+        return ("failed", "The action has no command. Add one in Settings → Actions.".into(), String::new());
+    }
+    // The folder: the action's own, else the agent's worktree on this machine, else home.
+    let local_tree = ctx
+        .run
+        .as_ref()
+        .filter(|r| r.environment_id.is_empty())
+        .map(|_| ctx.get("worktree"))
+        .filter(|w| !w.is_empty() && std::path::Path::new(w).is_dir());
+    let dir = if !a.folder.trim().is_empty() {
+        expand_home(a.folder.trim())
+    } else if let Some(w) = local_tree {
+        w.into()
+    } else {
+        dirs::home_dir().unwrap_or_else(|| "/".into())
+    };
+    if !dir.is_dir() {
+        return ("failed", format!("The folder {} does not exist.", dir.display()), String::new());
+    }
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg(&a.command)
+        .current_dir(&dir)
+        .envs(env_vars(ctx, &a.id))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return ("failed", format!("Could not start the command: {e}"), String::new()),
+    };
+    let pid = child.id();
+    let limit = Duration::from_secs(u64::from(a.timeout_minutes.max(1)) * 60);
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let err = String::from_utf8_lossy(&out.stderr);
+            if !err.trim().is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(err.trim());
+            }
+            let text = tail(&text, 3_000);
+            match out.status.code() {
+                Some(0) => ("ok", text, String::new()),
+                Some(c) => ("failed", format!("Exit code {c}.{}{text}", if text.is_empty() { "" } else { "\n" }), String::new()),
+                None => ("failed", format!("The command was stopped by a signal.\n{text}"), String::new()),
+            }
+        }
+        Ok(Err(e)) => ("failed", format!("The command failed: {e}"), String::new()),
+        Err(_) => {
+            // Stop the whole process group, not only `sh`.
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
+            }
+            ("failed", format!("Stopped after {} minute(s) (the time limit).", a.timeout_minutes.max(1)), String::new())
+        }
+    }
+}
+
+/// A placeholder value inside a JSON string: escaped, without the quotes.
+fn json_inner(s: &str) -> String {
+    let q = serde_json::to_string(s).unwrap_or_default();
+    q[1..q.len() - 1].to_string()
+}
+
+async fn webhook(a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {
+    let url = a.url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return ("failed", "The action has no http:// or https:// address. Add one in Settings → Actions.".into(), String::new());
+    }
+    let body = if a.body.trim().is_empty() {
+        ctx.payload(&a.id)
+    } else {
+        let vars: Vec<(&str, String)> = ctx.vars.iter().map(|(k, v)| (*k, json_inner(v))).collect();
+        let text = prompts::render(&a.body, &vars);
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                return ("failed", format!("The body is not valid JSON after the placeholders go in: {e}"), String::new());
+            }
+        }
+    };
+    let http = match reqwest::Client::builder().timeout(Duration::from_secs(30)).build() {
+        Ok(c) => c,
+        Err(e) => return ("failed", e.to_string(), String::new()),
+    };
+    let mut req = http.post(url).json(&body).header("User-Agent", "Handoff");
+    if !a.secret_header.is_empty() {
+        match load_secret(Vault::Action, &a.id) {
+            Some(v) => req = req.header(a.secret_header.as_str(), v),
+            None => {
+                return ("failed", format!("No value is saved for the {} header. Add it in Settings → Actions.", a.secret_header), String::new());
+            }
+        }
+    }
+    match req.send().await {
+        Ok(res) => {
+            let code = res.status();
+            let text = res.text().await.unwrap_or_default();
+            let detail = format!("HTTP {}{}", code.as_u16(), if text.trim().is_empty() { String::new() } else { format!("\n{}", tail(&text, 1_500)) });
+            (if code.is_success() { "ok" } else { "failed" }, detail, String::new())
+        }
+        Err(e) => ("failed", format!("The request failed: {e}"), String::new()),
+    }
+}
+
+/// What the agent must know besides the user's prompt.
+fn agent_message(a: &CustomAction, ctx: &Context) -> String {
+    let mut s = prompts::render(&a.prompt, &ctx.vars);
+    if !prompts::uses(&a.prompt, "ticket") && !prompts::uses(&a.prompt, "key") {
+        s.push_str(&format!("\n\nJira ticket: {} — {} ({})\n", ctx.get("key"), ctx.get("summary"), ctx.get("url")));
+    }
+    if ctx.run.is_some() {
+        s.push_str("\n## Where the ticket's work is\n");
+        for (label, k) in [
+            ("Branch", "branch"),
+            ("Base branch", "base_branch"),
+            ("Repository", "repository"),
+            ("Worktree", "worktree"),
+            ("Merge request", "mr_url"),
+        ] {
+            let v = ctx.get(k);
+            if !v.is_empty() {
+                s.push_str(&format!("- {label}: {v}\n"));
+            }
+        }
+        s.push_str("Work in that worktree (or on that branch) when the task is about the code.\n");
+    }
+    s.push_str(&prompts::answers_block(&ctx.answers));
+    if a.readiness {
+        s.push_str(prompts::READINESS);
+    }
+    s.push_str("\n## Report\nWhen you finish, return what you did and the result in `summary`.\n");
+    s
+}
+
+async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {
+    if a.prompt.trim().is_empty() {
+        return ("failed", "The action has no prompt. Add one in Settings → Actions.".into(), String::new());
+    }
+    let cfg = sh.config();
+    let key = ctx.get("key").to_string();
+    let title = format!("{key} · {}", a.name);
+    let message = agent_message(a, ctx);
+    let remote = ctx.run.as_ref().filter(|r| !r.environment_id.is_empty());
+    let (target, message, schema, project_id) = if let Some(r) = remote {
+        let harness = if a.harness.provider.is_empty() { r.implement.clone() } else { a.harness.clone() };
+        let coordinator = engine::coordinator_of(sh, r);
+        let project_id = match sh.t3.no_project_id() {
+            Ok(id) => id,
+            Err(e) => return ("failed", e.to_string(), String::new()),
+        };
+        let remote = prompts::Remote {
+            env_id: &r.environment_id,
+            env_label: &r.environment_label,
+            key: &key,
+            title: &title,
+            harness: &harness,
+        };
+        let msg = prompts::remote_action(&remote, &r.remote_project_id, &message, &prompts::action_schema(a.readiness));
+        let target = TurnTarget::Start {
+            project_id: project_id.clone(),
+            title: format!("{title} (coordinator)"),
+            harness: coordinator,
+            worktree_base: String::new(),
+            branch: String::new(),
+        };
+        (target, msg, prompts::remote_schema(prompts::action_schema(a.readiness)), project_id)
+    } else {
+        let project_id = match sh.t3.no_project_id() {
+            Ok(id) => id,
+            Err(e) => return ("failed", e.to_string(), String::new()),
+        };
+        let harness = if a.harness.provider.is_empty() { cfg.agents.implement.clone() } else { a.harness.clone() };
+        let target = TurnTarget::Start {
+            project_id: project_id.clone(),
+            title: title.clone(),
+            harness,
+            worktree_base: String::new(),
+            branch: String::new(),
+        };
+        (target, message, prompts::action_schema(a.readiness), project_id)
+    };
+
+    // Show the thread link while the agent works.
+    let thread_title = match &target {
+        TurnTarget::Start { title, .. } => title.clone(),
+        TurnTarget::Send { .. } => String::new(),
+    };
+    let (sh2, id2) = (sh.clone(), log_id.to_string());
+    let started = chrono::Utc::now() - chrono::Duration::seconds(90);
+    let finder = tauri::async_runtime::spawn(async move {
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let Ok(list) = sh2.t3.thread_list(&project_id).await else { continue };
+            if let Some(t) = list.into_iter().find(|t| {
+                t.title == thread_title
+                    && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
+            }) {
+                set_link(&sh2, &id2, &t.link);
+                return;
+            }
+        }
+    });
+    let res = sh.t3.run_turn(&target, &message, &schema).await;
+    finder.abort();
+    let res = match res {
+        Ok(r) => r,
+        Err(e) => return ("failed", e.to_string(), String::new()),
+    };
+    let out = res.output.clone().unwrap_or(Value::Null);
+    let mut link = out["remote_thread_link"].as_str().unwrap_or_default().to_string();
+    if link.is_empty() && !res.thread_id.is_empty() {
+        link = sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default();
+    }
+    let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
+    if a.readiness
+        && res.exit_code == 0
+        && let Some(ready) = out["ready"].as_bool()
+    {
+        let missing = out["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(|m| m.trim().to_string()))
+            .filter(|m| !m.is_empty())
+            .collect();
+        set_verdict(sh, log_id, ready, missing);
+    }
+    match res.exit_code {
+        0 => ("ok", summary, link),
+        2 => ("input", if summary.is_empty() { "The agent waits for your answer in T3 Code.".into() } else { summary }, link),
+        _ => ("failed", if res.error.is_empty() { summary } else { res.error }, link),
+    }
+}
+
+/// Runs a custom action by hand from the ticket panel, in the background.
+pub fn run_by_hand(sh: &S, key: &str, action_id: &str) -> Result<()> {
+    let cfg = sh.config();
+    let action = cfg
+        .action(action_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("The action is gone. It may have been deleted in Settings → Actions."))?;
+    let busy = sh
+        .action_runs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.key == key && r.action == action.id && r.state == "running");
+    if busy {
+        bail!("{} is still running for {key}.", action.name);
+    }
+    let lane_id = engine::ticket_lane(sh, key);
+    let name = cfg.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
+    let mv = Moving { lane: name.clone(), from: name, by_hand: true };
+    let (sh, key) = (sh.clone(), key.to_string());
+    tauri::async_runtime::spawn(async move {
+        run(&sh, &key, &action, &mv).await;
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_values_are_escaped() {
+        assert_eq!(json_inner("a \"b\"\nc"), "a \\\"b\\\"\\nc");
+        let vars = vec![("summary", json_inner("Fix \"login\""))];
+        let body = prompts::render(r#"{"text": "{{summary}}"}"#, &vars);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["text"], "Fix \"login\"");
+    }
+
+    #[test]
+    fn tail_keeps_the_end() {
+        assert_eq!(tail("short", 10), "short");
+        assert_eq!(tail("0123456789abc", 3), "…abc");
+        assert_eq!(tail("ééééé", 3), "…é");
+    }
+}

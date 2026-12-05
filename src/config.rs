@@ -49,6 +49,9 @@ pub struct Agents {
     /// Runs on this machine and drives the agents on a linked machine. It
     /// also reads the harness lists of linked machines.
     pub coordinator: Harness,
+    /// Checks each QA blocker against the ticket before it goes back to the
+    /// developer. It gets no repository, so a small model is enough.
+    pub reviewer: Harness,
 }
 
 /// The harnesses chosen last time for one linked environment.
@@ -86,36 +89,218 @@ impl Default for Agents {
                     value: "low".into(),
                 }],
             },
+            reviewer: Harness {
+                provider: "claudeAgent".into(),
+                model: "claude-haiku-5-5".into(),
+                options: vec![HarnessOption {
+                    id: "effort".into(),
+                    value: "low".into(),
+                }],
+            },
         }
     }
 }
 
+/// The agent pipeline: the lane a ticket goes to after each step. An empty
+/// lane id means "stay". What happens in a lane is the lane's own action.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Automation {
-    /// When the implementation agent finishes, move the ticket to QA and start a QA agent.
-    pub move_to_qa: bool,
-    /// When QA passes, move the ticket to Done and add a Jira comment.
-    pub done_on_pass: bool,
-    /// When QA fails, move the ticket back to In Progress and send findings to the first agent.
-    pub send_back_on_fail: bool,
+    /// When the implementation agent finishes. A lane that starts QA runs the QA agent.
+    pub after_agent: String,
+    /// When QA passes. Handoff also adds a Jira comment with the QA summary.
+    pub after_pass: String,
+    /// When QA fails. A lane that starts the agent sends the findings back.
+    pub after_fail: String,
     /// Number of QA rounds before the app stops and asks the user.
     pub max_rounds: u32,
-    /// When QA passes, open a merge request. With GitLab connected, the agent
-    /// pushes and the app opens the MR; without it, the agent opens it.
-    pub open_pr_on_pass: bool,
+    /// The reviewer agent checks QA blockers before they go back.
+    pub review_findings: bool,
+    // Settings from before lanes. Read once to make the lanes, never written.
+    #[serde(skip_serializing)]
+    pub move_to_qa: Option<bool>,
+    #[serde(skip_serializing)]
+    pub done_on_pass: Option<bool>,
+    #[serde(skip_serializing)]
+    pub send_back_on_fail: Option<bool>,
+    #[serde(skip_serializing)]
+    pub open_pr_on_pass: Option<bool>,
 }
 
 impl Default for Automation {
     fn default() -> Self {
         Self {
-            move_to_qa: true,
-            done_on_pass: true,
-            send_back_on_fail: true,
+            after_agent: "qa".into(),
+            after_pass: "done".into(),
+            after_fail: "inProgress".into(),
             max_rounds: 2,
-            open_pr_on_pass: false,
+            review_findings: true,
+            move_to_qa: None,
+            done_on_pass: None,
+            send_back_on_fail: None,
+            open_pr_on_pass: None,
         }
     }
+}
+
+/// The single lane action of the first lanes version. Read once, never written.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LaneAction {
+    #[default]
+    None,
+    StartAgent,
+    StartQa,
+    OpenMr,
+    Comment,
+}
+
+/// Built-in step ids. Any other step id is a custom action from `Config::actions`.
+pub mod step {
+    /// Open the start dialog, or send waiting QA findings back to the agent.
+    pub const START_AGENT: &str = "startAgent";
+    /// Start the QA agent on the implementation branch.
+    pub const START_QA: &str = "startQa";
+    /// Open a merge request for the agent's branch.
+    pub const OPEN_MR: &str = "openMr";
+    /// Add a Jira comment (the step's `comment` text).
+    pub const COMMENT: &str = "comment";
+    pub const BUILTIN: [&str; 4] = [START_AGENT, START_QA, OPEN_MR, COMMENT];
+}
+
+/// One thing a lane does when a card enters it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LaneStep {
+    /// A built-in step id (`step::*`) or a custom action id.
+    pub action: String,
+    /// Run only when the card comes from one of these lanes. Empty: from any lane.
+    pub from: Vec<String>,
+    /// The text for the built-in comment step. Placeholders work.
+    pub comment: String,
+}
+
+impl LaneStep {
+    pub fn applies(&self, from: &str) -> bool {
+        self.from.is_empty() || self.from.iter().any(|f| f == from)
+    }
+}
+
+/// A board lane. The four built-in lanes (`todo`, `inProgress`, `qa`, `done`)
+/// can change but not go away; the user can add more.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Lane {
+    pub id: String,
+    pub name: String,
+    /// Jira statuses (lower case) shown in this lane. Statuses in no lane use
+    /// the automatic rules (status category, and QA-like names).
+    pub statuses: Vec<String>,
+    /// The Jira status to set when a card moves here. Empty: any status of the lane.
+    pub drop_status: String,
+    /// Tickets with this label show here. Handoff adds it when it moves a card
+    /// here and Jira has no status for the lane, and removes it when the card leaves.
+    pub label: String,
+    /// What runs when a card enters the lane (a drop, "Move to", or the agent
+    /// pipeline), in order. A Jira status change made outside Handoff runs nothing.
+    pub actions: Vec<LaneStep>,
+    #[serde(skip_serializing)]
+    pub action: Option<LaneAction>,
+    #[serde(skip_serializing)]
+    pub comment: Option<String>,
+}
+
+impl Lane {
+    /// The steps that run for a card that comes from the lane `from`.
+    pub fn steps_from(&self, from: &str) -> Vec<LaneStep> {
+        self.actions.iter().filter(|s| s.applies(from)).cloned().collect()
+    }
+
+    /// True when some step (from any lane) is `action`.
+    pub fn has(&self, action: &str) -> bool {
+        self.actions.iter().any(|s| s.action == action)
+    }
+}
+
+/// A user-defined action (Settings → Actions). Lanes run it by its id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomAction {
+    pub id: String,
+    pub name: String,
+    pub kind: ActionKind,
+    // Agent: a T3 Code agent with this prompt. It runs where the ticket's agent
+    // works (a linked machine through the coordinator), else on this machine.
+    pub harness: Harness,
+    pub prompt: String,
+    /// Post the agent's summary as a Jira comment.
+    pub post_comment: bool,
+    /// Readiness check: the agent also says if a developer agent can implement
+    /// the ticket now, and lists what is missing. The board shows the verdict,
+    /// and the start dialog warns when the ticket is not ready.
+    pub readiness: bool,
+    // Shell: a command on this machine, with the ticket in HANDOFF_* variables.
+    pub command: String,
+    /// Working folder. Empty: the ticket's worktree on this machine, else the home folder.
+    pub folder: String,
+    pub timeout_minutes: u32,
+    // Webhook: an HTTP POST.
+    pub url: String,
+    /// JSON body with placeholders. Empty: Handoff's own JSON of the ticket.
+    pub body: String,
+    /// Header name for the secret (for example Authorization). The value is in the keyring.
+    pub secret_header: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionKind {
+    #[default]
+    Agent,
+    Shell,
+    Webhook,
+}
+
+pub const BUILTIN_LANES: [(&str, &str); 4] =
+    [("todo", "To Do"), ("inProgress", "In Progress"), ("qa", "QA"), ("done", "Done")];
+
+pub fn is_builtin_lane(id: &str) -> bool {
+    BUILTIN_LANES.iter().any(|(b, _)| *b == id)
+}
+
+fn builtin_lane(id: &str) -> Lane {
+    let name = BUILTIN_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
+    let first = match id {
+        "inProgress" => Some(step::START_AGENT),
+        "qa" => Some(step::START_QA),
+        _ => None,
+    };
+    Lane {
+        id: id.into(),
+        name: name.into(),
+        label: if id == "qa" { "agent-qa".into() } else { String::new() },
+        actions: first
+            .map(|a| LaneStep { action: a.into(), ..Default::default() })
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The step list for a lane action of the first lanes version.
+fn legacy_steps(a: LaneAction, comment: &str) -> Vec<LaneStep> {
+    let id = match a {
+        LaneAction::None => return vec![],
+        LaneAction::StartAgent => step::START_AGENT,
+        LaneAction::StartQa => step::START_QA,
+        LaneAction::OpenMr => step::OPEN_MR,
+        LaneAction::Comment => step::COMMENT,
+    };
+    vec![LaneStep { action: id.into(), from: vec![], comment: comment.trim().into() }]
+}
+
+pub fn default_lanes() -> Vec<Lane> {
+    BUILTIN_LANES.iter().map(|(id, _)| builtin_lane(id)).collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -141,24 +326,21 @@ pub struct BoardFilter {
     pub components: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[serde(rename_all = "camelCase")]
-pub enum Column {
-    Todo,
-    InProgress,
-    Qa,
-    Done,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub jira: JiraConfig,
     /// JQL for the board. `currentUser()` is the token owner.
     pub jql: String,
-    /// Status name (lower case) -> board column. Statuses not listed use automatic rules.
-    pub status_columns: BTreeMap<String, Column>,
-    /// Label that marks a ticket as "in QA" when the Jira workflow has no QA status.
+    /// The board lanes, in screen order.
+    #[serde(default)]
+    pub lanes: Vec<Lane>,
+    /// The user's own actions (Settings → Actions). Lanes run them by id.
+    pub actions: Vec<CustomAction>,
+    // Settings from before lanes. Read once to make the lanes, never written.
+    #[serde(skip_serializing)]
+    pub status_columns: BTreeMap<String, String>,
+    #[serde(skip_serializing)]
     pub qa_label: String,
     pub agents: Agents,
     pub automation: Automation,
@@ -168,6 +350,9 @@ pub struct Config {
     pub last_base_branch: BTreeMap<String, String>,
     /// Last environment used in the start dialog. Empty = this machine.
     pub last_environment_id: String,
+    /// Last choice in the start dialog: open a draft merge request when the
+    /// agent finishes, before QA.
+    pub last_mr_early: bool,
     pub filter: BoardFilter,
     pub gitlab: GitLabConfig,
     /// Harnesses chosen last time, by linked environment id.
@@ -190,13 +375,16 @@ impl Default for Config {
         Self {
             jira: JiraConfig::default(),
             jql: default_jql(),
+            lanes: default_lanes(),
+            actions: vec![],
             status_columns: BTreeMap::new(),
-            qa_label: "agent-qa".into(),
+            qa_label: String::new(),
             agents: Agents::default(),
             automation: Automation::default(),
             last_project_id: None,
             last_base_branch: BTreeMap::new(),
             last_environment_id: String::new(),
+            last_mr_early: false,
             filter: BoardFilter::default(),
             gitlab: GitLabConfig::default(),
             remote_agents: BTreeMap::new(),
@@ -234,13 +422,154 @@ impl Config {
         if cfg.jql.trim().is_empty() {
             cfg.jql = default_jql();
         }
-        if cfg.qa_label.trim().is_empty() {
-            cfg.qa_label = "agent-qa".into();
-        }
-        if cfg.automation.max_rounds == 0 {
-            cfg.automation.max_rounds = 1;
-        }
+        cfg.migrate();
+        cfg.normalize();
         cfg
+    }
+
+    /// A config from before lanes: make the lanes and the pipeline from the
+    /// old column map, QA label and automation switches.
+    pub fn migrate(&mut self) {
+        if !self.lanes.is_empty() {
+            return;
+        }
+        let mut lanes = default_lanes();
+        for (status, col) in std::mem::take(&mut self.status_columns) {
+            if let Some(l) = lanes.iter_mut().find(|l| l.id == col) {
+                l.statuses.push(status.to_lowercase());
+            }
+        }
+        let label = std::mem::take(&mut self.qa_label);
+        if !label.trim().is_empty()
+            && let Some(qa) = lanes.iter_mut().find(|l| l.id == "qa")
+        {
+            qa.label = label.trim().into();
+        }
+        let a = &mut self.automation;
+        if a.open_pr_on_pass.take() == Some(true)
+            && let Some(done) = lanes.iter_mut().find(|l| l.id == "done")
+        {
+            done.actions.push(LaneStep { action: step::OPEN_MR.into(), ..Default::default() });
+        }
+        if a.move_to_qa.take() == Some(false) {
+            a.after_agent.clear();
+        }
+        if a.done_on_pass.take() == Some(false) {
+            a.after_pass.clear();
+        }
+        if a.send_back_on_fail.take() == Some(false) {
+            a.after_fail.clear();
+        }
+        self.lanes = lanes;
+    }
+
+    /// Makes the lanes valid: the built-in lanes exist, ids are unique, each
+    /// status is in one lane only, and the pipeline points at real lanes.
+    pub fn normalize(&mut self) {
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_status = std::collections::HashSet::new();
+        let mut lanes = Vec::new();
+        for (n, mut l) in std::mem::take(&mut self.lanes).into_iter().enumerate() {
+            l.id = l.id.trim().to_string();
+            if l.id.is_empty() || seen_ids.contains(&l.id) {
+                l.id = (n..).map(|i| format!("lane-{i}")).find(|id| !seen_ids.contains(id)).unwrap();
+            }
+            seen_ids.insert(l.id.clone());
+            l.name = l.name.trim().to_string();
+            if l.name.is_empty() {
+                l.name = if is_builtin_lane(&l.id) { builtin_lane(&l.id).name } else { "New lane".into() };
+            }
+            l.statuses = l
+                .statuses
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty() && seen_status.insert(s.clone()))
+                .collect();
+            l.drop_status = l.drop_status.trim().to_string();
+            l.label = l.label.trim().to_string();
+            // The first lanes version had one action per lane.
+            if let Some(a) = l.action.take()
+                && l.actions.is_empty()
+            {
+                l.actions = legacy_steps(a, l.comment.as_deref().unwrap_or(""));
+            }
+            l.comment = None;
+            lanes.push(l);
+        }
+        // A built-in lane that is missing comes back at its default place.
+        for (i, (id, _)) in BUILTIN_LANES.iter().enumerate() {
+            if !lanes.iter().any(|l| l.id == *id) {
+                let at = BUILTIN_LANES[..i]
+                    .iter()
+                    .filter_map(|(b, _)| lanes.iter().position(|l| l.id == *b))
+                    .max()
+                    .map_or(0, |p| p + 1);
+                lanes.insert(at, builtin_lane(id));
+            }
+        }
+        // Custom actions: unique ids and a name.
+        let mut seen_actions = std::collections::HashSet::new();
+        for (n, act) in self.actions.iter_mut().enumerate() {
+            act.id = act.id.trim().to_string();
+            if act.id.is_empty() || seen_actions.contains(&act.id) || step::BUILTIN.contains(&act.id.as_str()) {
+                act.id = (n..).map(|i| format!("action-{i}")).find(|id| !seen_actions.contains(id)).unwrap();
+            }
+            seen_actions.insert(act.id.clone());
+            act.name = act.name.trim().to_string();
+            if act.name.is_empty() {
+                act.name = "Action".into();
+            }
+            act.url = act.url.trim().to_string();
+            act.secret_header = act.secret_header.trim().to_string();
+            if act.timeout_minutes == 0 {
+                act.timeout_minutes = 10;
+            }
+        }
+        // Steps: known actions only, and "from" names real lanes.
+        let lane_ids: Vec<String> = lanes.iter().map(|l| l.id.clone()).collect();
+        for l in lanes.iter_mut() {
+            l.actions.retain(|s| step::BUILTIN.contains(&s.action.as_str()) || seen_actions.contains(&s.action));
+            for s in l.actions.iter_mut() {
+                s.from.retain(|f| lane_ids.contains(f) && *f != l.id);
+                s.comment = s.comment.trim().to_string();
+            }
+        }
+        self.lanes = lanes;
+        let a = &mut self.automation;
+        for target in [&mut a.after_agent, &mut a.after_pass, &mut a.after_fail] {
+            if !self.lanes.iter().any(|l| l.id == *target) {
+                target.clear();
+            }
+        }
+        if a.max_rounds == 0 {
+            a.max_rounds = 1;
+        }
+    }
+
+    pub fn lane(&self, id: &str) -> Option<&Lane> {
+        self.lanes.iter().find(|l| l.id == id)
+    }
+
+    /// The lane that starts QA: the pipeline's lane after the agent when it
+    /// starts QA, else the first lane that does.
+    pub fn qa_lane(&self) -> String {
+        self.lane_with(&self.automation.after_agent, step::START_QA, "qa")
+    }
+
+    /// The lane where the implementation agent works.
+    pub fn agent_lane(&self) -> String {
+        self.lane_with(&self.automation.after_fail, step::START_AGENT, "inProgress")
+    }
+
+    fn lane_with(&self, first: &str, action: &str, fallback: &str) -> String {
+        self.lane(first)
+            .filter(|l| l.has(action))
+            .or_else(|| self.lanes.iter().find(|l| l.has(action)))
+            .map_or(fallback.to_string(), |l| l.id.clone())
+    }
+
+    pub fn action(&self, id: &str) -> Option<&CustomAction> {
+        self.actions.iter().find(|a| a.id == id)
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -267,6 +596,8 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> 
 pub enum Vault {
     Jira,
     GitLab,
+    /// The secret header value of a webhook action (by action id).
+    Action,
 }
 
 impl Vault {
@@ -274,12 +605,18 @@ impl Vault {
         match self {
             Vault::Jira => "handoff-jira",
             Vault::GitLab => "handoff-gitlab",
+            Vault::Action => "handoff-action",
         }
     }
-    fn file(self) -> PathBuf {
+    fn file(self, site: &str) -> PathBuf {
         app_config_dir().join(match self {
-            Vault::Jira => "jira-token",
-            Vault::GitLab => "gitlab-token",
+            Vault::Jira => "jira-token".to_string(),
+            Vault::GitLab => "gitlab-token".to_string(),
+            // One file per action; the id is letters, digits and dashes.
+            Vault::Action => format!(
+                "action-secret-{}",
+                site.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()
+            ),
         })
     }
 }
@@ -303,7 +640,7 @@ pub fn delete_token(site: &str) {
 }
 
 pub fn store_secret(v: Vault, site: &str, token: &str) -> anyhow::Result<()> {
-    let token_file = || v.file();
+    let token_file = || v.file(site);
     let keyring_ok = keyring::Entry::new(v.service(), &keyring_user(site))
         .and_then(|e| e.set_password(token))
         .is_ok();
@@ -322,7 +659,7 @@ pub fn store_secret(v: Vault, site: &str, token: &str) -> anyhow::Result<()> {
 }
 
 pub fn load_secret(v: Vault, site: &str) -> Option<String> {
-    let token_file = || v.file();
+    let token_file = || v.file(site);
     if site.is_empty() {
         return None;
     }
@@ -339,9 +676,82 @@ pub fn load_secret(v: Vault, site: &str) -> Option<String> {
 }
 
 pub fn delete_secret(v: Vault, site: &str) {
-    let token_file = || v.file();
+    let token_file = || v.file(site);
     if let Ok(e) = keyring::Entry::new(v.service(), &keyring_user(site)) {
         let _ = e.delete_credential();
     }
     let _ = std::fs::remove_file(token_file());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_become_lanes() {
+        let old = r#"{"statusColumns":{"In Review":"qa"},"qaLabel":"needs-qa",
+            "automation":{"moveToQa":true,"doneOnPass":false,"sendBackOnFail":true,"maxRounds":3,"openPrOnPass":true}}"#;
+        let mut cfg: Config = serde_json::from_str(old).unwrap();
+        cfg.migrate();
+        cfg.normalize();
+        let ids: Vec<_> = cfg.lanes.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["todo", "inProgress", "qa", "done"]);
+        let qa = cfg.lane("qa").unwrap();
+        assert_eq!(qa.statuses, ["in review"]);
+        assert_eq!(qa.label, "needs-qa");
+        assert!(cfg.lane("done").unwrap().has(step::OPEN_MR));
+        assert_eq!(cfg.automation.after_agent, "qa");
+        assert_eq!(cfg.automation.after_pass, "");
+        assert_eq!(cfg.automation.after_fail, "inProgress");
+        assert_eq!(cfg.automation.max_rounds, 3);
+        // The old fields are not written again.
+        let out = serde_json::to_string(&cfg).unwrap();
+        assert!(!out.contains("statusColumns") && !out.contains("moveToQa"));
+    }
+
+    #[test]
+    fn lanes_stay_valid() {
+        let mut cfg = Config::default();
+        cfg.lanes.retain(|l| l.id != "qa");
+        cfg.lanes.insert(1, Lane { name: "Blocked".into(), statuses: vec!["Blocked".into(), "Done".into()], ..Default::default() });
+        cfg.lanes[3].statuses = vec!["done".into()];
+        cfg.automation.after_pass = "gone".into();
+        cfg.normalize();
+        let ids: Vec<_> = cfg.lanes.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["todo", "lane-1", "inProgress", "qa", "done"]);
+        // A status belongs to the first lane that lists it.
+        assert_eq!(cfg.lane("lane-1").unwrap().statuses, ["blocked", "done"]);
+        assert!(cfg.lane("done").unwrap().statuses.is_empty());
+        assert_eq!(cfg.automation.after_pass, "");
+        assert_eq!(cfg.qa_lane(), "qa");
+        assert_eq!(cfg.agent_lane(), "inProgress");
+    }
+
+    #[test]
+    fn lane_steps() {
+        // A lane from the first lanes version: one action and a comment.
+        let v1 = r#"{"lanes":[{"id":"todo"},{"id":"inProgress","action":"startAgent"},{"id":"qa","action":"startQa","label":"agent-qa"},
+            {"id":"lane-1","name":"Blocked","action":"comment","comment":" Blocked. "},{"id":"done"}],
+            "actions":[{"id":"notes","name":"Release notes","kind":"agent"}]}"#;
+        let mut cfg: Config = serde_json::from_str(v1).unwrap();
+        cfg.migrate();
+        cfg.normalize();
+        let blocked = cfg.lane("lane-1").unwrap();
+        assert_eq!(blocked.actions, [LaneStep { action: "comment".into(), from: vec![], comment: "Blocked.".into() }]);
+        assert!(cfg.lane("qa").unwrap().has(step::START_QA));
+        // Steps with an unknown action go; "from" keeps real lanes only.
+        let done = cfg.lanes.iter_mut().find(|l| l.id == "done").unwrap();
+        done.actions = vec![
+            LaneStep { action: "notes".into(), from: vec!["qa".into(), "nowhere".into(), "done".into()], ..Default::default() },
+            LaneStep { action: "gone".into(), ..Default::default() },
+        ];
+        cfg.normalize();
+        let done = cfg.lane("done").unwrap();
+        assert_eq!(done.actions.len(), 1);
+        assert_eq!(done.actions[0].from, ["qa"]);
+        assert_eq!(done.steps_from("qa").len(), 1);
+        assert!(done.steps_from("inProgress").is_empty());
+        let out = serde_json::to_string(&cfg).unwrap();
+        assert!(!out.contains("\"action\":\"comment\",\"comment\":\" Blocked"));
+    }
 }

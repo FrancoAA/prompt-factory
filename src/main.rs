@@ -1,6 +1,7 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod config;
 mod engine;
 mod files;
@@ -9,7 +10,7 @@ mod jira;
 mod prompts;
 mod t3;
 
-use config::{BoardFilter, Column, Config};
+use config::{BoardFilter, Config};
 use engine::{DispatchRequest, Draft, S, Shared, Snapshot};
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -65,6 +66,10 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
             cur.filter.clone(),
             cur.remote_agents.clone(),
         );
+        // A deleted action's secret goes too.
+        for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
+            config::delete_secret(config::Vault::Action, &gone.id);
+        }
         *cur = config;
         cur.jira = jira;
         cur.gitlab = gitlab;
@@ -72,9 +77,6 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         cur.remote_agents = remote;
         if cur.jql.trim().is_empty() {
             cur.jql = config::default_jql();
-        }
-        if cur.automation.max_rounds == 0 {
-            cur.automation.max_rounds = 1;
         }
         // A template equal to the default is saved as "default".
         let same = |a: &str, b: &str| a.trim() == b.trim();
@@ -84,11 +86,7 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         if same(&cur.prompts.qa, prompts::DEFAULT_QA) {
             cur.prompts.qa.clear();
         }
-        cur.status_columns = cur
-            .status_columns
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), *v))
-            .collect();
+        cur.normalize();
         cur.save().map_err(err)?;
     }
     if jql_changed && sh.jira.lock().unwrap().is_some() {
@@ -246,7 +244,14 @@ async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: S
     let comments = jira.comments(&key, 5).await.unwrap_or_default();
     let branch = prompts::branch_name(&ticket.key, &ticket.summary);
     if kind == "qa" {
-        let findings = ["(Example) The empty state does not show when a filter hides all results.".to_string()];
+        let findings = [prompts::Finding {
+            text: "(Example) The empty state does not show when a filter hides all results.".into(),
+            severity: "blocker".into(),
+            requirement: "(Example) Show the empty state when there are no results.".into(),
+            evidence: "(Example) Filter by a label that no item has: the list is blank.".into(),
+            reply: "fixed".into(),
+            ..Default::default()
+        }];
         let ctx = prompts::QaContext {
             ticket: &ticket,
             comments: &comments,
@@ -256,6 +261,7 @@ async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: S
             impl_summary: "(Example) Added the change and a test. All tests pass.",
             round: 2,
             previous_findings: &findings,
+            last_reviewed: "(example SHA)",
             own_worktree_from: "",
         };
         let full = prompts::qa_prompt(&ctx, &template);
@@ -301,9 +307,71 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-async fn move_ticket(sh: State<'_, S>, key: String, column: Column) -> Res<Snapshot> {
-    engine::move_to(&sh, &key, column).await.map_err(err)?;
+async fn move_ticket(sh: State<'_, S>, key: String, lane: String) -> Res<Snapshot> {
+    engine::enter_lane(&sh, &key, &lane).await.map_err(err)?;
     Ok(sh.snapshot())
+}
+
+/// Runs a custom action for the ticket now (ticket panel ⋯ menu).
+#[tauri::command]
+fn run_action(sh: State<'_, S>, key: String, action: String) -> Res<Snapshot> {
+    actions::run_by_hand(&sh, &key, &action).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Saves the user's answers to a readiness check's questions (ticket panel).
+#[tauri::command]
+async fn answer_questions(
+    sh: State<'_, S>,
+    key: String,
+    run_id: String,
+    answers: Vec<String>,
+    check_again: bool,
+    to_jira: bool,
+) -> Res<Snapshot> {
+    actions::answer(&sh, &key, &run_id, answers, check_again, to_jira).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionInfo {
+    /// Placeholders for agent prompts, webhook bodies and comments.
+    placeholders: Vec<PlaceholderInfo>,
+    /// Environment variables of shell commands.
+    shell_vars: &'static [&'static str],
+    /// Actions that have a secret header value saved.
+    secrets: Vec<String>,
+}
+
+/// What Settings → Actions shows next to the editors.
+#[tauri::command]
+fn action_info(sh: State<'_, S>) -> ActionInfo {
+    let mut placeholders: Vec<PlaceholderInfo> = prompts::PLACEHOLDERS
+        .iter()
+        .filter(|p| !p.qa_only)
+        .map(|p| PlaceholderInfo { name: p.name, help: p.help, qa_only: false })
+        .collect();
+    placeholders.extend(actions::PLACEHOLDERS.iter().map(|(name, help)| PlaceholderInfo { name, help, qa_only: false }));
+    let secrets = sh
+        .config()
+        .actions
+        .iter()
+        .filter(|a| !a.secret_header.is_empty() && config::load_secret(config::Vault::Action, &a.id).is_some())
+        .map(|a| a.id.clone())
+        .collect();
+    ActionInfo { placeholders, shell_vars: actions::SHELL_VARS, secrets }
+}
+
+/// Saves (or, with an empty value, deletes) the secret header value of a webhook action.
+#[tauri::command]
+fn set_action_secret(id: String, value: String) -> Res<()> {
+    if value.trim().is_empty() {
+        config::delete_secret(config::Vault::Action, &id);
+        Ok(())
+    } else {
+        config::store_secret(config::Vault::Action, &id, value.trim()).map_err(err)
+    }
 }
 
 #[tauri::command]
@@ -315,6 +383,34 @@ async fn start_qa(sh: State<'_, S>, key: String) -> Res<Snapshot> {
 #[tauri::command]
 async fn retry_run(sh: State<'_, S>, key: String) -> Res<Snapshot> {
     engine::retry(&sh, &key).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The user dismisses a QA finding with a reason, or takes it back (no reason).
+#[tauri::command]
+fn dismiss_finding(sh: State<'_, S>, key: String, index: usize, reason: Option<String>) -> Res<Snapshot> {
+    engine::dismiss_finding(&sh, &key, index, reason).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Merge, rebase, merge train and more on the ticket's merge request.
+#[tauri::command]
+async fn mr_action(sh: State<'_, S>, key: String, action: String) -> Res<Snapshot> {
+    engine::mr_action(&sh, &key, &action).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The developer agent fixes the merge request's pipeline or conflicts.
+#[tauri::command]
+async fn fix_mr(sh: State<'_, S>, key: String, what: String) -> Res<Snapshot> {
+    engine::fix_mr(&sh, &key, &what).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The user says the ticket is done: no more QA rounds.
+#[tauri::command]
+async fn mark_done(sh: State<'_, S>, key: String) -> Res<Snapshot> {
+    engine::mark_done(&sh, &key).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -426,10 +522,38 @@ async fn unlink_environment(sh: State<'_, S>, id: String) -> Res<String> {
 
 #[tauri::command]
 fn open_url(app: tauri::AppHandle, url: String) -> Res<()> {
+    // A T3 thread link from an agent: open it through T3's hosted link.
+    let url = if url.contains("t3-thread://") {
+        engine::thread_url(&url, "", "")
+    } else {
+        url
+    };
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only web links can be opened.".into());
     }
+    // A T3 thread: open it in the T3 Code app. The web link is the fallback
+    // when no app takes the t3code:// scheme.
+    if let Some(link) = engine::thread_app_link(&url)
+        && t3_app_takes_links()
+        && app.opener().open_url(link, None::<&str>).is_ok()
+    {
+        return Ok(());
+    }
     app.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+/// True when an app takes `t3code://` links. The opener only starts the
+/// system launcher, so it cannot tell when no app takes the link. On Linux
+/// ask xdg-mime; elsewhere the T3 Code app registers the scheme when installed.
+fn t3_app_takes_links() -> bool {
+    if cfg!(target_os = "linux") {
+        std::process::Command::new("xdg-mime")
+            .args(["query", "default", "x-scheme-handler/t3code"])
+            .output()
+            .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    } else {
+        true
+    }
 }
 
 /// Opens a local folder (an agent's worktree) in the file manager.
@@ -529,8 +653,16 @@ fn main() {
             dispatch,
             answer_agent,
             move_ticket,
+            run_action,
+            answer_questions,
+            action_info,
+            set_action_secret,
             start_qa,
             retry_run,
+            mark_done,
+            dismiss_finding,
+            mr_action,
+            fix_mr,
             forget_run,
             set_filter,
             connect_gitlab,
