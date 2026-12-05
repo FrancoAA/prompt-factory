@@ -487,7 +487,9 @@ impl Shared {
     }
 
     pub fn emit(&self) {
-        let _ = self.app.emit("snapshot", self.snapshot());
+        let snap = self.snapshot();
+        crate::web::publish(&snap);
+        let _ = self.app.emit("snapshot", snap);
     }
 
     fn save_runs(&self) {
@@ -1159,7 +1161,7 @@ pub async fn draft(sh: &S, key: &str) -> Result<Draft> {
     let jira = sh.jira()?;
     let ticket = jira.issue(key).await?;
     let comments = jira.comments(key, 5).await.unwrap_or_default();
-    let branch = prompts::branch_name(&ticket.key, &ticket.summary);
+    let branch = prompts::branch_name(&sh.config().git.branch_prefix, &ticket.key, &ticket.summary);
     Ok(Draft {
         prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
             + &prompts::earlier_findings(&earlier_findings(sh, key))
@@ -1306,7 +1308,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let message = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &wanted)
+            prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
         );
         let prompt = prompts::remote_implement(
             &prompts::Remote {
@@ -1379,7 +1381,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &branch)
+            prompts::workflow_in_project(&req.key, &branch, sh.config().git.attribution)
         );
         let target = TurnTarget::Start {
             project_id: project.id.clone(),
@@ -1420,7 +1422,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
-            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted)
+            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution)
         );
         let target = TurnTarget::Start {
             project_id: no_project,
@@ -1766,7 +1768,7 @@ pub fn thread_app_link(url: &str) -> Option<String> {
 }
 
 /// JavaScript's `encodeURIComponent`, which T3 uses for link segments.
-fn uri_component(s: &str) -> String {
+pub fn uri_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
@@ -2313,10 +2315,10 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             .filter(|b| !b.is_empty())
             .unwrap_or(run.branch.clone());
         let text = if by_user {
-            prompts::jira_done_comment(run.round, &branch, &notes, &impl_link)
+            prompts::jira_done_comment(cfg.git.attribution, run.round, &branch, &notes, &impl_link)
         } else {
             let qa_link = sh.get_run(key).and_then(|r| r.qa_thread.map(|t| t.link)).unwrap_or_default();
-            prompts::jira_pass_comment(run.round, &branch, summary, &impl_link, &qa_link)
+            prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
         };
         if let Err(e) = jira.add_comment(key, &text).await {
             sh.update(key, |r| {
@@ -2606,11 +2608,14 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         if !qa_summary.trim().is_empty() {
             desc.push_str(&format!("**QA (round {}):** {}\n\n", run.round, qa_summary.trim()));
         }
-        desc.push_str("_Opened by Handoff._");
+        if sh.config().git.attribution {
+            desc.push_str("_Opened by Handoff._");
+        }
+        let desc = desc.trim_end();
         // Before QA passes, a draft: it becomes ready after the pass.
         let draft = sh.get_run(key).is_some_and(|r| r.phase != Phase::Passed);
         let title = format!("{}{key}: {summary}", if draft { "Draft: " } else { "" });
-        let mr = gl.create_mr(&project, &pushed, &target, &title, &desc).await?;
+        let mr = gl.create_mr(&project, &pushed, &target, &title, desc).await?;
         Ok((gl.refresh(&mr).await.unwrap_or(mr), true))
     }
     .await;
@@ -2631,7 +2636,8 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 .detail = mr.web_url.clone();
             });
             if created && let Ok(jira) = sh.jira() {
-                let text = format!("Merge request (Handoff): {}", mr.web_url);
+                let credit = if sh.config().git.attribution { " (Handoff)" } else { "" };
+                let text = format!("Merge request{credit}: {}", mr.web_url);
                 if let Err(e) = jira.add_comment(key, &text).await {
                     sh.update(key, |r| {
                         r.event("error", "Could not add the MR link to Jira").detail = e.to_string();

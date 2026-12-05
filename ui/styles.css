@@ -503,6 +503,11 @@ body.resizing .drawer { animation: none; }
 .d-missing { margin: 6px 0 6px; padding-left: 18px; display: grid; gap: 3px; }
 .toast .t-act { margin-top: 8px; align-self: flex-start; }
 .check-help { margin: -4px 0 0 26px; }
+.help.after-check { margin: 6px 0 0 26px; }
+.web-urls { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.web-urls li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.web-urls .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gap-top-sm { margin-top: 6px; }
 .findings { max-height: 32vh; overflow: auto; margin: 10px 0 0 24px; padding-left: 18px; display: grid; gap: 8px; color: var(--text); font-size: 13px; line-height: 1.5; user-select: text; overflow-wrap: anywhere; }
 .state-details { margin: 4px 0 0 24px; font-size: 12px; color: var(--text-muted); }
 .state-details summary { cursor: pointer; width: fit-content; }
@@ -872,6 +877,15 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .modal .row2, .modal .row2.grid3, .modal .row3 { grid-template-columns: minmax(0, 1fr); }
   .settings { grid-template-columns: minmax(0, 1fr); height: auto; }
   .side { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .tb-info { overflow: hidden; }
+}
+/* Phones (web access): the title goes, so the needs-you count and the search both fit. */
+@media (max-width: 480px) {
+  .topbar, .filterbar { padding-left: 12px; padding-right: 12px; }
+  .topbar { gap: 8px; }
+  .topbar h1, .topbar .sep { display: none; }
+  .tb-search { width: 128px; }
+  .web-urls li { flex-wrap: wrap; }
 }
 #d-offline:empty { display: none; }
 

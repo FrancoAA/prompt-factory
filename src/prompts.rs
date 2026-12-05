@@ -711,14 +711,25 @@ pub fn implement_brief(t: &Ticket, comments: &[Comment], template: &str) -> Stri
     s
 }
 
+/// The commit rule for the implementation agent. Without attribution, it
+/// also forbids credit lines, in this turn and in the later fix turns.
+fn commit_rule(key: &str, attribution: bool) -> String {
+    let mut s = format!("- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n");
+    if !attribution {
+        s.push_str("- Do not add attribution to commit messages or pull request text: no `Co-Authored-By` trailers, no \"Generated with\" lines and no agent or tool names. This rule also applies to all later commits in this thread.\n");
+    }
+    s
+}
+
 /// Rules when the user chose the T3 project: T3 already made the worktree.
-pub fn workflow_in_project(key: &str, branch: &str) -> String {
+pub fn workflow_in_project(key: &str, branch: &str, attribution: bool) -> String {
     format!(
         "\n## Branch, commits and report\n\
 - You are in a new git worktree on branch `{branch}`. Make all changes on this branch.\n\
-- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n\n\
+{}\n\
 Report `done` when the work is committed, or `needs_input` with your question. \
-Fill `repository`, `worktree`, `branch` and `base_branch` in the report.\n"
+Fill `repository`, `worktree`, `branch` and `base_branch` in the report.\n",
+        commit_rule(key, attribution)
     )
 }
 
@@ -728,6 +739,7 @@ pub fn workflow_find_repo(
     project_key: &str,
     project_name: &str,
     branch: &str,
+    attribution: bool,
 ) -> String {
     format!(
         "\n## Find the repository\n\
@@ -740,9 +752,10 @@ You start in an empty scratch folder. The ticket does not say which repository i
   `git -C <repo> fetch --quiet` (only if it has a remote), then `git -C <repo> worktree add <scratch folder>/<repo name> -b {branch} <base>`.\n\
   Use the default branch as `<base>` (for example `origin/main` when there is a remote, else `main`). If the branch exists, add `-2`, `-3` and so on.\n\
 - Make all changes in that worktree.\n\
-- Commit all your work on the branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n\n\
+{}\n\
 Report `done` when the work is committed, or `needs_input` with your question. \
-Always fill `repository`, `worktree`, `branch` and `base_branch` once you know them.\n"
+Always fill `repository`, `worktree`, `branch` and `base_branch` once you know them.\n",
+        commit_rule(key, attribution)
     )
 }
 
@@ -1022,6 +1035,7 @@ pub fn pr_message(key: &str) -> String {
 }
 
 pub fn jira_pass_comment(
+    credit: bool,
     round: u32,
     branch: &str,
     qa_summary: &str,
@@ -1029,7 +1043,8 @@ pub fn jira_pass_comment(
     qa_link: &str,
 ) -> String {
     let mut s = format!(
-        "QA passed (Handoff, round {round}).\n\n{}\n\nBranch: {branch}",
+        "QA passed ({}round {round}).\n\n{}\n\nBranch: {branch}",
+        if credit { "Handoff, " } else { "" },
         qa_summary.trim()
     );
     if !impl_link.is_empty() {
@@ -1042,8 +1057,11 @@ pub fn jira_pass_comment(
 }
 
 /// The Jira comment when the user marks a ticket done in Handoff.
-pub fn jira_done_comment(round: u32, branch: &str, notes: &[String], impl_link: &str) -> String {
-    let mut s = format!("Marked done by hand in Handoff after {round} QA round(s).\n\nBranch: {branch}");
+pub fn jira_done_comment(credit: bool, round: u32, branch: &str, notes: &[String], impl_link: &str) -> String {
+    let mut s = format!(
+        "Marked done by hand{} after {round} QA round(s).\n\nBranch: {branch}",
+        if credit { " in Handoff" } else { "" }
+    );
     if !impl_link.is_empty() {
         s.push_str(&format!("\nImplementation thread: {impl_link}"));
     }
@@ -1056,7 +1074,26 @@ pub fn jira_done_comment(round: u32, branch: &str, notes: &[String], impl_link: 
     s
 }
 
-pub fn branch_name(key: &str, summary: &str) -> String {
+/// A branch prefix that git accepts. Characters git does not allow become
+/// `-`. A prefix that ends in a letter or digit gets a `/`, so `jdoe` gives
+/// `jdoe/pay-12-…`.
+pub fn clean_prefix(prefix: &str) -> String {
+    let mut p = String::new();
+    for ch in prefix.trim().chars() {
+        let c = if ch.is_ascii_alphanumeric() || "-_./".contains(ch) { ch } else { '-' };
+        if (c == '/' && p.ends_with('/')) || (c == '.' && p.ends_with('.')) {
+            continue;
+        }
+        p.push(c);
+    }
+    let mut p = p.trim_start_matches(['/', '.', '-']).replace("/.", "/");
+    if p.ends_with(|c: char| c.is_ascii_alphanumeric()) {
+        p.push('/');
+    }
+    p
+}
+
+pub fn branch_name(prefix: &str, key: &str, summary: &str) -> String {
     let mut slug = String::new();
     for ch in summary.to_lowercase().chars() {
         if ch.is_ascii_alphanumeric() {
@@ -1070,10 +1107,11 @@ pub fn branch_name(key: &str, summary: &str) -> String {
     }
     let slug = slug.trim_matches('-');
     let key = key.to_lowercase();
+    let prefix = clean_prefix(prefix);
     if slug.is_empty() {
-        format!("handoff/{key}")
+        format!("{prefix}{key}")
     } else {
-        format!("handoff/{key}-{slug}")
+        format!("{prefix}{key}-{slug}")
     }
 }
 
@@ -1201,7 +1239,10 @@ mod tests {
         let c = implement_brief(&t, &[], "{{summary}}: {{description}}");
         assert_eq!(c, "Retry webhooks: Retry 3 times.\n");
         // The fixed rules are not in the template any more.
-        assert!(workflow_find_repo("PAY-7", "PAY", "Payments", "b").contains("## Branch, commits and report"));
+        let w = workflow_find_repo("PAY-7", "PAY", "Payments", "b", false);
+        assert!(w.contains("## Branch, commits and report") && w.contains("Co-Authored-By") && !w.contains("\n\n\n"));
+        let w = workflow_in_project("PAY-7", "b", true);
+        assert!(w.contains("Start the commit message with \"PAY-7: \"") && !w.contains("Co-Authored-By"));
     }
 
     #[test]
@@ -1237,9 +1278,21 @@ mod tests {
     #[test]
     fn branch_names() {
         assert_eq!(
-            branch_name("PAY-12", "Fix: refund — retries (twice)!"),
+            branch_name("handoff/", "PAY-12", "Fix: refund — retries (twice)!"),
             "handoff/pay-12-fix-refund-retries-twice"
         );
-        assert_eq!(branch_name("X-1", "!!!"), "handoff/x-1");
+        assert_eq!(branch_name("handoff/", "X-1", "!!!"), "handoff/x-1");
+        assert_eq!(branch_name("", "X-1", "Go"), "x-1-go");
+        assert_eq!(branch_name(" jdoe ", "X-1", "Go"), "jdoe/x-1-go");
+        assert_eq!(branch_name("feat-", "X-1", "Go"), "feat-x-1-go");
+        assert_eq!(branch_name("/a b//c..d~", "X-1", "Go"), "a-b/c.d-x-1-go");
+    }
+
+    #[test]
+    fn credit_lines_follow_the_setting() {
+        assert!(jira_pass_comment(true, 1, "b", "ok", "", "").starts_with("QA passed (Handoff, round 1)."));
+        assert!(jira_pass_comment(false, 1, "b", "ok", "", "").starts_with("QA passed (round 1)."));
+        assert!(jira_done_comment(true, 2, "b", &[], "").starts_with("Marked done by hand in Handoff after 2"));
+        assert!(jira_done_comment(false, 2, "b", &[], "").starts_with("Marked done by hand after 2"));
     }
 }

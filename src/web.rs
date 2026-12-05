@@ -1,0 +1,506 @@
+//! Web access (Settings → Web access): serves the board to browsers.
+//!
+//! The browser gets the same UI as the window. `POST /api/invoke/<command>`
+//! runs the same command functions as the window (see `web_invoke` in
+//! main.rs), and `GET /api/events` streams each snapshot as a server-sent
+//! event. Jira files come from `/files/<id>`.
+//!
+//! The page gives full control of Handoff, so each request needs the access
+//! token. The access link (`/?token=…`) puts it in an HttpOnly cookie. POST
+//! requests from other origins are refused. A new token signs out all browsers.
+
+use crate::config::{self, Vault};
+use crate::engine::{S, Snapshot};
+use axum::{
+    Form, Json, Router,
+    body::{Body, Bytes},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot, watch};
+
+const COOKIE: &str = "handoff_web";
+/// The keyring entry of the token.
+const TOKEN_ID: &str = "access";
+
+static TOKEN: Mutex<String> = Mutex::new(String::new());
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+/// One start or stop at a time.
+static APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Running {
+    addr: SocketAddr,
+    stop: oneshot::Sender<()>,
+}
+
+/// Snapshots for the open event streams, as JSON.
+fn events() -> &'static broadcast::Sender<Arc<str>> {
+    static EVENTS: OnceLock<broadcast::Sender<Arc<str>>> = OnceLock::new();
+    EVENTS.get_or_init(|| broadcast::channel(16).0)
+}
+
+/// Goes up when the server stops or the token changes: open event streams end.
+fn epoch() -> &'static watch::Sender<u64> {
+    static EPOCH: OnceLock<watch::Sender<u64>> = OnceLock::new();
+    EPOCH.get_or_init(|| watch::channel(0).0)
+}
+
+/// Sends a snapshot to the open browsers. Does nothing when none is open.
+pub fn publish(snap: &Snapshot) {
+    let tx = events();
+    if tx.receiver_count() > 0
+        && let Ok(s) = serde_json::to_string(snap)
+    {
+        let _ = tx.send(s.into());
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebStatus {
+    pub enabled: bool,
+    pub address: String,
+    pub port: u16,
+    pub running: bool,
+    /// Why the server did not start. Empty when it runs or is off.
+    pub error: String,
+    /// Addresses to open, without the token.
+    pub urls: Vec<String>,
+    pub token: String,
+    /// Open browser pages (event streams).
+    pub clients: usize,
+}
+
+pub fn status(sh: &S) -> WebStatus {
+    let w = sh.config().web;
+    let addr = RUNNING.lock().unwrap().as_ref().map(|r| r.addr);
+    WebStatus {
+        enabled: w.enabled,
+        address: w.address,
+        port: w.port,
+        running: addr.is_some(),
+        error: LAST_ERROR.lock().unwrap().clone(),
+        urls: addr.map(urls).unwrap_or_default(),
+        token: if addr.is_some() { token() } else { String::new() },
+        clients: CLIENTS.load(Ordering::Relaxed),
+    }
+}
+
+/// The addresses where other computers find the server.
+fn urls(addr: SocketAddr) -> Vec<String> {
+    let port = addr.port();
+    if !addr.ip().is_unspecified() {
+        return vec![format!("http://{}/", SocketAddr::new(addr.ip(), port))];
+    }
+    // The address of the default route, and of Tailscale when it has a route.
+    // A UDP connect sends no packet; it only picks the local address.
+    let mut ips: Vec<IpAddr> = vec![];
+    for probe in ["192.0.2.1:9", "100.100.100.100:53"] {
+        let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect(probe).and_then(|_| s.local_addr()))
+            .map(|a| a.ip());
+        if let Ok(ip) = ip
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    let mut out: Vec<String> = ips.into_iter().map(|ip| format!("http://{}/", SocketAddr::new(ip, port))).collect();
+    out.push(format!("http://127.0.0.1:{port}/"));
+    out
+}
+
+fn token() -> String {
+    TOKEN.lock().unwrap().clone()
+}
+
+fn load_or_make_token() -> anyhow::Result<()> {
+    if let Some(t) = config::load_secret(Vault::Web, TOKEN_ID) {
+        *TOKEN.lock().unwrap() = t;
+        return Ok(());
+    }
+    new_token()
+}
+
+/// Makes a new access token. Browsers with the old one must sign in again.
+pub fn new_token() -> anyhow::Result<()> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("No random numbers: {e}"))?;
+    let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    config::store_secret(Vault::Web, TOKEN_ID, &t)?;
+    *TOKEN.lock().unwrap() = t;
+    epoch().send_modify(|e| *e += 1);
+    Ok(())
+}
+
+/// Starts, stops or moves the server to match Settings → Web access.
+pub async fn apply(sh: &S) {
+    let _one = APPLY.lock().await;
+    let old = RUNNING.lock().unwrap().take();
+    if let Some(r) = old {
+        let _ = r.stop.send(());
+    }
+    epoch().send_modify(|e| *e += 1);
+    LAST_ERROR.lock().unwrap().clear();
+    let w = sh.config().web;
+    if !w.enabled {
+        return;
+    }
+    let fail = |e: String| *LAST_ERROR.lock().unwrap() = e;
+    if let Err(e) = load_or_make_token() {
+        return fail(format!("Could not save the access token: {e}"));
+    }
+    let Ok(ip) = w.address.parse::<IpAddr>() else {
+        return fail(format!("{} is not an IP address.", w.address));
+    };
+    let addr = SocketAddr::new(ip, w.port);
+    // The old server can need a moment to free the port.
+    let mut tries = 0;
+    let listener = loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => break l,
+            Err(_) if tries < 10 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            Err(e) => return fail(format!("Could not listen on {addr}: {e}")),
+        }
+    };
+    let (stop, stopped) = oneshot::channel();
+    let app = router(sh.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await;
+    });
+    *RUNNING.lock().unwrap() = Some(Running { addr, stop });
+}
+
+fn router(sh: S) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/login", post(login))
+        .route("/api/events", get(stream))
+        .route("/api/invoke/{cmd}", post(invoke))
+        .route("/files/{id}", get(image))
+        .route("/files/{id}/{kind}", get(file))
+        .fallback(get(asset))
+        .layer(middleware::from_fn(guard))
+        .with_state(sh)
+}
+
+/// Same length and same bytes, in a time that does not depend on where they differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn signed_in(h: &HeaderMap) -> bool {
+    let t = token();
+    !t.is_empty()
+        && h.get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+            .any(|v| same(v, &t))
+}
+
+/// A POST must come from a page of this server (or have no Origin, as from curl).
+fn same_origin(h: &HeaderMap) -> bool {
+    let Some(origin) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    !host.is_empty() && (origin == format!("http://{host}") || origin == format!("https://{host}"))
+}
+
+/// Sign-in, origin check and security headers for every request.
+async fn guard(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let open = path == "/" || path == "/login";
+    if req.method() == Method::POST && !same_origin(req.headers()) {
+        return (StatusCode::FORBIDDEN, "Requests from other sites are not allowed.").into_response();
+    }
+    let mut res = if !open && !signed_in(req.headers()) {
+        if path.starts_with("/api/") || path.starts_with("/files/") {
+            (StatusCode::UNAUTHORIZED, Json("Sign in again.")).into_response()
+        } else {
+            (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response()
+        }
+    } else {
+        next.run(req).await
+    };
+    let h = res.headers_mut();
+    let set = |h: &mut HeaderMap, k: header::HeaderName, v: &'static str| {
+        h.entry(k).or_insert(HeaderValue::from_static(v));
+    };
+    set(h, header::X_FRAME_OPTIONS, "DENY");
+    set(h, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(h, header::REFERRER_POLICY, "no-referrer");
+    set(h, header::CACHE_CONTROL, "no-store");
+    set(
+        h,
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'",
+    );
+    res
+}
+
+fn set_cookie() -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, "/".to_string()),
+            (
+                header::SET_COOKIE,
+                format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", token()),
+            ),
+        ],
+    )
+        .into_response()
+}
+
+async fn index(Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    if let Some(t) = q.get("token") {
+        let good = token();
+        if !good.is_empty() && same(t.trim(), &good) {
+            // The redirect takes the token out of the address bar.
+            return set_cookie();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        return login_page("This access link is not valid any more. Copy a new one from Handoff → Settings → Web access.");
+    }
+    if signed_in(&headers) {
+        return asset_named("index.html");
+    }
+    login_page("")
+}
+
+#[derive(serde::Deserialize)]
+struct Login {
+    token: String,
+}
+
+async fn login(Form(f): Form<Login>) -> Response {
+    let good = token();
+    let t = f.token.trim();
+    // A pasted access link works too.
+    let t = t.rsplit_once("token=").map(|(_, t)| t).unwrap_or(t);
+    if !good.is_empty() && same(t, &good) {
+        return set_cookie();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    login_page("That token is not correct.")
+}
+
+fn login_page(error: &str) -> Response {
+    let error = if error.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"err\" role=\"alert\">{}</p>", html_escape(error))
+    };
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handoff</title><style>
+:root {{ --bg:#f6f6f7; --card:#fff; --text:#18181b; --muted:#6b6b75; --line:#e2e2e6; --accent:#3b5bdb; --err:#c92a2a; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#111113; --card:#1a1a1d; --text:#ececef; --muted:#9a9aa3; --line:#2c2c31; --accent:#7c93f5; --err:#ff8787; }} }}
+* {{ box-sizing:border-box; }}
+body {{ margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; background:var(--bg); color:var(--text); font:14px/1.5 system-ui, sans-serif; }}
+main {{ width:100%; max-width:380px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px; }}
+.mark {{ display:inline-grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--accent); color:#fff; font-weight:700; }}
+h1 {{ font-size:18px; margin:14px 0 4px; }} p {{ margin:0 0 16px; color:var(--muted); }}
+label {{ display:block; font-weight:600; font-size:13px; margin-bottom:6px; }}
+input {{ width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:13px ui-monospace, monospace; }}
+button {{ margin-top:14px; width:100%; padding:9px; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:600; font-size:14px; cursor:pointer; }}
+.err {{ color:var(--err); margin:12px 0 0; }}
+</style></head><body><main>
+<span class="mark" aria-hidden="true">H</span>
+<h1>Sign in to Handoff</h1>
+<p>Open the access link from Handoff → Settings → Web access, or paste the link or its token here.</p>
+<form method="post" action="/login"><label for="t">Access link or token</label>
+<input id="t" name="token" type="password" autocomplete="off" autofocus required>
+<button type="submit">Sign in</button></form>{error}
+</main></body></html>"#
+    );
+    let code = if error.is_empty() { StatusCode::OK } else { StatusCode::UNAUTHORIZED };
+    (code, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Counts the open event streams.
+struct Client;
+impl Client {
+    fn new() -> Self {
+        CLIENTS.fetch_add(1, Ordering::Relaxed);
+        Client
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn stream() -> impl IntoResponse {
+    let rx = events().subscribe();
+    let mut ep = epoch().subscribe();
+    ep.mark_unchanged();
+    let s = futures_util::stream::unfold((rx, ep, Client::new()), |(mut rx, mut ep, c)| async move {
+        loop {
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Ok(s) => {
+                        let e = Event::default().event("snapshot").data(&*s);
+                        return Some((Ok::<Event, Infallible>(e), (rx, ep, c)));
+                    }
+                    // A slow browser skips snapshots; the next one has all the state.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return None,
+                },
+                _ = ep.changed() => return None,
+            }
+        }
+    });
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+async fn invoke(State(sh): State<S>, Path(cmd): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+    // JSON only: a form on another site cannot send it without a CORS check.
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if !json {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, Json("Send JSON.")).into_response();
+    }
+    let args: serde_json::Value = if body.is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::BAD_REQUEST, Json(format!("Bad JSON: {e}"))).into_response(),
+        }
+    };
+    match crate::web_invoke(&sh.app, &cmd, args).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(e)).into_response(),
+    }
+}
+
+/// An image attachment, as `jira-file://` serves it in the window.
+async fn image(State(sh): State<S>, Path(id): Path<String>) -> Response {
+    let r = crate::files::respond(sh.jira(), &format!("/{id}")).await;
+    let (parts, body) = r.into_parts();
+    Response::from_parts(parts, Body::from(body))
+}
+
+/// `/files/<id>/thumb` (an image's thumbnail) or `/files/<id>/download` (any file).
+async fn file(State(sh): State<S>, Path((id, kind)): Path<(String, String)>) -> Response {
+    if kind == "thumb" {
+        let r = crate::files::respond(sh.jira(), &format!("/{id}/thumb")).await;
+        let (parts, body) = r.into_parts();
+        return Response::from_parts(parts, Body::from(body));
+    }
+    if kind != "download" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let copy = match sh.jira() {
+        Ok(j) => crate::files::local_copy(&j, &id).await,
+        Err(e) => Err(e),
+    };
+    let read = copy.and_then(|(path, _)| Ok((std::fs::read(&path)?, path)));
+    match read {
+        Ok((bytes, path)) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            (
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename*=UTF-8''{}", crate::engine::uri_component(&name)),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+/// The UI files, built into the binary.
+const FILES: &[(&str, &str, &[u8])] = &[
+    ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
+    ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+    ("theme.js", "text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
+    ("styles.css", "text/css; charset=utf-8", include_bytes!("../ui/styles.css")),
+    ("fonts/inter-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-wght-normal.woff2")),
+    ("fonts/inter-latin-ext-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-ext-wght-normal.woff2")),
+    ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/jetbrains-mono-latin-wght-normal.woff2")),
+    (
+        "fonts/jetbrains-mono-latin-ext-wght-normal.woff2",
+        "font/woff2",
+        include_bytes!("../ui/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"),
+    ),
+];
+
+fn asset_named(name: &str) -> Response {
+    match FILES.iter().find(|f| f.0 == name) {
+        Some((_, mime, bytes)) => ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *bytes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn asset(uri: Uri) -> Response {
+    asset_named(uri.path().trim_start_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_and_cookie_checks() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "10.0.0.5:7437".parse().unwrap());
+        assert!(same_origin(&h));
+        h.insert(header::ORIGIN, "http://10.0.0.5:7437".parse().unwrap());
+        assert!(same_origin(&h));
+        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(!same_origin(&h));
+
+        *TOKEN.lock().unwrap() = "abc123".into();
+        let mut h = HeaderMap::new();
+        assert!(!signed_in(&h));
+        h.insert(header::COOKIE, "x=1; handoff_web=abc12".parse().unwrap());
+        assert!(!signed_in(&h));
+        h.insert(header::COOKIE, "x=1; handoff_web=abc123".parse().unwrap());
+        assert!(signed_in(&h));
+        h.insert(header::COOKIE, "handoff_webx=abc123".parse().unwrap());
+        assert!(!signed_in(&h));
+        *TOKEN.lock().unwrap() = String::new();
+        h.insert(header::COOKIE, "handoff_web=".parse().unwrap());
+        assert!(!signed_in(&h));
+    }
+}

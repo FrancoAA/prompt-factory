@@ -89,7 +89,8 @@ pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check
     sh.emit();
     if to_jira && !pairs.is_empty() {
         let text = format!(
-            "Answers to the questions from {name} (given in Handoff):\n{}",
+            "Answers to the questions from {name}{}:\n{}",
+            if sh.config().git.attribution { " (given in Handoff)" } else { "" },
             pairs.iter().map(|(q, a)| format!("- {q}\n  {a}")).collect::<Vec<_>>().join("\n")
         );
         sh.jira()?.add_comment(key, &text).await?;
@@ -344,7 +345,8 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         } else {
             format!("\n\nInformation needed before the work can start:\n{}", missing.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n"))
         };
-        let text = format!("{} (Handoff action)\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
+        let credit = if sh.config().git.attribution { " (Handoff action)" } else { "" };
+        let text = format!("{}{credit}\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
         let res = match sh.jira() {
             Ok(j) => j.add_comment(key, &text).await,
             Err(e) => Err(e),

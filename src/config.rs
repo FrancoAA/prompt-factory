@@ -303,6 +303,41 @@ pub fn default_lanes() -> Vec<Lane> {
     BUILTIN_LANES.iter().map(|(id, _)| builtin_lane(id)).collect()
 }
 
+/// Settings → Web access: serve the board to browsers on the network.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebSettings {
+    pub enabled: bool,
+    /// `127.0.0.1` (this computer only) or `0.0.0.0` (all networks).
+    pub address: String,
+    pub port: u16,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        Self { enabled: false, address: "127.0.0.1".into(), port: 7437 }
+    }
+}
+
+/// Branch names and credit lines. Settings → Git.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GitSettings {
+    /// Put before each new agent branch name, for example `handoff/` or `jdoe/`.
+    /// Empty means no prefix.
+    pub branch_prefix: String,
+    /// Credit Handoff and the agents: "Handoff" in Jira comments and merge
+    /// requests, and the agents' own credit lines (Co-Authored-By trailers,
+    /// "Generated with" lines) in commits and pull requests. Off by default.
+    pub attribution: bool,
+}
+
+impl Default for GitSettings {
+    fn default() -> Self {
+        Self { branch_prefix: "handoff/".into(), attribution: false }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitLabConfig {
@@ -355,6 +390,8 @@ pub struct Config {
     pub last_mr_early: bool,
     pub filter: BoardFilter,
     pub gitlab: GitLabConfig,
+    pub git: GitSettings,
+    pub web: WebSettings,
     /// Harnesses chosen last time, by linked environment id.
     pub remote_agents: BTreeMap<String, RemoteAgents>,
     /// Prompt templates from Settings → Prompts.
@@ -387,6 +424,8 @@ impl Default for Config {
             last_mr_early: false,
             filter: BoardFilter::default(),
             gitlab: GitLabConfig::default(),
+            git: GitSettings::default(),
+            web: WebSettings::default(),
             remote_agents: BTreeMap::new(),
             prompts: PromptTemplates::default(),
         }
@@ -598,6 +637,8 @@ pub enum Vault {
     GitLab,
     /// The secret header value of a webhook action (by action id).
     Action,
+    /// The access token of the web server (Settings → Web access).
+    Web,
 }
 
 impl Vault {
@@ -606,12 +647,14 @@ impl Vault {
             Vault::Jira => "handoff-jira",
             Vault::GitLab => "handoff-gitlab",
             Vault::Action => "handoff-action",
+            Vault::Web => "handoff-web",
         }
     }
     fn file(self, site: &str) -> PathBuf {
         app_config_dir().join(match self {
             Vault::Jira => "jira-token".to_string(),
             Vault::GitLab => "gitlab-token".to_string(),
+            Vault::Web => "web-token".to_string(),
             // One file per action; the id is letters, digits and dashes.
             Vault::Action => format!(
                 "action-secret-{}",

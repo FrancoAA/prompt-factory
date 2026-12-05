@@ -1,7 +1,82 @@
 "use strict";
 
-const T = window.__TAURI__;
+/** True in a browser (Settings → Web access), false in the Handoff window. */
+const WEB = !window.__TAURI__;
+const T = window.__TAURI__ || webBridge();
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
+
+/**
+ * The browser's stand-in for Tauri: commands go to `/api/invoke/<command>`,
+ * snapshots come as server-sent events from `/api/events` (src/web.rs).
+ */
+function webBridge() {
+  const handlers = {};
+  let started = false;
+  let lost = false;
+  const fire = (name, payload) => (handlers[name] || []).forEach((f) => f({ payload }));
+  // Desktop-only commands: the browser does them itself, or cannot.
+  const local = {
+    set_attention: ({ count }) => void (document.title = count > 0 ? `(${count}) Handoff` : "Handoff"),
+    notify: () => {},
+    open_path: () => Promise.reject("Folders open only in the Handoff window, on the computer that runs Handoff."),
+  };
+  async function call(cmd, args) {
+    if (local[cmd]) return local[cmd](args || {});
+    let res;
+    try {
+      res = await fetch(`/api/invoke/${cmd}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args || {}),
+        credentials: "same-origin",
+      });
+    } catch (_) {
+      throw "Handoff does not answer. Make sure that it runs on its computer.";
+    }
+    if (res.status === 401) {
+      location.reload();
+      throw "Sign in again.";
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw typeof data === "string" ? data : `Handoff answered with error ${res.status}.`;
+    return data;
+  }
+  function connect() {
+    const es = new EventSource("/api/events");
+    es.addEventListener("snapshot", (e) => fire("snapshot", JSON.parse(e.data)));
+    es.onopen = () => {
+      if (!lost) return;
+      lost = false;
+      toast("Connected to Handoff again", "", "good");
+      call("get_state").then((s) => fire("snapshot", s)).catch(() => {});
+    };
+    es.onerror = () => {
+      if (!lost) {
+        lost = true;
+        toast("Lost the connection to Handoff", "The page tries again. The Handoff window must stay open.", "warn");
+      }
+      // A stream that the server ended (stop, new token) does not come back by itself.
+      if (es.readyState !== EventSource.CLOSED) return;
+      setTimeout(async () => {
+        const r = await fetch("/api/invoke/get_state", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => null);
+        if (r && r.status === 401) location.reload();
+        else connect();
+      }, 3000);
+    };
+  }
+  return {
+    core: { invoke: call },
+    event: {
+      listen: async (name, f) => {
+        (handlers[name] ||= []).push(f);
+        if (name === "snapshot" && !started) {
+          started = true;
+          connect();
+        }
+      },
+    },
+  };
+}
 
 // Board lanes come from Settings → Board. The four built-in lanes always exist;
 // this list is only the fallback before the first snapshot.
@@ -132,6 +207,7 @@ const ICONS = {
   list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
   sliders: '<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>',
   columns: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
@@ -277,6 +353,21 @@ function modelName(provider, slug, list) {
 }
 async function openUrl(url) {
   if (!url) return;
+  if (WEB) {
+    // Open the tab now, while the click still allows a new window.
+    const w = window.open("", "_blank");
+    try {
+      const to = await invoke("resolve_link", { url });
+      if (w) {
+        w.opener = null;
+        w.location.href = to;
+      } else window.open(to, "_blank", "noopener");
+    } catch (e) {
+      w?.close();
+      toast("Could not open the link", e, "error");
+    }
+    return;
+  }
   try {
     await invoke("open_url", { url });
   } catch (e) {
@@ -2174,7 +2265,7 @@ function ticketTab(t, r) {
 // ------------------------------------------------------------ Jira details: comments and attachments
 
 /** Jira files need the Jira credentials, so the backend serves them (src/files.rs). */
-const FILE_ORIGIN = /Windows|Android/.test(navigator.userAgent) ? "http://jira-file.localhost" : "jira-file://localhost";
+const FILE_ORIGIN = WEB ? "/files" : /Windows|Android/.test(navigator.userAgent) ? "http://jira-file.localhost" : "jira-file://localhost";
 const fileUrl = (id, thumb = false) => `${FILE_ORIGIN}/${encodeURIComponent(id)}${thumb ? "/thumb" : ""}`;
 const isImage = (a) => /^image\//.test(a.mimeType || "");
 function fileSize(n) {
@@ -2465,6 +2556,16 @@ function openAttachment(key, id) {
   return openFile(id, a?.filename || "the attachment");
 }
 async function openFile(id, name) {
+  if (WEB) {
+    // The browser downloads the file; it does not open it in an app here.
+    const a = document.createElement("a");
+    a.href = `/files/${encodeURIComponent(id)}/download`;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
   try {
     const how = await invoke("open_attachment", { id });
     if (how === "folder") toast(`Opened the folder of ${name}`, "This type of file can run code, so Handoff does not open it.", "warn");
@@ -3367,7 +3468,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
-        <button data-tab="environments">${ic("server")}Environments</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>
+        <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="about">${ic("info")}About</button>
       </div>
       <div class="smain" id="s-main"></div>
@@ -3534,7 +3635,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     $("#s-copy-info", main).onclick = () => copyText(summary, "Build information copied");
     main.querySelectorAll("[data-copy-path]").forEach((b) => (b.onclick = () => copyText(b.dataset.copyPath, "Path copied")));
     main.querySelectorAll("[data-open-path]").forEach(
-      (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch(() => toast("Could not open the folder", "It does not exist yet.", "warn")))
+      (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch((e) => toast("Could not open the folder", WEB ? e : "It does not exist yet.", "warn")))
     );
   }
 
@@ -3545,7 +3646,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
     });
     // Environments and GitLab act at once (Link, Connect); they have nothing to save.
-    const instant = name === "environments" || name === "gitlab" || name === "about";
+    const instant = name === "environments" || name === "gitlab" || name === "web" || name === "about";
     $("#s-save", modal).classList.toggle("hidden", instant);
     $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
     $("#s-note", modal).textContent = instant && name !== "about" ? "Changes on this page apply at once." : "";
@@ -3585,6 +3686,10 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       await showActions();
     } else if (name === "environments") {
       await showEnvironments();
+    } else if (name === "git") {
+      showGit();
+    } else if (name === "web") {
+      await showWeb();
     } else if (name === "gitlab") {
       showGitLab();
     }
@@ -4090,6 +4195,87 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
   }
 
+  /** Settings → Web access: serve the board to browsers. Applies at once. Not shown in a browser. */
+  async function showWeb() {
+    let st = await invoke("web_status");
+    const ADDR = { "127.0.0.1": "This computer only", "0.0.0.0": "All networks of this computer" };
+    const render = (err = "") => {
+      if (tab !== "web") return;
+      const addrOpts = { ...ADDR, ...(ADDR[st.address] ? {} : { [st.address]: st.address }) };
+      const link = (u) => `${u}?token=${st.token}`;
+      let state;
+      if (st.running) {
+        state = `<div><h3>Open it in a browser</h3><p class="d">${st.clients === 1 ? "1 browser page is open." : `${st.clients} browser pages are open.`} The access link signs the browser in once; then the plain address works.</p>
+          <ul class="web-urls">${st.urls
+            .map(
+              (u) => `<li><span class="mono">${esc(u)}</span><button class="btn outline sm" data-web-copy="${esc(link(u))}">${ic("copy")}Copy access link</button></li>`
+            )
+            .join("")}</ul>
+          <div class="gap-top"><button class="btn outline sm" id="w-token">${ic("rotate")}New token</button></div>
+          <p class="help gap-top-sm">A new token signs out all browsers. Use it when a link went to the wrong person.</p></div>`;
+      } else if (st.enabled && st.error) {
+        state = `<div class="alert error">${ic("alert")}<div class="alert-body"><b>The web server did not start</b>${esc(st.error)}</div></div>`;
+      } else state = "";
+      main.innerHTML = `
+        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or on a phone. The browser talks to this window, so the Handoff window must stay open.</p>
+          <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here: start agents, run your shell actions, comment in Jira and merge in GitLab. The connection is plain HTTP. Use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS proxy.</div></div></div>
+        <div class="stack">
+          <label class="check"><input type="checkbox" id="w-on" ${st.enabled ? "checked" : ""}><span>Serve the board to browsers</span></label>
+          <div class="row2">
+            <div class="field"><label for="w-addr">Who can connect</label><select class="input" id="w-addr">${Object.entries(addrOpts)
+              .map(([v, l]) => `<option value="${esc(v)}" ${v === st.address ? "selected" : ""}>${esc(l)}</option>`)
+              .join("")}</select></div>
+            <div class="field"><label for="w-port">Port</label><input class="input mono" id="w-port" type="number" min="1024" max="65535" value="${st.port}"></div>
+          </div>
+          ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not change web access</b>${esc(err)}</div></div>` : ""}
+        </div>
+        ${state}`;
+      const apply = async () => {
+        const port = Number($("#w-port", main).value);
+        try {
+          st = await invoke("set_web", { enabled: $("#w-on", main).checked, address: $("#w-addr", main).value, port });
+          render();
+        } catch (e) {
+          render(String(e));
+        }
+      };
+      $("#w-on", main).addEventListener("change", apply);
+      $("#w-addr", main).addEventListener("change", apply);
+      $("#w-port", main).addEventListener("change", apply);
+      main.querySelectorAll("[data-web-copy]").forEach((b) => (b.onclick = () => copyText(b.dataset.webCopy, "Access link copied")));
+      const tk = $("#w-token", main);
+      if (tk)
+        tk.onclick = async () => {
+          if (!(await confirmDialog({ title: "Make a new token?", text: "All browsers must sign in again with the new access link.", ok: "New token", danger: true }))) return;
+          st = await invoke("new_web_token");
+          render();
+          toast("New token made", "Copy the new access link for each browser.", "good");
+        };
+    };
+    render();
+  }
+
+  /** Settings → Git: the branch prefix and the attribution switch. */
+  function showGit() {
+    cfg.git ||= { branchPrefix: "handoff/", attribution: false };
+    const t = snap.tickets?.[0] || { key: "PAY-12", summary: "Fix refund retries" };
+    main.innerHTML = `
+      <div><h3>Branch names</h3><p class="d">Each implementation agent works on a new branch. Its name is the prefix, the ticket key and the start of the summary. You can still change the name in the start dialog.</p>
+        <div class="field"><label for="s-prefix">Branch prefix</label><input class="input mono" id="s-prefix" value="${esc(cfg.git.branchPrefix)}" placeholder="No prefix" spellcheck="false" autocomplete="off">
+          <p class="help">Next branch: <code id="s-prefix-ex"></code>. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a <code>/</code>. Branches that exist keep their names.</p></div></div>
+      <div><h3>Attribution</h3><p class="d">Credit lines that say Handoff or an agent made the work.</p>
+        <label class="check"><input type="checkbox" id="s-attr" ${cfg.git.attribution ? "checked" : ""}><span>Add attribution</span></label>
+        <p class="help after-check">On: Handoff names itself in its Jira comments and merge requests, and agents can add their usual credit lines to commits and pull requests (for example <code>Co-Authored-By</code>). Off: Handoff leaves its name out and tells the agents not to add credit lines.</p></div>`;
+    const box = $("#s-prefix", main);
+    const ex = () => ($("#s-prefix-ex", main).textContent = branchName(box.value, t.key, t.summary));
+    box.addEventListener("input", () => {
+      cfg.git.branchPrefix = box.value;
+      ex();
+    });
+    $("#s-attr", main).addEventListener("change", (e) => (cfg.git.attribution = e.target.checked));
+    ex();
+  }
+
   function showGitLab() {
     const g = snap.gitlab;
     if (g) {
@@ -4162,6 +4348,27 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     }
   };
   show(tab);
+}
+
+/** The same name as `prompts::branch_name` in Rust, for the preview in Settings → Git. */
+function branchName(prefix, key, summary) {
+  let p = "";
+  for (const ch of prefix.trim()) {
+    const c = /[A-Za-z0-9\-_./]/.test(ch) ? ch : "-";
+    if ((c === "/" && p.endsWith("/")) || (c === "." && p.endsWith("."))) continue;
+    p += c;
+  }
+  p = p.replace(/^[/.-]+/, "").replaceAll("/.", "/");
+  if (/[A-Za-z0-9]$/.test(p)) p += "/";
+  let slug = "";
+  for (const ch of summary.toLowerCase()) {
+    if (/[a-z0-9]/.test(ch)) slug += ch;
+    else if (slug && !slug.endsWith("-")) slug += "-";
+    if (slug.length >= 40) break;
+  }
+  slug = slug.replace(/^-+|-+$/g, "");
+  const k = key.toLowerCase();
+  return slug ? `${p}${k}-${slug}` : `${p}${k}`;
 }
 
 // ------------------------------------------------------------ boot

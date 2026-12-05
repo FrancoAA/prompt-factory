@@ -144,6 +144,26 @@ The start dialog then starts with a **Runs on** field. Choose the machine first:
 
 When you choose a linked environment, a coordinator thread starts on this machine. It finds the repository with `t3_project_list` there, starts the agent there with `t3_thread_launch` on a new worktree, waits for its result, and copies it back. Answers, QA findings and the push for the merge request go through the same coordinator. QA also runs there, on a worktree made from the agent's branch. The ticket panel links to the thread there (**Agent thread**, **QA thread**) and to the **Coordinator**.
 
+## Git
+
+**Settings → Git** has two settings:
+
+- **Branch prefix** (default `handoff/`). The name of a new agent branch is the prefix, the ticket key and the start of the summary, for example `handoff/pay-12-fix-refund-retries`. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a `/`, and characters that git does not allow become `-`. The page shows the next branch name. You can still change the name in the start dialog. Branches that exist keep their names.
+- **Add attribution** (off by default). On: Handoff names itself in its Jira comments ("QA passed (Handoff, round 1)", "Merge request (Handoff)") and in the merge request description ("Opened by Handoff"), and the agents can add their usual credit lines to commits and pull requests. Off: Handoff leaves its name out, and the implementation agent's instructions say not to add `Co-Authored-By` trailers, "Generated with" lines or agent names to commits and pull request text. The rule also applies to the fix turns in the same thread.
+
+## Web access
+
+**Settings → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Handoff window, so the window must stay open.
+
+- **Serve the board to browsers** turns the server on or off. Changes on this page apply at once, and Handoff starts the server again when it starts.
+- **Who can connect**: *This computer only* (`127.0.0.1`, the default) or *All networks of this computer* (`0.0.0.0`). **Port**: default 7437.
+- **Copy access link** copies `http://<address>:<port>/?token=…` for each address of this computer (the network address, the Tailscale address when there is one, and `127.0.0.1`). The link signs the browser in once, with a cookie; then the plain address works. The sign-in page also takes the link or the token.
+- **New token** signs out all browsers. Use it when a link went to the wrong person. The token is kept in the system keyring.
+
+**The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
+
+Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count.
+
 ## GitLab
 
 Connect GitLab in Settings → GitLab with its URL and a personal access token with the `api` scope. Handoff keeps the token in the system keyring.
