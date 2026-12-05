@@ -300,6 +300,9 @@ pub struct Snapshot {
     pub action_runs: Vec<ActionRun>,
     /// Ticket key → its merge request: the run's, else one that GitLab search found.
     pub mrs: BTreeMap<String, MergeRequest>,
+    /// Tickets with no merge request in `mrs` that were not searched yet (or
+    /// could not be: no GitLab). "No merge request" is not sure for them.
+    pub mr_unknown: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -373,6 +376,9 @@ pub struct Shared {
 pub struct FoundMr {
     pub mr: Option<MergeRequest>,
     pub checked: std::time::Instant,
+    /// True when the search could find an MR: the run's threads were read or
+    /// GitLab was searched. False when nothing could be asked (no GitLab).
+    pub searched: bool,
 }
 
 pub type S = Arc<Shared>;
@@ -457,21 +463,29 @@ impl Shared {
         for (k, r) in runs.iter_mut() {
             r.live = live.contains(k);
         }
-        let mrs = {
+        let (mrs, mr_unknown) = {
             let found = self.found_mrs.lock().unwrap();
-            tickets
+            let mrs: BTreeMap<String, MergeRequest> = tickets
                 .iter()
                 .filter_map(|t| {
                     let key = &t.ticket.key;
                     pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found.get(key).and_then(|f| f.mr.as_ref()))
                         .map(|m| (key.clone(), m.clone()))
                 })
-                .collect()
+                .collect();
+            let unknown = tickets
+                .iter()
+                .map(|t| &t.ticket.key)
+                .filter(|k| !mrs.contains_key(*k) && !found.get(*k).is_some_and(|f| f.searched))
+                .cloned()
+                .collect();
+            (mrs, unknown)
         };
         let jira = self.jira.lock().unwrap().clone();
         Snapshot {
             seq,
             mrs,
+            mr_unknown,
             connected: jira.is_some(),
             cloud: jira.map(|j| j.is_cloud()).unwrap_or(false),
             me: self.me.lock().unwrap().clone(),
@@ -2829,7 +2843,7 @@ fn store_mr(sh: &S, key: &str, mr: MergeRequest) {
     } else {
         sh.found_mrs.lock().unwrap().insert(
             key.to_string(),
-            FoundMr { mr: Some(mr), checked: std::time::Instant::now() },
+            FoundMr { mr: Some(mr), checked: std::time::Instant::now(), searched: true },
         );
         sh.emit();
     }
@@ -2938,10 +2952,12 @@ pub async fn discover_mrs(sh: &S) {
                 pick = Some(if m.state == "opened" { g.refresh(&m).await.unwrap_or(m) } else { m });
             }
         }
+        let searched = !threads.is_empty() || gl.is_some();
         let before = sh.found_mrs.lock().unwrap().insert(
             key.clone(),
-            FoundMr { mr: pick.clone(), checked: std::time::Instant::now() },
+            FoundMr { mr: pick.clone(), checked: std::time::Instant::now(), searched },
         );
+        changed |= before.as_ref().is_some_and(|f| f.searched) != searched;
         changed |= before.and_then(|f| f.mr) != pick;
     }
     if changed {

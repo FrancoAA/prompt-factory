@@ -434,6 +434,10 @@ pub struct BoardFilter {
     pub priorities: Vec<String>,
     pub labels: Vec<String>,
     pub components: Vec<String>,
+    /// The merge request kinds to show: none | open | draft | merged | closed |
+    /// unknown (not checked yet) | mergedNotDone (merged, but the ticket is
+    /// not in a Jira Done status).
+    pub mrs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

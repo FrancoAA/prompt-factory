@@ -1,5 +1,7 @@
 # Handoff
 
+<img src="icons/icon.png" alt="The Handoff logo: a tired cat in a tie next to a factory that says >..." width="112">
+
 A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban board and hands them to agents in T3 Code.
 
 [![Handoff: a ticket goes from In Progress through QA to Done](docs/showcase.gif)](docs/showcase.mp4)
@@ -130,6 +132,9 @@ The filter bar above the board narrows the tickets. Handoff saves the filter and
 | **Updated** (7, 30, 90 days, 6 months) | In Jira: adds `updated >= -Nd` to the board query, so old tickets do not load |
 | **Open sprints** | In Jira: adds `sprint in openSprints()`. Needs Jira Software |
 | **Status, Type, Priority, Label, Component** | On the board, from the values of the loaded tickets |
+| **Merge request** (Open, Draft, Merged, Merged but not Done in Jira, Closed, No merge request, Not checked yet) | On the board, from the merge request that Handoff found for each ticket |
+
+The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Handoff finds a ticket's merge request in its agent's T3 Code thread, or else it searches GitLab for the ticket key in the title, the description and the branch (at most every 10 minutes for each ticket). **Not checked yet** shows the tickets that Handoff did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
 A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Jira.
 
