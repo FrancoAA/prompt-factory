@@ -167,6 +167,23 @@ The sidebar lists your boards. A board has its own Jira query, lanes, agent pipe
 - Autopilot runs for each board with its own settings. The agent limit and the daily budget count all boards. The Autopilot button pauses the board you look at.
 - In a narrow window, the top bar has the board selector.
 
+## Stages
+
+A stage is an agent step that you make for a board: a code review, an exploratory test, a bug report, a triage. Make them in **Settings → Stages**. Each stage has:
+
+| Setting | What it does |
+|---|---|
+| **Name** and **Agent** | The name on the card, and the harness and model that run it. |
+| **Works in** | **No repository**: the agent reads only the card. **The ticket's work**: the worktree of the ticket's implementation agent (it needs an agent run on this computer). **A repository**: a T3 Code project, read only. **A new branch**: its own worktree of a project, on a new branch from the default branch (`factory/pf-3-review-1206-1430`); the agent commits there and does not push. |
+| **Prompt** | What to do. Placeholders such as `{{key}}`, `{{summary}}` and `{{description}}` work. |
+| **Outcomes** | The ends that the agent can choose, each with **When** (for the agent) and **Then**: move the card to a lane, or **wait for you**. With no outcome, the stage has one: `done`, which waits. |
+| **Result fields** | What the agent must fill in: text, a number, a choice, a yes/no flag, or a list of items with their own fields (for example findings with file, line and severity). |
+
+- A lane step starts a stage when a card enters the lane: in **Settings → Lanes**, **Add a step…** lists the stages of the board, and **New stage…**. The **⋯** menu of a ticket has **Run a stage**.
+- The agent gets the card, where it works, the results of the earlier stages on the card, and an output schema with `summary`, `outcome` and the fields. The implementation agent also gets the earlier stage results of its board.
+- An outcome with a lane moves the card there, and that lane's steps run. An outcome that waits, a question and a failure show on the card and in **Needs you**. The status card shows the summary and the fields, with **Done** (or **Dismiss** for a failure or a question), **Run again** and **Open the thread**. A new run of the same stage ends the older result that waits.
+- The log of a ticket (**Stages and lane actions**) keeps each run with its outcome and fields.
+
 ## Lanes
 
 The board has four built-in lanes (To Do, In Progress, QA, Done), and you can add more. Each board has its own lanes. Set them up in **Settings → Lanes**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
@@ -178,7 +195,7 @@ Each lane has:
 | **Jira statuses** | The statuses the lane shows. A status in no lane goes to a built-in lane by its Jira category; statuses named like *QA*, *Review*, *Testing* or *Verify* go to QA. |
 | **A drop sets the status** | The Jira status Prompt Factory sets when you drop a card on the lane. *Any status of this lane* uses the first one Jira allows. |
 | **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
-| **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
+| **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
 
 Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that comes back from a QA lane to a lane that starts the agent only moves.
 
@@ -433,6 +450,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/main.rs` | Tauri commands |
 | `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
+| `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |

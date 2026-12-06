@@ -1496,6 +1496,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
         return;
     }
     let mv = actions::Moving {
+        board: b.id.clone(),
         by_hand: false,
         lane: lane.name.clone(),
         from: if from.is_empty() { String::new() } else { lane_name(&b, from) },
@@ -1521,7 +1522,9 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
                     }
                 }
                 id => {
-                    if let Some(a) = sh.config().action(id).cloned() {
+                    if let Some(stage) = step::stage_id(id) {
+                        crate::stages::run(&sh, &mv.board, &key, stage, &mv).await;
+                    } else if let Some(a) = sh.config().action(id).cloned() {
                         actions::run(&sh, &key, &a, &mv).await;
                     }
                 }
@@ -1545,7 +1548,12 @@ fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, Stri
     let mut out: Vec<(String, String, String)> = log
         .iter()
         .rev()
-        .filter(|r| r.key == key && r.kind == "agent" && r.state == "ok" && !r.detail.trim().is_empty())
+        .filter(|r| {
+            r.key == key
+                && (r.kind == "agent" || (r.kind == "stage" && r.board == b.id && (r.state == "waits" || r.state == "ok")))
+                && (r.state == "ok" || r.state == "waits")
+                && !r.detail.trim().is_empty()
+        })
         .filter(|r| r.ready.is_some() || before(&r.lane))
         .filter(|r| seen.insert(r.action.clone()))
         .map(|r| {

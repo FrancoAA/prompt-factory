@@ -930,6 +930,57 @@ body.resizing .drawer { animation: none; }
 .side-h { padding: 10px 10px 4px; font-size: 11px; font-weight: 650; color: var(--text-muted); letter-spacing: 0.06em; text-transform: uppercase; }
 .side-h:first-child { padding-top: 2px; }
 .side .side-board { height: 30px; margin: 0 2px 4px; font-size: 13px; }
+/* Stage results: in the panel's status card and in the action log. */
+.stage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 10px; font-size: 12px; color: var(--text-muted); }
+.stg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; }
+.stg-chip svg.i { width: 11px; height: 11px; }
+.stg-chip.pass { color: var(--success-fg); }
+.stg-chip.wait { color: var(--text); border-color: color-mix(in srgb, var(--warning) 50%, var(--border)); }
+.stg-chip.fail { color: var(--error-fg); }
+.stage-res { display: grid; gap: 10px; margin-top: 10px; font-size: 13px; user-select: text; }
+.sr-kv { margin: 0; }
+.sr-h { font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px; }
+.sr-items { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-height: 36vh; overflow: auto; overflow-wrap: anywhere; line-height: 1.5; }
+.sr-badge { margin-right: 6px; font-size: 11px; vertical-align: 1px; }
+.sr-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 12px; color: var(--text-muted); }
+.sr-meta b { font-weight: 600; }
+.ev-body .stage-res { margin-top: 6px; }
+/* Settings → Stages: the list, and the editor of the chosen stage. */
+.stg { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: start; }
+.stg-list { display: grid; gap: 4px; }
+.stg-item { display: flex; gap: 9px; align-items: flex-start; text-align: left; padding: 8px 10px; border-radius: var(--control-radius); border: 1px solid transparent; background: none; color: var(--text); cursor: pointer; font: inherit; }
+.stg-item:hover { background: var(--accent-surface); }
+.stg-item.on { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.stg-item .num { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 650; background: var(--muted); color: var(--text-muted); }
+.stg-item .num svg.i { width: 11px; height: 11px; }
+.stg-item .tx { display: grid; gap: 2px; min-width: 0; }
+.stg-item b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stg-item .tx span { font-size: 11.5px; color: var(--text-muted); line-height: 1.4; }
+.stg-item.builtin { border: 1px dashed var(--border); }
+.stg-add { justify-self: start; }
+.stg-ed { display: grid; gap: 18px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.stg-ed.stg-none { gap: 10px; }
+.stg-ws { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stg-ws button { height: auto; min-height: 44px; padding: 7px 10px; text-align: left; white-space: normal; }
+.stg-os, .stg-fs { display: grid; gap: 8px; margin-bottom: 6px; }
+/* Each outcome: name, when, delete; then the lane and the wait switch. */
+.stg-o { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; grid-template-areas: "name when del" "lane lane wait"; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.stg-o [data-of="name"] { grid-area: name; }
+.stg-o [data-of="when"] { grid-area: when; }
+.stg-o select { grid-area: lane; }
+.stg-o .check { grid-area: wait; white-space: nowrap; font-size: 12.5px; }
+.stg-o [data-o-del] { grid-area: del; }
+/* Each field: name, type, delete; then what goes in it (and the choices). */
+.stg-f { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 6px; align-items: center; }
+.stg-f [data-ff="help"], .stg-f .stg-choices { grid-column: 1 / -1; }
+.stg-fs > .stg-f { padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.stg-items { display: grid; gap: 6px; margin: -2px 0 4px 14px; padding-left: 10px; border-left: 2px solid var(--border); }
+.stg-items > .btn { justify-self: start; }
+.stg-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.stg-foot .help { margin: 0; }
+@media (max-width: 900px) {
+  .stg { grid-template-columns: minmax(0, 1fr); }
+}
 .nb { display: grid; gap: 16px; }
 .nb-tpl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .nb-tpl button { box-sizing: border-box; cursor: pointer; text-align: left; font: inherit; color: var(--text); background: none; border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: grid; gap: 6px; align-content: start; min-height: 96px; }

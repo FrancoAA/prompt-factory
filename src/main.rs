@@ -11,6 +11,7 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod setup;
+mod stages;
 mod stats;
 mod tasks;
 mod t3;
@@ -400,6 +401,21 @@ async fn set_status_sync(sh: State<'_, S>, key: String, on: bool, board: Option<
 #[tauri::command]
 fn run_action(sh: State<'_, S>, key: String, action: String) -> Res<Snapshot> {
     actions::run_by_hand(&sh, &key, &action).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Runs a stage of the card's board by hand (ticket panel).
+#[tauri::command]
+fn run_stage(sh: State<'_, S>, key: String, stage: String, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    stages::run_by_hand(&sh, &board, &key, &stage).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The user handled a stage result that waited for them.
+#[tauri::command]
+fn stage_done(sh: State<'_, S>, id: String) -> Res<Snapshot> {
+    stages::done(&sh, &id).map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -1141,6 +1157,8 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "set_jira_status" => out(set_jira_status(st(), key()?, arg(&a, "transition")?, arg(&a, "board")?).await?),
         "set_status_sync" => out(set_status_sync(st(), key()?, arg(&a, "on")?, arg(&a, "board")?).await?),
         "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
+        "run_stage" => out(run_stage(st(), key()?, arg(&a, "stage")?, arg(&a, "board")?)?),
+        "stage_done" => out(stage_done(st(), arg(&a, "id")?)?),
         "answer_questions" => out(answer_questions(
             st(),
             key()?,
@@ -1262,6 +1280,8 @@ fn main() {
             set_jira_status,
             set_status_sync,
             run_action,
+            run_stage,
+            stage_done,
             answer_questions,
             action_info,
             set_action_secret,

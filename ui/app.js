@@ -184,11 +184,29 @@ const KINDS = {
   webhook: { name: "Webhook", icon: "webhook" },
 };
 /** Name, icon and drop hint of a step id. `list`: the custom actions to look in. */
-function stepInfo(id, list = snap?.config?.actions || []) {
+function stepInfo(id, list = snap?.config?.actions || [], board = curBoard()) {
   if (BUILTIN_STEPS[id]) return BUILTIN_STEPS[id];
+  if (id.startsWith("stage:")) {
+    const st = (board?.stages || []).find((x) => x.id === id.slice(6));
+    return st ? { name: st.name, icon: "bot", hint: `Start ${st.name}`, kind: "Stage" } : { name: "Deleted stage", icon: "alert", hint: "" };
+  }
   const a = list.find((x) => x.id === id);
   if (!a) return { name: "Deleted action", icon: "alert", hint: "" };
   return { name: a.name, icon: KINDS[a.kind]?.icon || "zap", hint: `Run ${a.name}`, kind: KINDS[a.kind]?.name };
+}
+/** Where a stage's agent works (Settings → Stages). */
+const WORKSPACES = {
+  none: { name: "No repository", text: "Reads only the card", short: "Works without a repository." },
+  ticket: { name: "The ticket's work", text: "The implementation agent's worktree", short: "Works in the ticket's worktree." },
+  repository: { name: "A repository", text: "A T3 Code project, read only", short: "Reads a repository." },
+  branch: { name: "A new branch", text: "Its own worktree of a project", short: "Works on a new branch." },
+};
+/** "approve → Done · changes → waits for you", for a stage. */
+function outcomesLine(st, board = curBoard()) {
+  const lane = (id) => (board?.lanes || []).find((l) => l.id === id)?.name;
+  return (st.outcomes || [])
+    .map((o) => `${o.name} → ${[lane(o.lane), o.wait ? "waits for you" : ""].filter(Boolean).join(", ") || "stays"}`)
+    .join(" · ");
 }
 /** The lane's steps for a card from the lane `from`. No `from`: all steps. */
 const stepsFrom = (l, from) => (l?.actions || []).filter((s) => from == null || !s.from?.length || s.from.includes(from));
@@ -705,9 +723,11 @@ function notifyChanges(prev, next) {
     const was = before.get(x.id);
     if (x.state === "running" || (was && was !== "running")) continue;
     // A quick shell or webhook step of a move is quiet when it works; the panel lists it.
+    const named = x.outcome ? `${x.name}: ${x.outcome}` : x.name;
     if (x.state === "ok") {
-      if (x.kind === "agent" || !x.lane) say(x.key, `${x.key}: ${x.name} finished`, clip(x.detail, 140), "good");
+      if (x.kind === "agent" || x.kind === "stage" || !x.lane) say(x.key, x.kind === "stage" ? `${x.key}: ${named}` : `${x.key}: ${x.name} finished`, clip(x.detail, 140), "good");
     }
+    else if (x.state === "waits") say(x.key, `${x.key}: ${named}`, clip(x.detail, 140), "warn", true);
     else if (x.state === "input") say(x.key, `${x.key}: ${x.name} waits for your answer`, "Answer it in T3 Code.", "warn", true);
     else say(x.key, `${x.key}: ${x.name} failed`, clip(x.detail, 160), "error");
   }
@@ -740,9 +760,15 @@ function runCards() {
 }
 /** Tickets that wait for the user on any board, the oldest wait first. */
 function needsYouList() {
-  return runCards()
-    .filter(([, r]) => NEEDS_YOU.has(r.phase))
-    .sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
+  const all = snap?.tickets || [];
+  // A stage run that needs the user: the newest run of its stage on the card, on a card with no agent run.
+  const newest = new Map();
+  for (const x of snap?.actionRuns || []) if (x.kind === "stage") newest.set(`${x.board}|${x.key}|${x.action}`, x);
+  const stages = [...newest.values()]
+    .filter((x) => STAGE_NEEDS.has(x.state) && !x.cleared && !snap.runs?.[x.key])
+    .map((x) => [all.find((t) => t.key === x.key && t.board === x.board) || all.find((t) => t.key === x.key), { stage: x, key: x.key, board: x.board, phaseSince: x.finished }])
+    .filter(([t]) => t);
+  return [...runCards().filter(([, r]) => NEEDS_YOU.has(r.phase)), ...stages].sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
 }
 /** The window title shows the count: "(2) Prompt Factory". */
 function syncAttention() {
@@ -1072,6 +1098,7 @@ function mrBoxHtml(t, r, mr) {
 const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another machine"}` : "");
 
 function sidebarTicketRow(t, r) {
+  if (r.stage) return sidebarStageRow(t, r.stage);
   const look = runLook(r);
   // With more than one board, the row names the board of the run.
   const b = boards().length > 1 ? boardById(r.board) : null;
@@ -1079,6 +1106,18 @@ function sidebarTicketRow(t, r) {
   return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(r.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}${b ? ` · ${esc(b.name)}` : ""}">
     <span class="tone-${look.iconTone}">${look.icon}</span>
     <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta"><span class="tone-${look.tone}">${esc(runLine(r))}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
+  </button>`;
+}
+
+/** A Needs you row for a stage result that waits. */
+function sidebarStageRow(t, x) {
+  const b = boards().length > 1 ? boardById(x.board) : null;
+  const line = stageNeedLine(x);
+  const tone = x.state === "failed" ? "fail" : "wait";
+  const here = ui.drawerKey === t.key && x.board === curBoard().id;
+  return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(x.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(line)}${b ? ` · ${esc(b.name)}` : ""}">
+    <span class="tone-${tone}">${ic(x.state === "failed" ? "alert" : "help")}</span>
+    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(x.finished)}</span></span><span class="meta"><span class="tone-${tone}">${esc(line)}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
   </button>`;
 }
 
@@ -1175,7 +1214,7 @@ function renderShell() {
     $("#topbar"),
     `<h1 class="${boards().length > 1 && !stats ? "tb-wide" : ""}">${esc(name)}</h1>${project && !stats ? `<span class="tb-part"><span class="sep"></span><span class="meta">${esc(project)}</span></span>` : ""}${
       needs.length
-        ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
+        ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" data-board="${esc(needs[0][1].board || "")}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
         : ""
     }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} ${noun}s` : `${shown} ${noun}${shown === 1 ? "" : "s"}`}</span></span>${
       busy
@@ -1472,7 +1511,7 @@ $("#btn-settings-compact").addEventListener("click", () => openSettings());
 $("#btn-debug").addEventListener("click", () => openSettings("debug"));
 $("#topbar").addEventListener("click", (e) => {
   const b = e.target.closest("[data-needs]");
-  if (b) openTicket(b.dataset.needs);
+  if (b) openTicket(b.dataset.needs, b.dataset.board || null);
 });
 
 // ------------------------------------------------------------ layout
@@ -1721,14 +1760,14 @@ function questionsHtml(v) {
 
 function cardHtml(t) {
   const r = run(t.key);
-  const needs = r && NEEDS_YOU.has(r.phase);
+  const needs = (r && NEEDS_YOU.has(r.phase)) || (!r && STAGE_NEEDS.has(stageNow(t)?.state));
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${
       r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""
     }${prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
-    ${r ? agentRow(r) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
+    ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}
   </article>`;
 }
@@ -2430,6 +2469,8 @@ function stateCard(t, r) {
         actions: [{ act: "open-other-board", label: `Open it on ${b?.name || "that board"}`, icon: "arrowRight" }],
       };
     }
+    const sx = stageNow(t);
+    if (sx) return stageCard(t, sx);
     if (t.column === "done") return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
     const v = readiness(t.key);
     const thread = v?.link ? [{ url: v.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
@@ -2635,6 +2676,11 @@ function menuItems(t, r) {
   const moves = lanes().filter((c) => c.id !== t.column);
   items.push({ head: "Move to" });
   for (const c of moves) items.push({ act: `move:${c.id}`, icon: laneIcon(c), label: c.name, compact: true });
+  const stages = boardById(t.board)?.stages || [];
+  if (stages.length) {
+    items.push({ head: "Run a stage" });
+    for (const x of stages) items.push({ act: `run-stage:${x.id}`, icon: "bot", label: x.name, compact: true });
+  }
   const own = snap.config.actions || [];
   if (own.length) {
     items.push({ head: "Run an action" });
@@ -2697,23 +2743,131 @@ const ACTION_STATE = {
   ok: ["pass", "check", "Finished"],
   failed: ["fail", "alert", "Failed"],
   input: ["wait", "help", "Waits for your answer in T3 Code"],
+  waits: ["wait", "help", "Waits for you"],
 };
+
+// ------------------------------------------------------------ stage results
+
+/** The card's stage runs on its board, oldest first. */
+const stageRuns = (t) => (snap?.actionRuns || []).filter((x) => x.kind === "stage" && x.key === t.key && (!x.board || x.board === t.board));
+/** The card's newest stage run, when it runs, waits or failed: what the card shows. */
+function stageNow(t) {
+  const list = stageRuns(t);
+  const x = list[list.length - 1];
+  return x && x.state !== "ok" && !x.cleared ? x : null;
+}
+/** Stage states that need the user: a result that waits, a question, a failure. */
+const STAGE_NEEDS = new Set(["waits", "input", "failed"]);
+/** The short line of a stage run that needs the user. */
+const stageNeedLine = (x) => (x.state === "failed" ? `${x.name} failed` : x.state === "input" ? `${x.name} asks you` : x.outcome ? `${x.name}: ${x.outcome}` : x.name);
+/** The stage of a stage run, from its board. */
+const stageOf = (x) => (boardById(x.board)?.stages || curBoard().stages || []).find((s) => `stage:${s.id}` === x.action) || null;
+/** A field value as text. */
+function fieldText(v) {
+  if (v == null || v === "") return "—";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+/** "summary", "file_path" → "File path". */
+const fieldLabel = (n) => (n.charAt(0).toUpperCase() + n.slice(1)).replace(/_/g, " ");
+/**
+ * A stage's result fields: single values as a list of names and values, and
+ * each list as numbered items. In an item, the longest text is the main line
+ * and the other values go under it.
+ */
+function resultHtml(x) {
+  const res = x.result && typeof x.result === "object" ? x.result : {};
+  const defs = stageOf(x)?.fields?.length ? stageOf(x).fields : Object.keys(res).map((name) => ({ name, kind: Array.isArray(res[name]) ? "list" : "text" }));
+  const single = [];
+  const lists = [];
+  for (const d of defs) {
+    const v = res[d.name];
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      const items = v.map((it) => {
+        if (it == null || typeof it !== "object") return `<li><span class="sr-main">${esc(fieldText(it))}</span></li>`;
+        const entries = Object.entries(it);
+        const main = entries.filter(([, y]) => typeof y === "string").sort((a, b) => b[1].length - a[1].length)[0];
+        const rest = entries.filter((e) => e !== main);
+        // A short choice-like value (for example severity) shows as a badge.
+        const badges = rest.filter(([, y]) => typeof y === "string" && y.length <= 14 && !/[/.:]/.test(y));
+        const meta = rest.filter((e) => !badges.includes(e));
+        return `<li>${badges.map(([k, y]) => `<span class="badge outline sr-badge" title="${esc(fieldLabel(k))}">${esc(y)}</span>`).join("")}<span class="sr-main">${esc(main ? main[1] : "")}</span>${
+          meta.length ? `<span class="sr-meta">${meta.map(([k, y]) => `<span><b>${esc(fieldLabel(k))}</b> <span class="mono">${esc(fieldText(y))}</span></span>`).join("")}</span>` : ""
+        }</li>`;
+      });
+      lists.push(`<div class="sr-list"><div class="sr-h">${esc(fieldLabel(d.name))} · ${v.length}</div>${v.length ? `<ol class="sr-items">${items.join("")}</ol>` : `<p class="help">None.</p>`}</div>`);
+    } else single.push(`<dt>${esc(fieldLabel(d.name))}</dt><dd>${esc(fieldText(v))}</dd>`);
+  }
+  if (!single.length && !lists.length) return "";
+  return `<div class="stage-res">${single.length ? `<dl class="kv sr-kv">${single.join("")}</dl>` : ""}${lists.join("")}</div>`;
+}
+/** The stages that ran on the card, as a row of chips: the newest run of each stage. */
+function stageBarHtml(t) {
+  const seen = new Map();
+  for (const x of stageRuns(t)) seen.set(x.action, x);
+  if (!seen.size) return "";
+  const chip = (x) => {
+    const [cls, icon] = ACTION_STATE[x.state] || ACTION_STATE.failed;
+    return `<span class="stg-chip ${cls}">${ic(icon, x.state === "running" ? "spin" : "")}${esc(x.name)}${x.outcome ? ` · ${esc(x.outcome)}` : ""}</span>`;
+  };
+  return `<div class="stage-bar">${[...seen.values()].map(chip).join(`<span class="sep">→</span>`)}</div>`;
+}
+/** The card's line for its stage: works, waits for you, or failed. */
+function stageRow(t) {
+  const x = stageNow(t);
+  if (!x) return "";
+  const [tone, icon, l1, l2] =
+    x.state === "running"
+      ? ["run", spinner(), `${x.name} · ${ago(x.started)}`, WORKSPACES[stageOf(x)?.workspace]?.short || ""]
+      : x.state === "waits"
+        ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, "Waits for you"]
+        : x.state === "input"
+          ? ["wait", ic("help"), `${x.name} asks you`, "Answer in T3 Code"]
+          : ["fail", ic("alert"), `${x.name} failed`, clip(x.detail || "", 80)];
+  return `<div class="card-agent"><span class="tone-${tone}">${icon}</span><div class="tx"><div class="l1 tone-${tone}">${esc(l1)}</div>${l2 ? `<div class="l2">${esc(l2)}</div>` : ""}</div></div>`;
+}
+/** The panel's status card for a stage run (see stateCard). */
+function stageCard(t, x) {
+  const st = stageOf(x);
+  const sid = x.action.slice(6);
+  const thread = x.link ? [{ url: x.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
+  const again = st ? [{ act: `run-stage:${sid}`, label: "Run again", icon: "refresh", kind: "outline" }] : [];
+  const dismiss = { act: `stage-done:${x.id}`, label: "Dismiss", icon: "x", kind: "ghost" };
+  const bar = stageBarHtml(t);
+  if (x.state === "running")
+    return { tone: "run", icon: spinner(), title: `${x.name} works · ${ago(x.started)}`, text: `${WORKSPACES[st?.workspace]?.short || ""} The result shows here.`, html: bar, actions: thread };
+  if (x.state === "input")
+    return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name} asks you a question`, text: x.detail || "Answer it in T3 Code.", html: bar, actions: [...thread, dismiss] };
+  if (x.state === "failed")
+    return { tone: "fail", icon: `<span class="st">${ic("alert")}</span>`, title: `${x.name} failed`, text: x.detail, html: bar, actions: [...again, ...thread, dismiss] };
+  return {
+    tone: "wait",
+    icon: `<span class="st">${ic("help")}</span>`,
+    title: x.outcome ? `${x.name}: ${x.outcome}` : `${x.name} gave no known outcome`,
+    text: x.detail,
+    html: bar + resultHtml(x),
+    sum: clip(x.detail || "", 90),
+    actions: [{ act: `stage-done:${x.id}`, label: "Done", icon: "check" }, ...again, ...thread],
+  };
+}
 /** The lane steps and custom actions that ran for the ticket, newest first. */
 function actionRunsHtml(t) {
   const list = (snap.actionRuns || []).filter((x) => x.key === t.key).slice(-8).reverse();
   if (!list.length) return "";
   const rows = list.map((x) => {
     const [cls, icon, label] = ACTION_STATE[x.state] || ACTION_STATE.failed;
-    const why = x.lane ? `Entered ${x.lane}` : "Run by hand";
+    const why = [x.lane ? `Entered ${x.lane}` : "Run by hand", x.outcome ? `Outcome: ${x.outcome}` : ""].filter(Boolean).join(" · ");
     const long = x.detail.length > 420 || x.detail.split("\n").length > 6;
     const detail = x.detail
       ? `<div class="quote ${x.kind === "shell" || x.kind === "webhook" ? "mono" : ""} ${long ? "clamp" : ""}">${esc(x.detail)}</div>${long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""}`
       : "";
     const link = x.link ? `<div><button class="btn ghost xs" data-url="${esc(x.link)}">${ic("thread")}Open the agent thread${ic("external")}</button></div>` : "";
     return `<div class="ev"><div class="ic ${cls}">${ic(icon, x.state === "running" ? "spin" : "")}</div><div class="ev-body"><div class="what"><span>${esc(x.name)}</span><span class="when">${clock(x.started)}</span></div>
-      <div class="when">${esc(why)} · ${esc(label)}</div>${detail}${link}</div></div>`;
+      <div class="when">${esc(why)} · ${esc(label)}</div>${detail}${x.kind === "stage" && x.state !== "waits" ? resultHtml(x) : ""}${link}</div></div>`;
   });
-  return `<div class="act-runs"><h4 class="sec-h">${ic("zap")}Lane actions</h4><div class="tl">${rows.join("")}</div></div>`;
+  return `<div class="act-runs"><h4 class="sec-h">${ic("zap")}Stages and lane actions</h4><div class="tl">${rows.join("")}</div></div>`;
 }
 
 function agentTab(t, r) {
@@ -3344,6 +3498,13 @@ $("#drawer-head").addEventListener("click", async (e) => {
     const t = ticket(key);
     return onDrop(key, t.column, what.slice(5));
   }
+  if (what.startsWith("run-stage:")) {
+    const t = ticket(key);
+    const x = (boardById(t?.board)?.stages || []).find((y) => y.id === what.slice(10));
+    if (!x) return;
+    return act(() => invoke("run_stage", { key, stage: x.id, board: t.board }), { ok: `${key}: ${x.name} started`, err: `Could not run ${x.name} for ${key}` });
+  }
+  if (what.startsWith("stage-done:")) return act(() => invoke("stage_done", { id: what.slice(11) }), { err: "Could not mark the result as done" });
   if (what.startsWith("run-action:")) {
     const a = (snap.config.actions || []).find((x) => x.id === what.slice(11));
     if (!a) return;
@@ -4111,7 +4272,7 @@ function openNewBoard() {
 // ------------------------------------------------------------ settings
 
 /** `lane`: on the Board page, the lane to show. `addLane`: add a new lane there. */
-async function openSettings(tab = "jira", { lane: focusLane = null, addLane = false, action: focusAction = null } = {}) {
+async function openSettings(tab = "jira", { lane: focusLane = null, addLane = false, action: focusAction = null, stage: focusStage = null } = {}) {
   const harnesses = await loadHarnesses().catch(() => []);
   const cfg = structuredClone(snap.config);
   const saved = JSON.stringify(snap.config);
@@ -4128,6 +4289,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const a = cfg.actions.find((x) => x.id === id);
       if (a) a.harness = p.value();
     }
+    if (pickers.stage && pickers.stageOf) pickers.stageOf.harness = pickers.stage.value();
   };
   // Secret header values typed on the Actions page. They go to the keyring on Save.
   const secrets = {};
@@ -4137,7 +4299,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <div class="side-h">This board</div>
         <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
-        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
+        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
         <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
@@ -4476,6 +4638,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       showBoardInfo();
     } else if (name === "board") {
       await showBoard();
+    } else if (name === "stages") {
+      await showStages();
     } else if (name === "autopilot") {
       collect();
       showAutopilotPage(main, cfg, bd, () => (touched = true));
@@ -4491,6 +4655,252 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       showGitLab();
     }
   }
+  /** A new stage on the edited board, with one outcome that waits for the user. */
+  function newStage() {
+    const st = {
+      id: `stage-${Date.now().toString(36)}`,
+      name: "New stage",
+      harness: structuredClone(cfg.agents.implement),
+      workspace: "none",
+      projectId: "",
+      prompt: "",
+      fields: [],
+      outcomes: [{ name: "done", when: "You finished the task.", lane: "", wait: true }],
+    };
+    (bd.stages ||= []).push(st);
+    touched = true;
+    return st;
+  }
+
+  /**
+   * Settings → Stages: the agent steps of the edited board. A lane step starts
+   * a stage; the agent gives back a summary, an outcome and the result fields;
+   * the outcome moves the card or makes it wait for the user.
+   */
+  async function showStages() {
+    main.innerHTML = `<div class="loading">${spinner()}Loading…</div>`;
+    let info, projects;
+    try {
+      [info, projects] = await Promise.all([invoke("action_info"), invoke("list_projects").catch(() => [])]);
+    } catch (err) {
+      main.innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+      return;
+    }
+    if (tab !== "stages") return;
+    bd.stages ||= [];
+    const gitProjects = projects.filter((p) => p.isGit);
+    let cur = (focusStage && bd.stages.some((x) => x.id === focusStage) ? focusStage : bd.stages[0]?.id) || null;
+    focusStage = null;
+    const stage = () => bd.stages.find((x) => x.id === cur);
+    const usedIn = (st) => bd.lanes.filter((l) => l.actions.some((x) => x.action === `stage:${st.id}`)).map((l) => l.name);
+    const KIND_NAMES = { text: "Text", number: "Number", flag: "Yes or no", choice: "Choice", list: "List" };
+    const kindSel = (f, path, nested) =>
+      `<select class="input" data-ff="kind" data-fpath="${path}" aria-label="Type of ${esc(f.name || "the field")}">${Object.entries(KIND_NAMES)
+        .filter(([k]) => !(nested && k === "list"))
+        .map(([k, n]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${n}</option>`)
+        .join("")}</select>`;
+    const fieldRow = (f, path, nested = false) => `<div class="stg-f ${nested ? "sub" : ""}" data-frow="${path}">
+        <input class="input mono" data-ff="name" data-fpath="${path}" value="${esc(f.name)}" placeholder="name" spellcheck="false" aria-label="Field name">
+        ${kindSel(f, path, nested)}
+        <input class="input" data-ff="help" data-fpath="${path}" value="${esc(f.help)}" placeholder="What goes in it, for the agent" aria-label="What goes in ${esc(f.name || "the field")}">
+        <button type="button" class="btn ghost-muted icon-xs" data-f-del="${path}" aria-label="Delete the field" title="Delete">${ic("trash")}</button>
+        ${f.kind === "choice" ? `<input class="input stg-choices" data-ff="choices" data-fpath="${path}" value="${esc((f.choices || []).join(", "))}" placeholder="The choices, with commas: low, high" aria-label="Choices">` : ""}
+      </div>${
+        f.kind === "list" && !nested
+          ? `<div class="stg-items">${(f.items || []).map((x, j) => fieldRow(x, `${path}.${j}`, true)).join("")}<button type="button" class="btn ghost xs" data-f-add="${path}">${ic("plus")}Add a field to each item</button>${
+              (f.items || []).length ? "" : `<p class="help">No item fields: each item is a text.</p>`
+            }</div>`
+          : ""
+      }`;
+    const outcomeRow = (o, i) => `<div class="stg-o" data-orow="${i}">
+        <input class="input mono" data-of="name" data-oi="${i}" value="${esc(o.name)}" placeholder="name" spellcheck="false" aria-label="Outcome name">
+        <input class="input" data-of="when" data-oi="${i}" value="${esc(o.when)}" placeholder="When the agent chooses it" aria-label="When the agent chooses ${esc(o.name)}">
+        <select class="input" data-of="lane" data-oi="${i}" aria-label="Lane after ${esc(o.name)}"><option value="">Stays in its lane</option>${bd.lanes
+          .map((l) => `<option value="${esc(l.id)}" ${o.lane === l.id ? "selected" : ""}>Move to ${esc(l.name)}</option>`)
+          .join("")}</select>
+        <label class="check"><input type="checkbox" data-of="wait" data-oi="${i}" ${o.wait ? "checked" : ""}><span>Waits for you</span></label>
+        <button type="button" class="btn ghost-muted icon-xs" data-o-del="${i}" aria-label="Delete ${esc(o.name)}" title="Delete" ${stage().outcomes.length < 2 ? "disabled" : ""}>${ic("trash")}</button>
+      </div>`;
+    const insertMenu = () =>
+      `<select class="input st-add ins-sel" data-stg-ins aria-label="Insert a placeholder"><option value="">Insert a placeholder…</option>${info.placeholders
+        .map((v) => `<option value="{{${esc(v.name)}}}">{{${esc(v.name)}}} · ${esc(v.help)}</option>`)
+        .join("")}</select>`;
+    const editor = (st) => {
+      const used = usedIn(st);
+      const needsProject = st.workspace === "repository" || st.workspace === "branch";
+      return `<div class="stg-ed" data-stage="${esc(st.id)}">
+        <div class="field"><label for="stg-name">Name</label><input class="input" id="stg-name" data-sf="name" value="${esc(st.name)}" maxlength="60" style="max-width:320px"></div>
+        <div class="field"><label>Agent</label><div data-stg-harness></div></div>
+        <div class="field"><label>Works in</label><div class="seg stg-ws" role="radiogroup" aria-label="Works in">${Object.entries(WORKSPACES)
+          .map(([k, w]) => `<button type="button" role="radio" data-ws="${k}" class="${st.workspace === k ? "on" : ""}" aria-checked="${st.workspace === k}"><b>${w.name}</b><span>${w.text}</span></button>`)
+          .join("")}</div>
+          ${
+            needsProject
+              ? `<div class="field gap-top"><label for="stg-project">T3 Code project</label><select class="input" id="stg-project" data-sf="projectId"><option value="">Choose a project…</option>${gitProjects
+                  .map((p) => `<option value="${esc(p.id)}" ${p.id === st.projectId ? "selected" : ""}>${esc(p.title)} — ${esc(p.root)}</option>`)
+                  .join("")}</select></div>`
+              : ""
+          }</div>
+        <div class="field"><div class="field-h"><label for="stg-prompt">Prompt</label>${insertMenu()}</div>
+          <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea>
+          <p class="help">Prompt Factory adds where the agent works, the results of earlier stages on the card, and the outcomes and fields to give back.</p></div>
+        <div class="field"><label>Outcomes</label><p class="help">The agent chooses one. Then the card moves, or waits for you in Needs you.</p>
+          <div class="stg-os">${st.outcomes.map(outcomeRow).join("")}</div>
+          <div><button type="button" class="btn ghost xs" data-o-add>${ic("plus")}Add an outcome</button></div></div>
+        <div class="field"><label>Result fields</label><p class="help">What the agent must give back, besides its summary. The card shows them, and the next stages get them.</p>
+          <div class="stg-fs">${st.fields.map((f, i) => fieldRow(f, String(i))).join("")}</div>
+          <div><button type="button" class="btn ghost xs" data-f-add="">${ic("plus")}Add a field</button></div></div>
+        <div class="stg-foot"><p class="help">${
+          used.length ? `Starts when a card enters ${used.map((n) => `<b>${esc(n)}</b>`).join(", ")}.` : "No lane starts it yet. Add it to a lane in Settings → Lanes, or run it from the ticket panel."
+        }</p><span class="spacer"></span><button type="button" class="btn danger-outline sm" data-stg-del>${ic("trash")}Delete stage</button></div>
+      </div>`;
+    };
+    const draw = () => {
+      collect();
+      const keepY = main.scrollTop;
+      const act = document.activeElement;
+      const actSel = act && main.contains(act) && act.id ? `#${CSS.escape(act.id)}` : null;
+      const st = stage();
+      const item = (x, i) =>
+        `<button type="button" class="stg-item ${x.id === cur ? "on" : ""}" data-stg="${esc(x.id)}"><span class="num">${i + 1}</span><span class="tx"><b>${esc(x.name)}</b><span>${esc(outcomesLine(x, bd))}</span></span></button>`;
+      main.innerHTML = `<div><h3>Stages</h3><p class="d">The agent steps of this board. A lane step starts a stage when a card enters the lane, and the ticket panel can run one. The outcome that the agent chooses moves the card, or makes it wait for you.</p></div>
+        <div class="stg">
+          <div class="stg-list">${bd.stages.map(item).join("")}
+            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Their lanes are in the Agent pipeline on the Lanes page.</span></span></button>
+            <button type="button" class="btn ghost sm stg-add" data-stg-add>${ic("plus")}Add a stage</button></div>
+          ${st ? editor(st) : `<div class="stg-ed stg-none"><p class="help">No stage yet. A stage can review a merge request, plan the tests for a ticket, explore a web page for bugs, or anything that you can write as a prompt.</p><div><button type="button" class="btn primary sm" data-stg-add>${ic("plus")}Add a stage</button></div></div>`}
+        </div>`;
+      main.scrollTop = keepY;
+      if (actSel) main.querySelector(actSel)?.focus({ preventScroll: true });
+      pickers.stage = st ? harnessPicker(main.querySelector("[data-stg-harness]"), harnesses, st.harness) : null;
+      pickers.stageOf = st || null;
+    };
+    draw();
+    const fieldAt = (path) => {
+      const [i, j] = String(path).split(".").map(Number);
+      const f = stage()?.fields[i];
+      return j == null || Number.isNaN(j) ? f : f?.items?.[j];
+    };
+    main.oninput = (e) => {
+      const t = e.target;
+      const st = stage();
+      if (!st) return;
+      if (t.dataset.sf && t.tagName !== "SELECT") {
+        st[t.dataset.sf] = t.value;
+        if (t.dataset.sf === "name") {
+          const b = main.querySelector(`[data-stg="${CSS.escape(st.id)}"] b`);
+          if (b) b.textContent = t.value || "Stage";
+        }
+      }
+      if (t.dataset.of && t.type !== "checkbox" && t.tagName !== "SELECT") st.outcomes[Number(t.dataset.oi)][t.dataset.of] = t.value;
+      if (t.dataset.ff && t.tagName !== "SELECT") {
+        const f = fieldAt(t.dataset.fpath);
+        if (!f) return;
+        if (t.dataset.ff === "choices") f.choices = t.value.split(",").map((x) => x.trim()).filter(Boolean);
+        else f[t.dataset.ff] = t.value;
+      }
+    };
+    main.onchange = (e) => {
+      const t = e.target;
+      const st = stage();
+      if (!st) return;
+      if (t.matches("[data-stg-ins]")) {
+        const v = t.value;
+        t.value = "";
+        const area = $("#stg-prompt", main);
+        if (!v || !area) return;
+        area.focus();
+        area.setRangeText(v, area.selectionStart, area.selectionEnd, "end");
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      if (t.dataset.sf === "projectId") st.projectId = t.value;
+      if (t.dataset.of === "lane") st.outcomes[Number(t.dataset.oi)].lane = t.value;
+      if (t.dataset.of === "wait") st.outcomes[Number(t.dataset.oi)].wait = t.checked;
+      if (t.dataset.ff === "kind") {
+        const f = fieldAt(t.dataset.fpath);
+        if (!f) return;
+        f.kind = t.value;
+        f.choices ||= [];
+        f.items ||= [];
+        draw();
+        main.querySelector(`[data-ff="${f.kind === "choice" ? "choices" : "kind"}"][data-fpath="${t.dataset.fpath}"]`)?.focus();
+      }
+      if (t.dataset.of === "lane" || t.dataset.of === "wait") {
+        const it = main.querySelector(`[data-stg="${CSS.escape(st.id)}"] .tx span`);
+        if (it) it.textContent = outcomesLine(st, bd);
+      }
+    };
+    main.onclick = async (e) => {
+      const t = e.target.closest("button");
+      if (!t) return;
+      const st = stage();
+      if (t.dataset.stg) {
+        cur = t.dataset.stg;
+        return draw();
+      }
+      if (t.matches("[data-goto]")) return show(t.dataset.goto);
+      if (t.matches("[data-stg-add]")) {
+        collect();
+        cur = newStage().id;
+        draw();
+        return $("#stg-name", main)?.select();
+      }
+      if (!st) return;
+      touched = true;
+      if (t.dataset.ws) {
+        st.workspace = t.dataset.ws;
+        draw();
+        return main.querySelector(`[data-ws="${st.workspace}"]`)?.focus();
+      }
+      if (t.matches("[data-o-add]")) {
+        st.outcomes.push({ name: "", when: "", lane: "", wait: true });
+        draw();
+        return main.querySelector(`[data-of="name"][data-oi="${st.outcomes.length - 1}"]`)?.focus();
+      }
+      if (t.dataset.oDel != null) {
+        st.outcomes.splice(Number(t.dataset.oDel), 1);
+        return draw();
+      }
+      if (t.dataset.fAdd != null) {
+        const blank = { name: "", kind: "text", help: "", choices: [], items: [] };
+        let path;
+        if (t.dataset.fAdd === "") {
+          st.fields.push(blank);
+          path = String(st.fields.length - 1);
+        } else {
+          const f = fieldAt(t.dataset.fAdd);
+          (f.items ||= []).push(blank);
+          path = `${t.dataset.fAdd}.${f.items.length - 1}`;
+        }
+        draw();
+        return main.querySelector(`[data-ff="name"][data-fpath="${path}"]`)?.focus();
+      }
+      if (t.dataset.fDel != null) {
+        const [i, j] = t.dataset.fDel.split(".").map(Number);
+        if (j == null || Number.isNaN(j)) st.fields.splice(i, 1);
+        else st.fields[i].items.splice(j, 1);
+        return draw();
+      }
+      if (t.matches("[data-stg-del]")) {
+        const used = usedIn(st);
+        const yes = await confirmDialog({
+          title: `Delete the ${st.name} stage?`,
+          text: used.length ? `It is a step in ${used.join(", ")}. Those steps go too. Its results on the cards stay.` : "No lane starts it. Its results on the cards stay.",
+          ok: "Delete stage",
+          danger: true,
+        });
+        if (!yes) return;
+        bd.stages = bd.stages.filter((x) => x !== st);
+        for (const l of bd.lanes) l.actions = l.actions.filter((x) => x.action !== `stage:${st.id}`);
+        cur = bd.stages[0]?.id || null;
+        pickers.stage = null;
+        pickers.stageOf = null;
+        draw();
+      }
+    };
+  }
+
   /**
    * Settings → Board: the name, the icon and the Jira query of the edited
    * board, and the button that deletes it. Save keeps the changes.
@@ -4579,6 +4989,11 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const laneOf = (st) => owner(st.name)?.id || autoLane(st);
     const nameOf = (id) => bd.lanes.find((l) => l.id === id)?.name || id;
     const stepHelp = (s) => {
+      if (s.action.startsWith("stage:")) {
+        const st = (bd.stages || []).find((x) => `stage:${x.id}` === s.action);
+        if (!st) return "The stage is gone.";
+        return `${esc(WORKSPACES[st.workspace]?.short || "")} ${esc(outcomesLine(st, bd))}`;
+      }
       const a = cfg.actions.find((x) => x.id === s.action);
       if (a) {
         if (a.kind === "shell") return a.command.trim() ? `Runs <code>${esc(clip(a.command.trim().split("\n")[0], 90))}</code>` : "No command yet. Add it in Settings → Actions.";
@@ -4599,7 +5014,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       );
     };
     const stepHtml = (l, s, j) => {
-      const info = stepInfo(s.action, cfg.actions);
+      const info = stepInfo(s.action, cfg.actions, bd);
       const others = bd.lanes.filter((x) => x.id !== l.id && !s.from.includes(x.id));
       const fromChips = s.from
         .map((f) => `<span class="st-chip">${esc(nameOf(f))}<button type="button" data-from-del="${esc(f)}" aria-label="Remove ${esc(nameOf(f))}" title="Remove">${ic("x")}</button></span>`)
@@ -4629,9 +5044,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         .map(([id, b]) => `<option value="${id}">${esc(b.name)}</option>`)
         .join("");
       const own = cfg.actions.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(KINDS[a.kind]?.name || a.kind)})</option>`).join("");
+      const stages = (bd.stages || [])
+        .filter((st) => !has(`stage:${st.id}`))
+        .map((st) => `<option value="stage:${esc(st.id)}">${esc(st.name)}</option>`)
+        .join("");
       return `<select class="input st-add step-add" data-step-add aria-label="Add a step to ${esc(l.name)}"><option value="">Add a step…</option><optgroup label="Built-in">${builtins}</optgroup>${
-        own ? `<optgroup label="Your actions">${own}</optgroup>` : ""
-      }<option value="__new">New action…</option></select>`;
+        stages ? `<optgroup label="Stages of this board">${stages}</optgroup>` : ""
+      }${own ? `<optgroup label="Your actions">${own}</optgroup>` : ""}<option value="__newstage">New stage…</option><option value="__new">New action…</option></select>`;
     };
     const laneHtml = (l, i) => {
       const mine = statuses.filter((st) => laneOf(st) === l.id);
@@ -4739,6 +5158,12 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (!l) return;
       if (t.dataset.f === "dropStatus") l.dropStatus = t.value;
       else if (t.matches("[data-step-add]") && t.value) {
+        if (t.value === "__newstage") {
+          const st = newStage();
+          l.actions.push({ action: `stage:${st.id}`, from: [], comment: "" });
+          focusStage = st.id;
+          return show("stages");
+        }
         if (t.value === "__new") {
           const a = newAction();
           l.actions.push({ action: a.id, from: [], comment: "" });
@@ -5307,7 +5732,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     collect();
     pickers = {};
     bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
-    if (["boardinfo", "board", "autopilot"].includes(tab)) show(tab);
+    if (["boardinfo", "board", "stages", "autopilot"].includes(tab)) show(tab);
   });
   $("#s-side", modal).addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");

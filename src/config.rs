@@ -167,6 +167,164 @@ pub mod step {
     /// Add a Jira comment (the step's `comment` text).
     pub const COMMENT: &str = "comment";
     pub const BUILTIN: [&str; 4] = [START_AGENT, START_QA, OPEN_MR, COMMENT];
+    /// A step `stage:<id>` starts the board's stage with that id.
+    pub const STAGE: &str = "stage:";
+
+    /// The stage id of a stage step.
+    pub fn stage_id(action: &str) -> Option<&str> {
+        action.strip_prefix(STAGE)
+    }
+}
+
+/// Where a stage's agent works.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Workspace {
+    /// No repository: the agent reads the card and what the prompt gives.
+    #[default]
+    None,
+    /// The worktree of the card's implementation agent, when there is one.
+    Ticket,
+    /// The stage's T3 Code project, to read only.
+    Repository,
+    /// A new branch and worktree of the stage's T3 Code project.
+    Branch,
+}
+
+/// The type of a result field.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Number,
+    /// One of `choices`.
+    Choice,
+    /// A list. Each item has the `items` fields, or is a text when `items` is empty.
+    List,
+    /// True or false.
+    Flag,
+}
+
+/// A value that a stage's agent must give back. The output schema, the card
+/// and the next stages use it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResultField {
+    /// Lower case letters, digits and `_` (see `field_name`).
+    pub name: String,
+    pub kind: FieldKind,
+    /// What the agent must put in it. It goes into the schema.
+    pub help: String,
+    pub choices: Vec<String>,
+    /// The fields of each list item (one level, no lists in it).
+    pub items: Vec<ResultField>,
+}
+
+/// A way a stage can end, and what then happens to the card.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Outcome {
+    /// Lower case letters, digits and `_`: the agent gives it in `outcome`.
+    pub name: String,
+    /// When the agent must choose it. It goes into the schema.
+    pub when: String,
+    /// The lane the card moves to. Empty: it stays.
+    pub lane: String,
+    /// The card waits for the user (Needs you) after this outcome.
+    pub wait: bool,
+}
+
+/// An agent step of a board: a prompt, where the agent works, the fields it
+/// gives back and its outcomes. A lane step `stage:<id>` starts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Stage {
+    pub id: String,
+    pub name: String,
+    /// Empty provider: the implementation agent of Settings → Agents.
+    pub harness: Harness,
+    pub workspace: Workspace,
+    /// The T3 Code project for `Repository` and `Branch`.
+    pub project_id: String,
+    /// The prompt template. Ticket placeholders work.
+    pub prompt: String,
+    pub fields: Vec<ResultField>,
+    pub outcomes: Vec<Outcome>,
+}
+
+/// Field and outcome names the result always has.
+const RESERVED_FIELDS: [&str; 2] = ["summary", "outcome"];
+
+/// A name for a field or an outcome: lower case letters, digits and `_`.
+pub fn field_name(raw: &str) -> String {
+    let mut n: String = raw
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    while n.contains("__") {
+        n = n.replace("__", "_");
+    }
+    let n = n.trim_matches('_').chars().take(40).collect::<String>();
+    if n.starts_with(|c: char| c.is_ascii_digit()) { format!("f_{n}") } else { n }
+}
+
+fn normalize_fields(fields: &mut Vec<ResultField>, nested: bool) {
+    let mut seen = std::collections::HashSet::new();
+    fields.retain_mut(|f| {
+        f.name = field_name(&f.name);
+        if f.name.is_empty() || RESERVED_FIELDS.contains(&f.name.as_str()) || !seen.insert(f.name.clone()) {
+            return false;
+        }
+        f.help = f.help.trim().to_string();
+        f.choices = f.choices.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+        f.choices.dedup();
+        if f.kind == FieldKind::Choice && f.choices.is_empty() {
+            f.kind = FieldKind::Text;
+        }
+        if f.kind == FieldKind::List && !nested {
+            normalize_fields(&mut f.items, true);
+        } else {
+            f.items.clear();
+        }
+        // No lists in a list item.
+        if nested && f.kind == FieldKind::List {
+            f.kind = FieldKind::Text;
+        }
+        true
+    });
+}
+
+impl Stage {
+    pub fn outcome(&self, name: &str) -> Option<&Outcome> {
+        self.outcomes.iter().find(|o| o.name == name)
+    }
+
+    /// Valid names, at least one outcome, and lanes of the board.
+    fn normalize(&mut self, lanes: &[Lane]) {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = "Stage".into();
+        }
+        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch) {
+            self.project_id.clear();
+        }
+        normalize_fields(&mut self.fields, false);
+        let mut seen = std::collections::HashSet::new();
+        self.outcomes.retain_mut(|o| {
+            o.name = field_name(&o.name);
+            o.when = o.when.trim().to_string();
+            if !lanes.iter().any(|l| l.id == o.lane) {
+                o.lane.clear();
+            }
+            !o.name.is_empty() && seen.insert(o.name.clone())
+        });
+        if self.outcomes.is_empty() {
+            self.outcomes.push(Outcome { name: "done".into(), when: "You finished the task.".into(), lane: String::new(), wait: true });
+        }
+    }
 }
 
 /// One thing a lane does when a card enters it.
@@ -515,6 +673,8 @@ pub struct Board {
     pub filter: BoardFilter,
     /// The steps Prompt Factory does without the user on this board.
     pub autopilot: Autopilot,
+    /// The board's own agent steps. Lane steps `stage:<id>` start them.
+    pub stages: Vec<Stage>,
 }
 
 impl Default for Board {
@@ -529,6 +689,7 @@ impl Default for Board {
             automation: Automation::default(),
             filter: BoardFilter::default(),
             autopilot: Autopilot::default(),
+            stages: Vec::new(),
         }
     }
 }
@@ -538,6 +699,10 @@ static NO_BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::de
 impl Board {
     pub fn lane(&self, id: &str) -> Option<&Lane> {
         self.lanes.iter().find(|l| l.id == id)
+    }
+
+    pub fn stage(&self, id: &str) -> Option<&Stage> {
+        self.stages.iter().find(|s| s.id == id)
     }
 
     /// The lane that starts QA: the pipeline's lane after the agent when it
@@ -567,6 +732,22 @@ impl Board {
     /// status is in one lane only, steps name known actions (`actions`: the
     /// custom action ids), and the pipeline points at real lanes.
     fn normalize(&mut self, actions: &std::collections::HashSet<String>) {
+        // Stage ids first: the lane steps name them.
+        let mut seen_stages = std::collections::HashSet::new();
+        for (n, st) in self.stages.iter_mut().enumerate() {
+            let mut id = board_id(&st.id);
+            if id.is_empty() {
+                id = board_id(&st.name);
+            }
+            if id.is_empty() || seen_stages.contains(&id) {
+                let base = if id.is_empty() { format!("stage-{n}") } else { id.clone() };
+                id = std::iter::once(base.clone()).chain((2..).map(|i| format!("{base}-{i}"))).find(|x| !seen_stages.contains(x)).unwrap();
+            }
+            seen_stages.insert(id.clone());
+            st.id = id;
+        }
+        let mut actions = actions.clone();
+        actions.extend(seen_stages.iter().map(|id| format!("{}{id}", step::STAGE)));
         let mut seen_ids = std::collections::HashSet::new();
         let mut seen_status = std::collections::HashSet::new();
         let mut lanes = Vec::new();
@@ -634,6 +815,10 @@ impl Board {
         }
         if self.icon.is_empty() || self.icon.len() > 40 || !self.icon.chars().all(|c| c.is_ascii_alphanumeric()) {
             self.icon = "kanban".into();
+        }
+        let lanes = self.lanes.clone();
+        for st in self.stages.iter_mut() {
+            st.normalize(&lanes);
         }
     }
 }

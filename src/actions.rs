@@ -22,14 +22,17 @@ const KEEP: usize = 200;
 pub struct ActionRun {
     pub id: String,
     pub key: String,
+    /// The board of the lane that ran it.
+    pub board: String,
     /// The custom action id, or a built-in step id.
     pub action: String,
     pub name: String,
-    /// agent | shell | webhook | comment
+    /// agent | shell | webhook | comment | stage
     pub kind: String,
     /// The lane name. Empty for a run by hand.
     pub lane: String,
     /// running | ok | failed | input (the agent waits for an answer in T3 Code)
+    /// | waits (a stage outcome that waits for the user)
     pub state: String,
     pub started: String,
     pub finished: String,
@@ -49,6 +52,15 @@ pub struct ActionRun {
     /// The user's answers to `missing`, in the same order. Empty text: no answer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<String>,
+    /// A stage's outcome name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    /// A stage's result fields, as the agent gave them.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub result: Value,
+    /// The user dismissed a stage run that failed or asked a question. The log keeps it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cleared: bool,
 }
 
 /// The questions of readiness checks that the user answered in Prompt Factory, for
@@ -104,7 +116,7 @@ pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check
     Ok(())
 }
 
-fn log_path() -> std::path::PathBuf {
+pub(crate) fn log_path() -> std::path::PathBuf {
     app_data_dir().join("action-runs.json")
 }
 
@@ -122,7 +134,7 @@ pub fn load_log() -> Vec<ActionRun> {
     log
 }
 
-pub fn save_log(sh: &S) {
+pub(crate) fn save_log(sh: &S) {
     let log = sh.action_runs.lock().unwrap().clone();
     let _ = std::fs::create_dir_all(app_data_dir());
     if let Ok(text) = serde_json::to_string_pretty(&log) {
@@ -130,11 +142,12 @@ pub fn save_log(sh: &S) {
     }
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, lane: &str) -> String {
+pub(crate) fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, mv: &Moving) -> String {
+    let lane = if mv.by_hand { "" } else { mv.lane.as_str() };
     let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), fastrand());
     crate::debug::log("action", &format!("{key}: {kind} action {name:?} started{}", if lane.is_empty() { " by hand".to_string() } else { format!(" in lane {lane}") }));
     {
@@ -142,6 +155,7 @@ fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, lane: &str) ->
         log.push(ActionRun {
             id: id.clone(),
             key: key.into(),
+            board: mv.board.clone(),
             action: action.into(),
             name: name.into(),
             kind: kind.into(),
@@ -150,15 +164,22 @@ fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, lane: &str) ->
             started: now(),
             ..Default::default()
         });
-        let extra = log.len().saturating_sub(KEEP);
-        log.drain(..extra);
+        // The oldest runs go first, but a stage result that waits for the user stays.
+        let mut extra = log.len().saturating_sub(KEEP);
+        log.retain(|r| {
+            if extra > 0 && r.state != "waits" {
+                extra -= 1;
+                return false;
+            }
+            true
+        });
     }
     save_log(sh);
     sh.emit();
     id
 }
 
-fn set_link(sh: &S, id: &str, link: &str) {
+pub(crate) fn set_link(sh: &S, id: &str, link: &str) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
         r.link = link.into();
     }
@@ -174,7 +195,7 @@ fn set_verdict(sh: &S, id: &str, ready: bool, already_done: bool, missing: Vec<S
     }
 }
 
-fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
+pub(crate) fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter().find(|r| r.id == id) {
         let line = format!("{}: action {:?} {state}{}", r.key, r.name, if detail.trim().is_empty() { String::new() } else { format!("\n{}", crate::debug::head(&detail, 12)) });
         if state == "ok" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
@@ -192,7 +213,7 @@ fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
 }
 
 /// A small random number for unique log ids (no extra crate).
-fn fastrand() -> u32 {
+pub(crate) fn fastrand() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
@@ -204,6 +225,8 @@ fn fastrand() -> u32 {
 /// Where the card goes, and from where. For a run by hand both are the current lane.
 #[derive(Debug, Clone, Default)]
 pub struct Moving {
+    /// The board of the lane.
+    pub board: String,
     pub lane: String,
     pub from: String,
     /// Run from the ticket panel, not by a move.
@@ -226,16 +249,16 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
 ];
 
 /// Everything an action can know about the ticket, by name.
-struct Context {
-    ticket: Ticket,
-    run: Option<Run>,
-    vars: Vec<(&'static str, String)>,
+pub(crate) struct Context {
+    pub ticket: Ticket,
+    pub run: Option<Run>,
+    pub vars: Vec<(&'static str, String)>,
     /// The user's answers to earlier readiness questions.
-    answers: Vec<(String, String)>,
+    pub answers: Vec<(String, String)>,
 }
 
 impl Context {
-    fn get(&self, name: &str) -> &str {
+    pub fn get(&self, name: &str) -> &str {
         self.vars.iter().find(|(k, _)| *k == name).map_or("", |(_, v)| v.as_str())
     }
 
@@ -272,7 +295,7 @@ impl Context {
     }
 }
 
-async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
+pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
     let (ticket, comments) = crate::engine::ticket_and_comments(sh, key).await?;
     let run = sh.get_run(key);
     let mut vars = prompts::ticket_vars(&ticket, &comments);
@@ -321,7 +344,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         .unwrap()
         .iter()
         .any(|r| r.key == key && r.action == action.id && r.state == "running");
-    let id = begin(sh, key, &action.id, &action.name, kind, if mv.by_hand { "" } else { &mv.lane });
+    let id = begin(sh, key, &action.id, &action.name, kind, mv);
     if busy {
         finish(sh, &id, "failed", "Skipped: this action was still running for the ticket.".into(), String::new());
         return;
@@ -368,7 +391,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
 
 /// The built-in comment step, with placeholders, in the same log.
 pub async fn comment(sh: &S, key: &str, text: &str, mv: &Moving) {
-    let id = begin(sh, key, crate::config::step::COMMENT, "Jira comment", "comment", &mv.lane);
+    let id = begin(sh, key, crate::config::step::COMMENT, "Jira comment", "comment", mv);
     let res: Result<()> = async {
         let ctx = context(sh, key, mv).await?;
         let body = prompts::render(text, &ctx.vars);
@@ -699,7 +722,7 @@ pub fn run_by_hand(sh: &S, key: &str, action_id: &str) -> Result<()> {
     let board = sh.board(&sh.board_of(key));
     let lane_id = engine::ticket_lane(sh, &board.id, key);
     let name = board.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
-    let mv = Moving { lane: name.clone(), from: name, by_hand: true };
+    let mv = Moving { board: board.id.clone(), lane: name.clone(), from: name, by_hand: true };
     let (sh, key) = (sh.clone(), key.to_string());
     tauri::async_runtime::spawn(async move {
         run(&sh, &key, &action, &mv).await;
