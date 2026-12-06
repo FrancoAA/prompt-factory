@@ -137,7 +137,7 @@ The setup actions work only in the Prompt Factory window. In a browser (web acce
 - **Jira Cloud:** site URL, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The app uses REST v3.
 - **Jira Data Center / Server:** site URL and a personal access token. Leave the email empty. The app uses REST v2 with a Bearer token.
 
-The app reads who you are from the token (`/myself`). The board query defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. You can change it in Settings → Jira.
+The app reads who you are from the token (`/myself`). The query of the Development board defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. Each board has its own query: change it in Settings → Board.
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
 
@@ -155,9 +155,21 @@ A local task works like a Jira ticket: you drag it, agents implement it and QA c
 
 In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete task** (not while an agent works on it) and **Create in Jira…**. **Create in Jira** makes a Jira issue from the task: Jira gets the title, the description and the comments (as one comment), and the issue goes to the task's lane. The agent run, its threads, its branch and its lane-action log move to the new key.
 
+## Boards
+
+The sidebar lists your boards. A board has its own Jira query, lanes, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
+
+- **New board** in the sidebar starts a board as an **Empty board** (the four lanes, nothing runs, no query), as **Development**, or as a **copy** of one of your boards.
+- Settings has a **This board** group with a board selector: **Board** (name, icon, Jira query, delete), **Lanes** and **Autopilot**. An empty query gives a board with local tasks only.
+- A new local task goes to the board you look at. When you delete a board, its local tasks and agent runs go to the first board. Jira does not change.
+- **Needs you** and **Agents at work** show the runs of all boards; with more than one board, each row names its board. A click opens the board and the ticket.
+- A ticket has one agent run at a time. When a ticket is on two boards, the other board shows where the run is, with **Open it on …**.
+- Autopilot runs for each board with its own settings. The agent limit and the daily budget count all boards. The Autopilot button pauses the board you look at.
+- In a narrow window, the top bar has the board selector.
+
 ## Lanes
 
-The board has four built-in lanes (To Do, In Progress, QA, Done), and you can add more. Set them up in **Settings → Board**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
+The board has four built-in lanes (To Do, In Progress, QA, Done), and you can add more. Each board has its own lanes. Set them up in **Settings → Lanes**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
 
 Each lane has:
 
@@ -183,7 +195,7 @@ The agent pipeline works the same way: when Jira cannot show the lane where the 
 
 ### Your own actions
 
-**Settings → Actions** keeps your own actions. Add one to a lane with **Add a step…** in Settings → Board (or **New action…** there). The **⋯** menu of a ticket has **Run an action**, to run one now.
+**Settings → Actions** keeps your own actions. Add one to a lane with **Add a step…** in Settings → Lanes (or **New action…** there). The **⋯** menu of a ticket has **Run an action**, to run one now.
 
 | Kind | What it does |
 |---|---|
@@ -209,7 +221,7 @@ The lane does not start the developer agent: drag the card to In Progress when y
 
 The ticket panel's Agent tab lists the last runs under **Lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
 
-**Agent pipeline** (Settings → Board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Prompt Factory also adds a Jira comment with the QA summary), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Prompt Factory asks you** limits the rounds.
+**Agent pipeline** (Settings → Lanes, for each board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Prompt Factory also adds a Jira comment with the QA summary), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Prompt Factory asks you** limits the rounds.
 
 Settings from older versions (column map, QA label, the Automation switches) become lanes the first time the new version starts.
 
@@ -226,7 +238,7 @@ The filter bar above the board narrows the tickets. Prompt Factory saves the fil
 
 The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or else it searches GitLab for the ticket key in the title, the description and the branch (at most every 10 minutes for each ticket). **Not checked yet** shows the tickets that Prompt Factory did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
-A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Jira.
+A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Board.
 
 The end of the filter bar shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so.
 

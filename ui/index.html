@@ -71,10 +71,7 @@
         <input id="search" placeholder="Search tickets" spellcheck="false" aria-label="Search tickets">
         <kbd>/</kbd>
       </label>
-      <nav class="sb-views" aria-label="Views">
-        <button class="sb-row on" data-view="board" data-open-board><span data-icon="kanban"></span><span class="lbl">Board</span></button>
-        <button class="sb-row" data-view="stats" data-open-stats><span data-icon="chart"></span><span class="lbl">Stats</span></button>
-      </nav>
+      <nav class="sb-views" id="sb-boards" aria-label="Boards"></nav>
       <nav class="sb-scroll" id="sb-nav"></nav>
       <div class="sb-foot">
         <div id="sb-status"></div>
@@ -90,6 +87,7 @@
         <button class="debug-pill hidden" id="btn-debug" title="Debug mode: open the log"><span data-icon="bug"></span>Debug</button>
         <!-- Narrow windows hide the sidebar; these replace its search and settings. -->
         <div class="tb-tools">
+          <select class="input tb-boards" id="tb-boards" aria-label="Board"></select>
           <label class="sb-search tb-search">
             <span data-icon="search"></span>
             <input id="search-compact" placeholder="Search" spellcheck="false" aria-label="Search tickets">

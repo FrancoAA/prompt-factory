@@ -88,19 +88,17 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     let mut config = config;
     config.appearance = config.appearance.clean();
     let jql_changed;
+    let first;
     {
         let mut cur = sh.config.lock().unwrap();
-        jql_changed = cur.jql != config.jql;
-        // The Jira and GitLab connections and the board filter have their own commands.
+        // A new board, a board that is gone, or a changed JQL: read Jira again.
+        let jqls = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.jql.trim().to_string())).collect::<Vec<_>>();
+        jql_changed = jqls(&cur) != jqls(&config);
+        // The Jira and GitLab connections and the board filters have their own commands.
         // So do the harnesses chosen per linked environment (start dialog).
         // Web access too (Settings → Web access applies at once).
-        let (jira, gitlab, filter, remote, web) = (
-            cur.jira.clone(),
-            cur.gitlab.clone(),
-            cur.filter.clone(),
-            cur.remote_agents.clone(),
-            cur.web.clone(),
-        );
+        let (jira, gitlab, remote, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.remote_agents.clone(), cur.web.clone());
+        let filters: Vec<(String, config::BoardFilter)> = cur.boards.iter().map(|b| (b.id.clone(), b.filter.clone())).collect();
         // A deleted action's secret goes too.
         for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
             config::delete_secret(config::Vault::Action, &gone.id);
@@ -108,12 +106,13 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         *cur = config;
         cur.jira = jira;
         cur.gitlab = gitlab;
-        cur.filter = filter;
+        for (id, f) in filters {
+            if let Some(b) = cur.board_mut(&id) {
+                b.filter = f;
+            }
+        }
         cur.remote_agents = remote;
         cur.web = web;
-        if cur.jql.trim().is_empty() {
-            cur.jql = config::default_jql();
-        }
         cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
         // A template equal to the default is saved as "default".
         let same = |a: &str, b: &str| a.trim() == b.trim();
@@ -125,6 +124,13 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         }
         cur.normalize();
         cur.save().map_err(err)?;
+        first = cur.first_board();
+    }
+    // The runs of a board that is gone go to the first board.
+    let ids: Vec<String> = sh.config().boards.iter().map(|b| b.id.clone()).collect();
+    let moved: Vec<String> = sh.runs.lock().unwrap().values().filter(|r| !ids.contains(&r.board)).map(|r| r.key.clone()).collect();
+    for key in moved {
+        sh.update(&key, |r| r.board = first.clone());
     }
     if jql_changed && sh.jira.lock().unwrap().is_some() {
         engine::sync(&sh).await.map_err(err)?;
@@ -169,8 +175,9 @@ async fn jira_statuses(sh: State<'_, S>) -> Res<Vec<jira::StatusInfo>> {
 }
 
 #[tauri::command]
-async fn draft_dispatch(sh: State<'_, S>, key: String) -> Res<Draft> {
-    engine::draft(&sh, &key).await.map_err(err)
+async fn draft_dispatch(sh: State<'_, S>, key: String, board: Option<String>) -> Res<Draft> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::draft(&sh, &board, &key).await.map_err(err)
 }
 
 #[tauri::command]
@@ -352,35 +359,40 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-async fn move_ticket(sh: State<'_, S>, key: String, lane: String) -> Res<Snapshot> {
+async fn move_ticket(sh: State<'_, S>, key: String, lane: String, board: Option<String>) -> Res<Snapshot> {
     // When Jira does not follow, the card's `hold` says why.
-    engine::enter_lane(&sh, &key, &lane).await.map_err(err)?;
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::enter_lane(&sh, &board, &key, &lane).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
 /// "Try Jira again" for a card that the board holds in a lane.
 #[tauri::command]
-async fn retry_hold(sh: State<'_, S>, key: String) -> Res<Snapshot> {
-    engine::retry_hold(&sh, &key).await.map_err(err)?;
+async fn retry_hold(sh: State<'_, S>, key: String, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::retry_hold(&sh, &board, &key).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
 /// The statuses Jira allows from the ticket's status, for "Set a Jira status…".
 #[tauri::command]
-async fn status_moves(sh: State<'_, S>, key: String) -> Res<Vec<engine::StatusMove>> {
-    engine::status_moves(&sh, &key).await.map_err(err)
+async fn status_moves(sh: State<'_, S>, key: String, board: Option<String>) -> Res<Vec<engine::StatusMove>> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::status_moves(&sh, &board, &key).await.map_err(err)
 }
 
 #[tauri::command]
-async fn set_jira_status(sh: State<'_, S>, key: String, transition: String) -> Res<Snapshot> {
-    engine::set_jira_status(&sh, &key, &transition).await.map_err(err)?;
+async fn set_jira_status(sh: State<'_, S>, key: String, transition: String, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::set_jira_status(&sh, &board, &key, &transition).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
-/// Turns the Jira status sync of one ticket off or on.
+/// Turns the Jira status sync of one ticket off or on, on one board.
 #[tauri::command]
-async fn set_status_sync(sh: State<'_, S>, key: String, on: bool) -> Res<Snapshot> {
-    engine::set_status_sync(&sh, &key, on).await.map_err(err)?;
+async fn set_status_sync(sh: State<'_, S>, key: String, on: bool, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.board_of(&key));
+    engine::set_status_sync(&sh, &board, &key, on).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -591,8 +603,9 @@ fn optimize_decide(sh: State<'_, S>, scope: String, id: String, decision: String
 }
 
 #[tauri::command]
-async fn set_filter(sh: State<'_, S>, filter: BoardFilter) -> Res<Snapshot> {
-    engine::set_filter(&sh, filter).await.map_err(err)?;
+async fn set_filter(sh: State<'_, S>, filter: BoardFilter, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.config().first_board());
+    engine::set_filter(&sh, &board, filter).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -970,8 +983,9 @@ fn debug_inspector(window: tauri::WebviewWindow) -> Res<()> {
 
 /// The switch and the Pause button in the Autopilot panel.
 #[tauri::command]
-fn autopilot_pause(sh: State<'_, S>, paused: bool) -> Res<Snapshot> {
-    autopilot::set_paused(&sh, paused).map_err(err)?;
+fn autopilot_pause(sh: State<'_, S>, paused: bool, board: Option<String>) -> Res<Snapshot> {
+    let board = board.unwrap_or_else(|| sh.config().first_board());
+    autopilot::set_paused(&sh, &board, paused).map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -1118,14 +1132,14 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "t3_theme" => out(t3_theme(st())),
         "list_themes" => out(list_themes(st())),
         "jira_statuses" => out(jira_statuses(st()).await?),
-        "draft_dispatch" => out(draft_dispatch(st(), key()?).await?),
+        "draft_dispatch" => out(draft_dispatch(st(), key()?, arg(&a, "board")?).await?),
         "dispatch" => out(dispatch(st(), arg(&a, "req")?).await?),
         "answer_agent" => out(answer_agent(st(), key()?, arg(&a, "text")?).await?),
-        "move_ticket" => out(move_ticket(st(), key()?, arg(&a, "lane")?).await?),
-        "retry_hold" => out(retry_hold(st(), key()?).await?),
-        "status_moves" => out(status_moves(st(), key()?).await?),
-        "set_jira_status" => out(set_jira_status(st(), key()?, arg(&a, "transition")?).await?),
-        "set_status_sync" => out(set_status_sync(st(), key()?, arg(&a, "on")?).await?),
+        "move_ticket" => out(move_ticket(st(), key()?, arg(&a, "lane")?, arg(&a, "board")?).await?),
+        "retry_hold" => out(retry_hold(st(), key()?, arg(&a, "board")?).await?),
+        "status_moves" => out(status_moves(st(), key()?, arg(&a, "board")?).await?),
+        "set_jira_status" => out(set_jira_status(st(), key()?, arg(&a, "transition")?, arg(&a, "board")?).await?),
+        "set_status_sync" => out(set_status_sync(st(), key()?, arg(&a, "on")?, arg(&a, "board")?).await?),
         "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
         "answer_questions" => out(answer_questions(
             st(),
@@ -1154,7 +1168,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "jira_create_fields" => out(jira_create_fields(st(), arg(&a, "project")?, arg(&a, "issueType")?).await?),
         "create_jira_issue" => out(create_jira_issue(st(), arg(&a, "issue")?).await?),
         "task_to_jira" => out(task_to_jira(st(), key()?, arg(&a, "issue")?).await?),
-        "set_filter" => out(set_filter(st(), arg(&a, "filter")?).await?),
+        "set_filter" => out(set_filter(st(), arg(&a, "filter")?, arg(&a, "board")?).await?),
         "connect_gitlab" => out(connect_gitlab(st(), arg(&a, "url")?, arg(&a, "token")?).await?),
         "disconnect_gitlab" => out(disconnect_gitlab(st())),
         "open_mr" => out(open_mr(st(), key()?).await?),
@@ -1166,7 +1180,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "resolve_link" => out(resolve_link(arg(&a, "url")?)?),
         // Setup: the checks only. Installs and terminals need the window.
         "setup_state" => out(setup_state(st()).await?),
-        "autopilot_pause" => out(autopilot_pause(st(), arg(&a, "paused")?)?),
+        "autopilot_pause" => out(autopilot_pause(st(), arg(&a, "paused")?, arg(&a, "board")?)?),
         "autopilot_log" => out(autopilot_log()),
         "setup_skip" => out(setup_skip(st(), arg(&a, "skipped")?)?),
         _ => Err(format!("\"{cmd}\" works only in the Prompt Factory window.")),

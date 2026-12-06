@@ -9,11 +9,13 @@
 //! - Optional, off by default: it merges a merge request that the reviewers
 //!   approved and whose pipeline passed. It never approves.
 //!
+//! Each board has its own Autopilot: its lane, rules, switches and limits.
 //! Limits: agents at the same time, a daily budget and working hours stop new
-//! starts and tries. A pause in the top bar stops everything. Each step goes on
-//! the card's timeline and in the Autopilot log (`autopilot-log.json`).
+//! starts and tries. The agents and the cost of all boards count against each
+//! board's limits. A pause in the top bar stops everything on that board. Each
+//! step goes on the card's timeline and in the Autopilot log (`autopilot-log.json`).
 
-use crate::config::{ApRule, Autopilot, Config};
+use crate::config::{ApRule, Autopilot, Board, Config};
 use crate::engine::{self, BoardTicket, DispatchRequest, Phase, Run, S};
 use anyhow::Result;
 use chrono::{Datelike, Local, NaiveTime};
@@ -61,10 +63,11 @@ pub fn working(runs: &BTreeMap<String, Run>) -> u32 {
     runs.values().filter(|r| r.live || matches!(r.phase, Phase::Implementing | Phase::Qa)).count() as u32
 }
 
-pub fn status(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
-    let ap = &cfg.autopilot;
+/// The Autopilot status of a board. `tickets` and `runs`: all boards'.
+pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
+    let ap = &b.autopilot;
     let working = working(runs);
-    let (next, skipped) = queue(cfg, tickets, runs);
+    let (next, skipped) = queue(b, tickets, runs);
     let spent = spent_today();
     let gate = gate(ap, t3_online, working, spent, Local::now().naive_local());
     let state = if !ap.any_on() {
@@ -91,7 +94,17 @@ pub fn status(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run
         hours_note: hours_note(&ap.hours, Local::now().naive_local()),
         next: next.into_iter().take(5).collect(),
         skipped: skipped.into_iter().take(5).collect(),
-        log: read_log().into_iter().rev().take(6).collect(),
+        log: read_log().into_iter().rev().filter(|e| on_board(e, b, runs)).take(6).collect(),
+    }
+}
+
+/// True when the log entry is about the board: it names the board, or the
+/// run of its ticket is on the board.
+pub fn on_board(e: &LogEntry, b: &Board, runs: &BTreeMap<String, Run>) -> bool {
+    if e.board.is_empty() {
+        runs.get(&e.key).is_some_and(|r| r.board == b.id)
+    } else {
+        e.board == b.id
     }
 }
 
@@ -235,12 +248,12 @@ fn priority_rank(p: &str) -> u8 {
 }
 
 /// The lane Autopilot takes tickets from.
-pub fn from_lane(cfg: &Config) -> String {
-    let id = cfg.autopilot.from_lane.trim();
-    if !id.is_empty() && cfg.lane(id).is_some() {
+pub fn from_lane(b: &Board) -> String {
+    let id = b.autopilot.from_lane.trim();
+    if !id.is_empty() && b.lane(id).is_some() {
         return id.to_string();
     }
-    cfg.lanes.first().map(|l| l.id.clone()).unwrap_or_default()
+    b.first_lane()
 }
 
 /// Tickets that Prompt Factory could not start, with the reason. A ticket
@@ -251,10 +264,11 @@ fn not_started(key: &str) -> Option<String> {
     NOT_STARTED.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned())
 }
 
-/// The tickets to start, in order, and the ones in the lane it skips.
-pub fn queue(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
-    let ap = &cfg.autopilot;
-    let lane = from_lane(cfg);
+/// The tickets of the board to start, in order, and the ones in the lane it skips.
+pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
+    let ap = &b.autopilot;
+    let lane = from_lane(b);
+    let board = b.id.as_str();
     let mut take: Vec<&BoardTicket> = Vec::new();
     let mut skip = Vec::new();
     let item = |b: &BoardTicket, reason: String| QueueItem {
@@ -263,7 +277,7 @@ pub fn queue(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>
         priority: b.ticket.priority.clone(),
         reason,
     };
-    for b in tickets.iter().filter(|b| b.column == lane) {
+    for b in tickets.iter().filter(|t| t.board == board && t.column == lane) {
         let reason = if runs.contains_key(&b.ticket.key) {
             Some("It had an agent run".to_string())
         } else if let Some(r) = rule_block(&b.ticket, ap) {
@@ -299,7 +313,7 @@ fn spent_today() -> Option<f64> {
 
 /// Counts today's cost again when it is older than 5 minutes. Only with a budget.
 async fn count_spent(sh: &S) {
-    if sh.config().autopilot.daily_budget <= 0.0 {
+    if !sh.config().boards.iter().any(|b| b.autopilot.daily_budget > 0.0) {
         return;
     }
     let today = Local::now().format("%Y-%m-%d").to_string();
@@ -326,6 +340,8 @@ pub struct LogEntry {
     pub at: String,
     /// start | retry | move | fix | stop | answer | ask | merge | error | pause
     pub kind: String,
+    /// The board id. Empty: the board of the ticket's run.
+    pub board: String,
     pub key: String,
     pub text: String,
     pub detail: String,
@@ -350,9 +366,15 @@ pub fn read_log() -> Vec<LogEntry> {
 }
 
 pub fn log(kind: &str, key: &str, text: impl Into<String>, detail: impl Into<String>) {
+    log_on("", kind, key, text, detail)
+}
+
+/// A log entry about a board, for a step with no run (or before the run).
+pub fn log_on(board: &str, kind: &str, key: &str, text: impl Into<String>, detail: impl Into<String>) {
     let e = LogEntry {
         at: chrono::Utc::now().to_rfc3339(),
         kind: kind.into(),
+        board: board.into(),
         key: key.into(),
         text: text.into(),
         detail: detail.into(),
@@ -379,23 +401,31 @@ pub fn log(kind: &str, key: &str, text: impl Into<String>, detail: impl Into<Str
 
 // ---------------------------------------------------------------- actions
 
-/// One Autopilot pass: tries failed runs again, then starts tickets. The
-/// engine calls it every 30 seconds.
+/// One Autopilot pass over each board whose Autopilot is on: tries failed
+/// runs again, then starts tickets. The engine calls it every 30 seconds.
 pub async fn tick(sh: &S) {
     let cfg = sh.config();
-    let ap = cfg.autopilot.clone();
-    if !ap.active() {
+    if !cfg.boards.iter().any(|b| b.autopilot.active()) {
         return;
     }
     count_spent(sh).await;
     let snap = sh.snapshot();
-    let now = Local::now().naive_local();
+    // The agents of all boards share the slots of each board's limit.
     let mut working = working(&snap.runs);
+    for b in cfg.boards.iter().filter(|b| b.autopilot.active()) {
+        tick_board(sh, &cfg, b, &snap, &mut working).await;
+    }
+}
+
+async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, working: &mut u32) {
+    let ap = b.autopilot.clone();
+    let now = Local::now().naive_local();
     let t3 = snap.t3_online;
+    let runs: Vec<&Run> = snap.runs.values().filter(|r| r.board == b.id).collect();
 
     // Tries: the run keeps its slot, so the number of agents does not stop them.
     if ap.retries > 0 && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
-        for r in snap.runs.values().filter(|r| r.phase == Phase::Failed && r.retryable && !r.live) {
+        for r in runs.iter().filter(|r| r.phase == Phase::Failed && r.retryable && !r.live) {
             if r.auto_tries >= ap.retries || minutes_since(&r.phase_since) < ap.retry_wait_min as i64 {
                 continue;
             }
@@ -405,7 +435,7 @@ pub async fn tick(sh: &S) {
 
     // Questions: a stand-in answers. Like a try, the run keeps its slot.
     if ap.questions == "standin" && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
-        for r in snap.runs.values().filter(|r| wants_standin(r)) {
+        for r in runs.iter().filter(|r| wants_standin(r)) {
             if STANDIN_BUSY.lock().unwrap().get_or_insert_with(Default::default).insert(r.key.clone()) {
                 let (sh2, key) = (sh.clone(), r.key.clone());
                 tauri::async_runtime::spawn(async move {
@@ -420,7 +450,7 @@ pub async fn tick(sh: &S) {
     if ap.merge_after_approval && in_hours(&ap.hours, now) {
         // Two tickets can share one merge request: merge it once.
         let mut done = std::collections::HashSet::new();
-        for r in snap.runs.values().filter(|r| can_merge(r)) {
+        for r in runs.iter().filter(|r| can_merge(r)) {
             let id = r.mr.as_ref().map(|m| (m.project_id, m.project_path.clone(), m.iid));
             if done.insert(id) {
                 merge(sh, r).await;
@@ -430,17 +460,17 @@ pub async fn tick(sh: &S) {
 
     // Merge request fixes: before new starts, so that work ends first.
     if ap.fix_pipeline || ap.fix_conflicts {
-        for r in snap.runs.values() {
+        for r in runs.iter() {
             let fix = mr_fix(&ap, r);
             if fix == MrFix::None {
                 continue;
             }
             let gives_up = matches!(fix, MrFix::StopPipeline | MrFix::StopConflicts);
-            if !gives_up && gate(&ap, t3, working, spent_today(), now) != Gate::Open {
+            if !gives_up && gate(&ap, t3, *working, spent_today(), now) != Gate::Open {
                 continue;
             }
             if fix_mr(sh, &ap, r, fix).await {
-                working += 1;
+                *working += 1;
             }
         }
     }
@@ -449,25 +479,25 @@ pub async fn tick(sh: &S) {
     if !ap.pick_up {
         return;
     }
-    let (next, _) = queue(&cfg, &snap.tickets, &snap.runs);
+    let (next, _) = queue(b, &snap.tickets, &snap.runs);
     for q in next {
-        if gate(&ap, t3, working, spent_today(), now) != Gate::Open {
+        if gate(&ap, t3, *working, spent_today(), now) != Gate::Open {
             break;
         }
-        match start(sh, &cfg, &q.key, false).await {
-            Ok(()) => working += 1,
+        match start(sh, cfg, b, &q.key, false).await {
+            Ok(()) => *working += 1,
             Err(e) => {
                 let msg = first_line(&e.to_string());
                 NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert(q.key.clone(), msg.clone());
-                log("error", &q.key, format!("Could not start {}", q.key), msg);
+                log_on(&b.id, "error", &q.key, format!("Could not start {}", q.key), msg);
                 sh.emit();
             }
         }
     }
     // A ticket that left the lane can be tried again when it comes back.
-    let lane = from_lane(&cfg);
+    let lane = from_lane(b);
     if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
-        m.retain(|k, _| snap.tickets.iter().any(|t| &t.ticket.key == k && t.column == lane));
+        m.retain(|k, _| snap.tickets.iter().any(|t| &t.ticket.key == k && t.column == lane && t.board == b.id));
     }
 }
 
@@ -482,15 +512,15 @@ fn minutes_since(ts: &str) -> i64 {
 }
 
 /// Why Autopilot takes this ticket, for the log and the timeline.
-fn why(cfg: &Config) -> String {
-    let rules: Vec<String> = cfg
+fn why(b: &Board) -> String {
+    let rules: Vec<String> = b
         .autopilot
         .only
         .iter()
         .filter(|r| !r.value.trim().is_empty())
         .map(|r| format!("{} {}", field_name(&r.field).to_lowercase(), r.value.trim()))
         .collect();
-    let lane = engine::lane_name(cfg, &from_lane(cfg));
+    let lane = engine::lane_name(b, &from_lane(b));
     if rules.is_empty() {
         format!("Next in {lane} · a slot was free")
     } else {
@@ -503,8 +533,8 @@ fn why(cfg: &Config) -> String {
 /// Starts the agent like the start dialog does, with the settings of
 /// Settings → Agents, and lets the agent find the repository. `again`: a try
 /// after a failure, which has its own event and log entry.
-async fn start(sh: &S, cfg: &Config, key: &str, again: bool) -> Result<()> {
-    let d = engine::draft(sh, key).await?;
+async fn start(sh: &S, cfg: &Config, b: &Board, key: &str, again: bool) -> Result<()> {
+    let d = engine::draft(sh, &b.id, key).await?;
     // The start dialog remembers the user's last choices: keep them.
     let keep = (cfg.last_project_id.clone(), cfg.last_environment_id.clone(), cfg.last_mr_early);
     let res = engine::dispatch(
@@ -521,6 +551,7 @@ async fn start(sh: &S, cfg: &Config, key: &str, again: bool) -> Result<()> {
             prompt: d.prompt,
             environment_id: None,
             lane: None,
+            board: Some(b.id.clone()),
         },
     )
     .await;
@@ -534,7 +565,7 @@ async fn start(sh: &S, cfg: &Config, key: &str, again: bool) -> Result<()> {
         sh.update(key, |r| r.autopilot = true);
         return Ok(());
     }
-    let reason = why(cfg);
+    let reason = why(b);
     sh.update(key, |r| {
         r.autopilot = true;
         r.event("autopilot", "Autopilot started the agent").detail = reason.clone();
@@ -546,7 +577,8 @@ async fn start(sh: &S, cfg: &Config, key: &str, again: bool) -> Result<()> {
 /// Tries a failed run again. A run with no thread starts again from the start.
 async fn try_again(sh: &S, r: &Run) {
     let n = r.auto_tries + 1;
-    let of = sh.config().autopilot.retries;
+    let b = sh.board(&r.board);
+    let of = b.autopilot.retries;
     let cause = r.events.iter().rev().find(|e| e.kind == "error").map(|e| e.text.clone()).unwrap_or_default();
     let has_thread = r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty());
     sh.update(&r.key, |x| {
@@ -562,7 +594,7 @@ async fn try_again(sh: &S, r: &Run) {
         let cfg = sh.config();
         let old = sh.get_run(&r.key).map(|x| x.events).unwrap_or_default();
         sh.remove_run(&r.key);
-        start(sh, &cfg, &r.key, true).await.inspect(|_| {
+        start(sh, &cfg, &b, &r.key, true).await.inspect(|_| {
             sh.update(&r.key, |x| {
                 x.auto_tries = n;
                 let new = std::mem::take(&mut x.events);
@@ -851,13 +883,13 @@ async fn merge(sh: &S, r: &Run) {
 /// QA failed its last round. With "Move to a lane", the card goes to that
 /// lane, and the run waits there for the user.
 pub async fn after_qa_stop(sh: &S, key: &str, rounds: u32) {
-    let cfg = sh.config();
-    let ap = &cfg.autopilot;
+    let b = sh.board(&sh.board_of(key));
+    let ap = &b.autopilot;
     if ap.paused || ap.qa_fail != "lane" {
         return;
     }
-    let Some(lane) = cfg.lane(&ap.qa_fail_lane).cloned() else { return };
-    if engine::ticket_lane(sh, key) == lane.id {
+    let Some(lane) = b.lane(&ap.qa_fail_lane).cloned() else { return };
+    if engine::ticket_lane(sh, &b.id, key) == lane.id {
         return;
     }
     let text = format!("QA failed {rounds} round{}", if rounds == 1 { "" } else { "s" });
@@ -869,17 +901,20 @@ pub async fn after_qa_stop(sh: &S, key: &str, rounds: u32) {
     engine::move_by_autopilot(sh, key, &lane.id).await;
 }
 
-/// The top-bar switch.
-pub fn set_paused(sh: &S, paused: bool) -> Result<()> {
-    {
+/// The top-bar switch of a board.
+pub fn set_paused(sh: &S, board: &str, paused: bool) -> Result<()> {
+    let name = {
         let mut cfg = sh.config.lock().unwrap();
-        if cfg.autopilot.paused == paused {
+        let b = cfg.board_mut(board).ok_or_else(|| anyhow::anyhow!("There is no board \"{board}\"."))?;
+        if b.autopilot.paused == paused {
             return Ok(());
         }
-        cfg.autopilot.paused = paused;
+        b.autopilot.paused = paused;
+        let name = b.name.clone();
         cfg.save()?;
-    }
-    log("pause", "", if paused { "Paused" } else { "Started again" }, "");
+        name
+    };
+    log_on(board, "pause", "", if paused { format!("Paused on {name}") } else { format!("Started again on {name}") }, "");
     sh.emit();
     Ok(())
 }
@@ -901,13 +936,14 @@ mod tests {
                 labels: labels.iter().map(|s| s.to_string()).collect(),
                 ..Default::default()
             },
+            board: crate::config::FIRST_BOARD.into(),
             column: "todo".into(),
             hold: None,
         }
     }
 
-    fn cfg() -> Config {
-        let mut c = Config::default();
+    fn cfg() -> Board {
+        let mut c = Board::default();
         c.autopilot.pick_up = true;
         c
     }

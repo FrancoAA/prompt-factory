@@ -991,6 +991,8 @@ pub struct NewIssue {
     /// The board lane to put the new ticket in. Jira does not get it; empty
     /// leaves the ticket where its first status puts it.
     pub lane: String,
+    /// The board that shows the new ticket (its JQL may not return it). Empty: the first board.
+    pub board: String,
 }
 
 /// Fields that the dialog fills by itself, or that Jira fills.

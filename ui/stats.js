@@ -432,7 +432,7 @@ document.addEventListener("click", (e) => {
     const key = open.dataset.sxOpen;
     if (typeof ticket === "function" && ticket(key)) {
       closeStats();
-      return openDrawer(key);
+      return openTicket(key);
     }
     return toast?.("The ticket is not on the board", `${key} is not in the board's Jira query now.`, "");
   }

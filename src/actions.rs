@@ -696,8 +696,9 @@ pub fn run_by_hand(sh: &S, key: &str, action_id: &str) -> Result<()> {
     if busy {
         bail!("{} is still running for {key}.", action.name);
     }
-    let lane_id = engine::ticket_lane(sh, key);
-    let name = cfg.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
+    let board = sh.board(&sh.board_of(key));
+    let lane_id = engine::ticket_lane(sh, &board.id, key);
+    let name = board.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
     let mv = Moving { lane: name.clone(), from: name, by_hand: true };
     let (sh, key) = (sh.clone(), key.to_string());
     tauri::async_runtime::spawn(async move {

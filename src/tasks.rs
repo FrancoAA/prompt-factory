@@ -3,6 +3,7 @@
 //! A local task works like a Jira ticket on the board: agents, QA, merge
 //! requests and stats use it by its key (PF-1, PF-2). Its lane is the lane
 //! where the user (or the agent pipeline) put it; there is no status to map.
+//! Each task is on one board (a task from before boards: the first board).
 //! The tasks are kept in `tasks.json` in the app data folder.
 
 use crate::config::{Config, app_data_dir, write_atomic};
@@ -21,7 +22,9 @@ pub struct Task {
     pub issue_type: String,
     pub priority: String,
     pub labels: Vec<String>,
-    /// The lane id.
+    /// The board id. Empty or gone: the first board.
+    pub board: String,
+    /// The lane id on that board.
     pub lane: String,
     pub created: String,
     pub updated: String,
@@ -47,6 +50,8 @@ pub struct TaskFields {
     pub labels: Vec<String>,
     /// The lane of a new task. Empty: the first lane.
     pub lane: String,
+    /// The board of a new task. Empty: the first board.
+    pub board: String,
 }
 
 /// The issue types and priorities a local task can have.
@@ -76,9 +81,10 @@ fn now() -> String {
 /// The board ticket of a task. Its status is its lane's name; the status
 /// category comes from the lane, so the rules for "done" work the same.
 pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
-    let lane = cfg.lane(&t.lane).or_else(|| cfg.lanes.first());
+    let b = cfg.board(&t.board);
+    let lane = b.lane(&t.lane).or_else(|| b.lanes.first());
     let (lane_id, status) = lane.map_or((String::new(), String::new()), |l| (l.id.clone(), l.name.clone()));
-    let first = cfg.lanes.first().is_some_and(|l| l.id == lane_id);
+    let first = b.lanes.first().is_some_and(|l| l.id == lane_id);
     let category = if lane_id == "done" {
         "done"
     } else if first || lane_id == "todo" {
@@ -122,6 +128,12 @@ pub fn is_local(sh: &S, key: &str) -> bool {
     sh.tasks.lock().unwrap().tasks.iter().any(|t| t.key == key)
 }
 
+/// The board of a local task. None: no task has this key.
+pub fn board_of(sh: &S, key: &str) -> Option<String> {
+    let cfg = sh.config();
+    sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).map(|t| cfg.board(&t.board).id.clone())
+}
+
 /// Changes the store, saves it, and tells the UI.
 fn change<R>(sh: &S, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
     let out = {
@@ -158,6 +170,7 @@ fn clean(f: &TaskFields) -> Result<TaskFields> {
         priority: pick(&f.priority, &PRIORITIES, "Medium"),
         labels,
         lane: f.lane.clone(),
+        board: f.board.clone(),
     })
 }
 
@@ -165,9 +178,11 @@ fn clean(f: &TaskFields) -> Result<TaskFields> {
 pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
     let f = clean(fields)?;
     let cfg = sh.config();
-    let lane = match cfg.lane(&f.lane) {
+    let b = cfg.board(&f.board);
+    let board = b.id.clone();
+    let lane = match b.lane(&f.lane) {
         Some(l) => l.id.clone(),
-        None => cfg.lanes.first().map(|l| l.id.clone()).ok_or_else(|| anyhow!("The board has no lanes."))?,
+        None => b.lanes.first().map(|l| l.id.clone()).ok_or_else(|| anyhow!("The board has no lanes."))?,
     };
     let prefix = cfg.tasks.prefix();
     change(sh, |store| {
@@ -186,6 +201,7 @@ pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
             issue_type: f.issue_type,
             priority: f.priority,
             labels: f.labels,
+            board,
             lane,
             created: at.clone(),
             updated: at,
@@ -319,7 +335,7 @@ mod tests {
         assert_eq!((tk.lane.as_str(), tk.status_category.as_str(), tk.project_key.as_str(), tk.local), ("done", "done", "PF", true));
         let t = Task { lane: "gone".into(), ..t };
         let tk = ticket_of(&t, &cfg);
-        assert_eq!((tk.lane.as_str(), tk.status_category.as_str()), (cfg.lanes[0].id.as_str(), "new"));
+        assert_eq!((tk.lane.as_str(), tk.status_category.as_str()), (cfg.boards[0].lanes[0].id.as_str(), "new"));
         let t = Task { lane: "inProgress".into(), ..t };
         assert_eq!(ticket_of(&t, &cfg).status_category, "indeterminate");
     }

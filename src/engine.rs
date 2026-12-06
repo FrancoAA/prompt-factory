@@ -2,7 +2,7 @@
 //! or back to the implementation agent with the QA findings.
 
 use crate::actions::{self, ActionRun};
-use crate::config::{BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
+use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
 use crate::jira::{Jira, Me, Ticket, Transition};
 use crate::prompts;
@@ -89,6 +89,9 @@ pub struct Pending {
 #[serde(rename_all = "camelCase", default)]
 pub struct Run {
     pub key: String,
+    /// The board where the agent works: its lanes and pipeline move the card.
+    /// A run from before boards gets the first board when the app starts.
+    pub board: String,
     pub summary: String,
     pub project_id: String,
     pub project_title: String,
@@ -189,6 +192,7 @@ impl Default for Run {
     fn default() -> Self {
         Self {
             key: String::new(),
+            board: String::new(),
             summary: String::new(),
             project_id: String::new(),
             project_title: String::new(),
@@ -309,7 +313,9 @@ impl Run {
 pub struct BoardTicket {
     #[serde(flatten)]
     pub ticket: Ticket,
-    /// The lane id.
+    /// The board that shows the card. A ticket on two boards has a card on each.
+    pub board: String,
+    /// The lane id on that board.
     pub column: String,
     /// Set when the board holds the card in `column` and Jira's status puts
     /// it somewhere else, or when the status sync is off for it.
@@ -349,8 +355,8 @@ pub struct Snapshot {
     /// Tickets with no merge request in `mrs` that were not searched yet (or
     /// could not be: no GitLab). "No merge request" is not sure for them.
     pub mr_unknown: Vec<String>,
-    /// The Autopilot button in the top bar.
-    pub autopilot: crate::autopilot::Status,
+    /// The Autopilot button in the top bar, by board id.
+    pub autopilot: BTreeMap<String, crate::autopilot::Status>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -382,6 +388,9 @@ pub struct DispatchRequest {
     /// The lane the ticket goes to. Empty or None: the lane where agents work.
     #[serde(default)]
     pub lane: Option<String>,
+    /// The board where the agent works. Empty or None: `Shared::board_of`.
+    #[serde(default)]
+    pub board: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -408,7 +417,10 @@ pub struct Shared {
     pub syncing: Mutex<bool>,
     pub starting: Mutex<bool>,
     pub runs: Mutex<BTreeMap<String, Run>>,
-    /// Ticket key → where the board holds the card (see `Hold`).
+    /// The keys of the Jira tickets that each board's JQL returned, by board id.
+    /// `tickets` has the tickets of all boards.
+    pub board_keys: Mutex<BTreeMap<String, Vec<String>>>,
+    /// `hold_key(board, ticket key)` → where that board holds the card (see `Hold`).
     pub holds: Mutex<BTreeMap<String, Hold>>,
     pub live: Mutex<HashSet<String>>,
     /// Runs whose turn ended and whose result Prompt Factory still handles (the
@@ -456,9 +468,20 @@ pub struct Hold {
 
 impl Hold {
     /// True when the hold still puts the card in its lane.
-    fn applies(&self, t: &Ticket, cfg: &Config) -> bool {
-        cfg.lane(&self.lane).is_some() && (self.unsynced || self.status.eq_ignore_ascii_case(&t.status))
+    fn applies(&self, t: &Ticket, b: &Board) -> bool {
+        b.lane(&self.lane).is_some() && (self.unsynced || self.status.eq_ignore_ascii_case(&t.status))
     }
+}
+
+/// The key of a hold: each board holds its own card of the ticket. Board ids
+/// and ticket keys have no colon.
+pub fn hold_key(board: &str, key: &str) -> String {
+    format!("{board}:{key}")
+}
+
+/// The board id and the ticket key of a hold key.
+fn split_hold_key(k: &str) -> (&str, &str) {
+    k.split_once(':').unwrap_or(("", k))
 }
 
 fn holds_path() -> std::path::PathBuf {
@@ -475,6 +498,8 @@ fn runs_path() -> std::path::PathBuf {
 
 impl Shared {
     pub fn new(app: AppHandle) -> Self {
+        let config = Config::load();
+        let first = config.first_board();
         let mut runs: BTreeMap<String, Run> = std::fs::read_to_string(runs_path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -483,17 +508,34 @@ impl Shared {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // Holds from before boards: they are the first board's.
+        let mut changed = false;
+        if holds.keys().any(|k| !k.contains(':')) {
+            holds = holds
+                .into_iter()
+                .map(|(k, h)| if k.contains(':') { (k, h) } else { (hold_key(&first, &k), h) })
+                .collect();
+            changed = true;
+        }
         // Holds from before they had their own file.
-        let old = holds.len();
-        for (k, r) in &runs {
-            if !r.hold_lane.is_empty() && !holds.contains_key(k) {
-                holds.insert(
-                    k.clone(),
-                    Hold { lane: r.hold_lane.clone(), status: r.hold_status.clone(), ..Default::default() },
-                );
+        for (k, r) in runs.iter_mut() {
+            if !r.hold_lane.is_empty() {
+                holds.entry(hold_key(&first, k)).or_insert_with(|| Hold {
+                    lane: r.hold_lane.clone(),
+                    status: r.hold_status.clone(),
+                    ..Default::default()
+                });
+                r.hold_lane.clear();
+                r.hold_status.clear();
+                changed = true;
+            }
+            // Runs from before boards, and runs of a board that is gone.
+            if !config.boards.iter().any(|b| b.id == r.board) {
+                r.board = first.clone();
+                changed = true;
             }
         }
-        if holds.len() != old {
+        if changed {
             // Both files at once: the runs drop the old fields, so the holds
             // cannot come back from them after a restart.
             for (path, text) in [(holds_path(), serde_json::to_string_pretty(&holds)), (runs_path(), serde_json::to_string_pretty(&runs))] {
@@ -517,7 +559,7 @@ impl Shared {
         Self {
             app,
             t3: T3::discover(),
-            config: Mutex::new(Config::load()),
+            config: Mutex::new(config),
             jira: Mutex::new(None),
             me: Mutex::new(None),
             tickets: Mutex::new(vec![]),
@@ -527,6 +569,7 @@ impl Shared {
             syncing: Mutex::new(false),
             starting: Mutex::new(true),
             runs: Mutex::new(runs),
+            board_keys: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(holds),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
@@ -558,21 +601,29 @@ impl Shared {
         let live = self.live.lock().unwrap().clone();
         let mut runs = self.runs.lock().unwrap().clone();
         let holds = self.holds.lock().unwrap().clone();
-        let local: Vec<Ticket> = self.tasks.lock().unwrap().tasks.iter().map(|t| crate::tasks::ticket_of(t, &cfg)).collect();
-        let tickets: Vec<BoardTicket> = self
-            .tickets
+        let local: Vec<(String, Ticket)> = self
+            .tasks
             .lock()
             .unwrap()
+            .tasks
             .iter()
-            .chain(local.iter())
-            .map(|t| {
-                let hold = holds.get(&t.key);
-                let column = board_lane(t, hold, &cfg);
-                // Shown only when it changes something, or the sync is off.
-                let hold = hold.filter(|h| !t.local && h.applies(t, &cfg) && (h.unsynced || lane_for(t, &cfg) != column)).cloned();
-                BoardTicket { column, hold, ticket: t.clone() }
-            })
+            .map(|t| (cfg.board(&t.board).id.clone(), crate::tasks::ticket_of(t, &cfg)))
             .collect();
+        let jira_tickets = self.tickets.lock().unwrap().clone();
+        let board_keys = self.board_keys.lock().unwrap().clone();
+        let mut tickets: Vec<BoardTicket> = Vec::new();
+        for b in &cfg.boards {
+            let keys = board_keys.get(&b.id).cloned().unwrap_or_default();
+            let on_board = keys.iter().filter_map(|k| jira_tickets.iter().find(|t| &t.key == k));
+            let tasks = local.iter().filter(|(id, _)| *id == b.id).map(|(_, t)| t);
+            for t in on_board.chain(tasks) {
+                let hold = holds.get(&hold_key(&b.id, &t.key));
+                let column = board_lane(t, hold, b);
+                // Shown only when it changes something, or the sync is off.
+                let hold = hold.filter(|h| !t.local && h.applies(t, b) && (h.unsynced || lane_for(t, b) != column)).cloned();
+                tickets.push(BoardTicket { column, hold, board: b.id.clone(), ticket: t.clone() });
+            }
+        }
         for (k, r) in runs.iter_mut() {
             r.live = live.contains(k);
         }
@@ -597,7 +648,11 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let autopilot = crate::autopilot::status(&cfg, &tickets, &runs, t3_online);
+        let autopilot = cfg
+            .boards
+            .iter()
+            .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online)))
+            .collect();
         Snapshot {
             autopilot,
             seq,
@@ -634,16 +689,18 @@ impl Shared {
         let _ = self.app.emit("snapshot", snap);
     }
 
-    pub fn hold(&self, key: &str) -> Option<Hold> {
-        self.holds.lock().unwrap().get(key).cloned()
+    /// Where `board` holds the card of the ticket.
+    pub fn hold(&self, board: &str, key: &str) -> Option<Hold> {
+        self.holds.lock().unwrap().get(&hold_key(board, key)).cloned()
     }
 
-    /// Sets or removes the hold of a ticket and saves all holds.
-    pub fn set_hold(&self, key: &str, hold: Option<Hold>) {
+    /// Sets or removes the hold of a ticket on a board and saves all holds.
+    pub fn set_hold(&self, board: &str, key: &str, hold: Option<Hold>) {
         let mut holds = self.holds.lock().unwrap();
+        let k = hold_key(board, key);
         let changed = match hold {
-            Some(h) => holds.insert(key.to_string(), h.clone()) != Some(h),
-            None => holds.remove(key).is_some(),
+            Some(h) => holds.insert(k, h.clone()) != Some(h),
+            None => holds.remove(&k).is_some(),
         };
         if changed {
             let _ = std::fs::create_dir_all(app_data_dir());
@@ -738,6 +795,39 @@ impl Shared {
         crate::tasks::is_local(self, key)
     }
 
+    /// The board of the agent work on a ticket: its run's board, else the
+    /// board of a local task, else the first board that shows the ticket,
+    /// else the first board.
+    pub fn board_of(self: &Arc<Self>, key: &str) -> String {
+        let cfg = self.config();
+        if let Some(r) = self.get_run(key) {
+            return cfg.board_or_first(&r.board);
+        }
+        if let Some(b) = crate::tasks::board_of(self, key) {
+            return b;
+        }
+        let keys = self.board_keys.lock().unwrap();
+        cfg.boards
+            .iter()
+            .find(|b| keys.get(&b.id).is_some_and(|k| k.iter().any(|x| x == key)))
+            .map_or_else(|| cfg.first_board(), |b| b.id.clone())
+    }
+
+    /// The board with this id (else the first board), with the other settings.
+    pub fn board(&self, id: &str) -> Board {
+        self.config().board(id).clone()
+    }
+
+    /// Puts a Jira ticket on a board (the board's JQL may not return it, for
+    /// example a new ticket, or one that an agent works on).
+    pub fn add_to_board(&self, board: &str, key: &str) {
+        let mut keys = self.board_keys.lock().unwrap();
+        let list = keys.entry(board.to_string()).or_default();
+        if !list.iter().any(|k| k == key) {
+            list.push(key.to_string());
+        }
+    }
+
     fn is_live(&self, key: &str) -> bool {
         self.live.lock().unwrap().contains(key)
     }
@@ -789,8 +879,8 @@ fn auto_lane(status: &str, category: &str) -> &'static str {
 }
 
 /// The lane of a Jira status: the lane that lists it, else the automatic rules.
-pub fn status_lane(status: &str, category: &str, cfg: &Config) -> String {
-    cfg.lanes
+pub fn status_lane(status: &str, category: &str, b: &Board) -> String {
+    b.lanes
         .iter()
         .find(|l| l.statuses.iter().any(|s| s.eq_ignore_ascii_case(status)))
         .map_or_else(|| auto_lane(status, category).to_string(), |l| l.id.clone())
@@ -798,59 +888,68 @@ pub fn status_lane(status: &str, category: &str, cfg: &Config) -> String {
 
 /// The lane of a ticket. A lane label wins over the status, but not for a
 /// ticket that is done in Jira.
-pub fn lane_for(t: &Ticket, cfg: &Config) -> String {
+pub fn lane_for(t: &Ticket, b: &Board) -> String {
     if t.local {
         return t.lane.clone();
     }
     if t.status_category != "done"
-        && let Some(l) = cfg.lanes.iter().find(|l| {
+        && let Some(l) = b.lanes.iter().find(|l| {
             !l.label.is_empty() && t.labels.iter().any(|x| x.eq_ignore_ascii_case(&l.label))
         })
     {
         return l.id.clone();
     }
-    status_lane(&t.status, &t.status_category, cfg)
+    status_lane(&t.status, &t.status_category, b)
 }
 
-pub fn lane_name(cfg: &Config, id: &str) -> String {
-    cfg.lane(id).map_or_else(|| id.to_string(), |l| l.name.clone())
+pub fn lane_name(b: &Board, id: &str) -> String {
+    b.lane(id).map_or_else(|| id.to_string(), |l| l.name.clone())
 }
 
 /// The lane where the board shows a ticket: the held lane while the hold
 /// applies (see `Hold`), else `lane_for`.
-pub fn board_lane(t: &Ticket, hold: Option<&Hold>, cfg: &Config) -> String {
+pub fn board_lane(t: &Ticket, hold: Option<&Hold>, b: &Board) -> String {
     match hold {
-        Some(h) if !t.local && h.applies(t, cfg) => h.lane.clone(),
-        _ => lane_for(t, cfg),
+        Some(h) if !t.local && h.applies(t, b) => h.lane.clone(),
+        _ => lane_for(t, b),
     }
 }
 
-/// The lane where the board shows the ticket now. Empty when the ticket is not on the board.
-pub fn ticket_lane(sh: &S, key: &str) -> String {
+/// The lane where `board` shows the ticket now. Empty when the ticket is not on the board.
+pub fn ticket_lane(sh: &S, board: &str, key: &str) -> String {
+    let b = sh.board(board);
     sh.ticket(key)
-        .map(|t| board_lane(&t, sh.hold(key).as_ref(), &sh.config()))
+        .map(|t| board_lane(&t, sh.hold(&b.id, key).as_ref(), &b))
         .unwrap_or_default()
 }
 
-/// Removes the holds that end: Jira changed the status (Jira wins), or the
-/// ticket is gone from the board. A run gets an event when Jira moved its card.
+/// Removes the holds that end: Jira changed the status (Jira wins), the
+/// ticket is gone from the board, or the board is gone. A run on that board
+/// gets an event when Jira moved its card.
 fn prune_holds(sh: &S) {
     let cfg = sh.config();
     let tickets = sh.tickets.lock().unwrap().clone();
     let holds = sh.holds.lock().unwrap().clone();
-    for (key, h) in holds {
+    for (hk, h) in holds {
+        let (board, key) = split_hold_key(&hk);
+        let Some(b) = cfg.boards.iter().find(|b| b.id == board) else {
+            sh.set_hold(board, key, None);
+            continue;
+        };
         match tickets.iter().find(|t| t.key == key) {
-            Some(t) if h.applies(t, &cfg) => {}
+            Some(t) if h.applies(t, b) => {}
             Some(t) => {
-                sh.set_hold(&key, None);
-                let lane = lane_name(&cfg, &lane_for(t, &cfg));
-                sh.update(&key, |r| {
-                    r.event("jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
-                });
+                sh.set_hold(board, key, None);
+                let lane = lane_name(b, &lane_for(t, b));
+                if sh.board_of(key) == b.id {
+                    sh.update(key, |r| {
+                        r.event("jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
+                    });
+                }
             }
             // Gone from the board. "Sync off" is the user's choice: it stays,
             // also when Jira did not answer for the ticket this time.
-            None if !h.unsynced && !sh.is_local(&key) => sh.set_hold(&key, None),
+            None if !h.unsynced && !sh.is_local(key) => sh.set_hold(board, key, None),
             None => {}
         }
     }
@@ -889,7 +988,7 @@ fn pick_transition<'a>(
     transitions: &'a [Transition],
     lane: &Lane,
     remembered: &str,
-    cfg: &Config,
+    b: &Board,
 ) -> Option<&'a Transition> {
     let is = |t: &Transition, s: &str| !s.is_empty() && t.to_status.eq_ignore_ascii_case(s);
     transitions
@@ -899,7 +998,7 @@ fn pick_transition<'a>(
         .or_else(|| transitions.iter().find(|t| lane.statuses.iter().any(|s| is(t, s))))
         .or_else(|| {
             let auto = |t: &&Transition| {
-                status_lane(&t.to_status, &t.to_category, cfg) == lane.id
+                status_lane(&t.to_status, &t.to_category, b) == lane.id
                     && !is_parking_name(&t.to_status)
             };
             let named = |t: &&Transition| {
@@ -972,16 +1071,18 @@ pub fn disconnect(sh: &S) {
     *sh.jira.lock().unwrap() = None;
     *sh.me.lock().unwrap() = None;
     sh.tickets.lock().unwrap().clear();
+    sh.board_keys.lock().unwrap().clear();
     *sh.sync_error.lock().unwrap() = None;
     sh.emit();
 }
 
-/// Saves the board filter. Reloads from Jira when the JQL part changed.
-pub async fn set_filter(sh: &S, f: BoardFilter) -> Result<()> {
+/// Saves a board's filter. Reloads from Jira when the JQL part changed.
+pub async fn set_filter(sh: &S, board: &str, f: BoardFilter) -> Result<()> {
     let reload = {
         let mut cfg = sh.config.lock().unwrap();
-        let reload = cfg.filter.updated_days != f.updated_days || cfg.filter.sprint != f.sprint;
-        cfg.filter = f;
+        let b = cfg.board_mut(board).ok_or_else(|| anyhow!("There is no board \"{board}\"."))?;
+        let reload = b.filter.updated_days != f.updated_days || b.filter.sprint != f.sprint;
+        b.filter = f;
         cfg.save()?;
         reload
     };
@@ -1056,52 +1157,98 @@ pub fn disconnect_gitlab(sh: &S) {
     sh.emit();
 }
 
+/// Reads each board's JQL from Jira. A board with no JQL has no Jira
+/// tickets. When one board's search fails, the other boards still load and
+/// the failed board keeps the tickets it had.
 pub async fn sync(sh: &S) -> Result<()> {
     let jira = sh.jira()?;
     *sh.syncing.lock().unwrap() = true;
     sh.emit();
     let cfg = sh.config();
-    let jql = crate::jira::filtered_jql(&cfg.jql, cfg.filter.updated_days, cfg.filter.sprint);
     let t0 = std::time::Instant::now();
-    crate::debug::log("sync", &format!("Jira sync started. JQL: {jql}"));
-    let res = async {
-        if sh.me.lock().unwrap().is_none() {
-            let me = jira.myself().await?;
-            *sh.me.lock().unwrap() = Some(me);
-        }
-        jira.search(&jql).await
-    }
-    .await;
-    *sh.syncing.lock().unwrap() = false;
-    match res {
-        Ok(mut tickets) => {
-            // Keep tickets that have a run even when the JQL no longer returns them.
-            let keys: HashSet<String> = tickets.iter().map(|t| t.key.clone()).collect();
-            // The same for a held card: it is on the board where the user put it.
-            let mut wanted: Vec<String> = sh.runs.lock().unwrap().keys().cloned().collect();
-            wanted.extend(sh.holds.lock().unwrap().keys().cloned());
-            wanted.sort();
-            wanted.dedup();
-            let missing: Vec<String> = wanted.into_iter().filter(|k| !keys.contains(k) && !sh.is_local(k)).collect();
-            for k in missing {
-                if let Ok(t) = jira.issue(&k).await {
-                    tickets.push(t);
-                }
+    if sh.me.lock().unwrap().is_none() {
+        match jira.myself().await {
+            Ok(me) => *sh.me.lock().unwrap() = Some(me),
+            Err(e) => {
+                *sh.syncing.lock().unwrap() = false;
+                crate::debug::error("sync", &format!("Jira sync failed: {e:#}"));
+                *sh.sync_error.lock().unwrap() = Some(e.to_string());
+                sh.emit();
+                return Err(e);
             }
-            crate::debug::log("sync", &format!("Jira sync done: {} tickets in {} ms", tickets.len(), crate::debug::ms(t0)));
-            *sh.tickets.lock().unwrap() = tickets;
-            *sh.last_sync.lock().unwrap() = Some(now());
-            *sh.sync_error.lock().unwrap() = None;
-            prune_holds(sh);
-            sh.emit();
-            Ok(())
         }
-        Err(e) => {
-            crate::debug::error("sync", &format!("Jira sync failed after {} ms: {e:#}", crate::debug::ms(t0)));
-            *sh.sync_error.lock().unwrap() = Some(e.to_string());
-            sh.emit();
-            Err(e)
+    }
+    let old_tickets = sh.tickets.lock().unwrap().clone();
+    let old_keys = sh.board_keys.lock().unwrap().clone();
+    let mut tickets: Vec<Ticket> = Vec::new();
+    let mut board_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut errors: Vec<(String, anyhow::Error)> = Vec::new();
+    for b in cfg.boards.iter().filter(|b| !b.jql.is_empty()) {
+        let jql = crate::jira::filtered_jql(&b.jql, b.filter.updated_days, b.filter.sprint);
+        crate::debug::log("sync", &format!("Jira sync of board {} started. JQL: {jql}", b.id));
+        let found = match jira.search(&jql).await {
+            Ok(list) => list,
+            Err(e) => {
+                crate::debug::error("sync", &format!("Jira sync of board {} failed: {e:#}", b.id));
+                // Keep what the board showed before.
+                let keep = old_keys.get(&b.id).cloned().unwrap_or_default();
+                let list = old_tickets.iter().filter(|t| keep.contains(&t.key)).cloned().collect();
+                errors.push((b.name.clone(), e));
+                list
+            }
+        };
+        let keys = board_keys.entry(b.id.clone()).or_default();
+        for t in found {
+            keys.push(t.key.clone());
+            if !tickets.iter().any(|x| x.key == t.key) {
+                tickets.push(t);
+            }
         }
+    }
+    // A card stays on its board when the JQL no longer returns it: a run's
+    // card (the agent works on it there) and a held card (the user put it there).
+    let mut wanted: Vec<(String, String)> = sh
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .map(|r| (cfg.board_or_first(&r.board), r.key.clone()))
+        .collect();
+    wanted.extend(sh.holds.lock().unwrap().keys().map(|k| {
+        let (b, key) = split_hold_key(k);
+        (b.to_string(), key.to_string())
+    }));
+    for (b, key) in wanted {
+        if sh.is_local(&key) || !cfg.boards.iter().any(|x| x.id == b) {
+            continue;
+        }
+        if !tickets.iter().any(|t| t.key == key) {
+            match jira.issue(&key).await {
+                Ok(t) => tickets.push(t),
+                Err(_) => continue,
+            }
+        }
+        let keys = board_keys.entry(b).or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    *sh.syncing.lock().unwrap() = false;
+    crate::debug::log("sync", &format!("Jira sync done: {} tickets in {} ms", tickets.len(), crate::debug::ms(t0)));
+    *sh.tickets.lock().unwrap() = tickets;
+    *sh.board_keys.lock().unwrap() = board_keys;
+    *sh.last_sync.lock().unwrap() = Some(now());
+    let error = match errors.len() {
+        0 => None,
+        1 if cfg.boards.len() == 1 => Some(errors[0].1.to_string()),
+        _ => Some(errors.iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>().join("\n")),
+    };
+    *sh.sync_error.lock().unwrap() = error.clone();
+    prune_holds(sh);
+    sh.emit();
+    match error {
+        Some(e) if errors.len() == cfg.boards.iter().filter(|b| !b.jql.is_empty()).count() => Err(anyhow!(e)),
+        _ => Ok(()),
     }
 }
 
@@ -1134,9 +1281,9 @@ pub struct Moved {
 /// the board holds the card in the lane and `problem` says why. A ticket with
 /// the status sync off moves on the board only. It runs no lane action (see
 /// `enter_lane`).
-pub async fn place(sh: &S, key: &str, target: &str) -> Result<Moved> {
-    let cfg = sh.config();
-    if cfg.lane(target).is_none() {
+pub async fn place(sh: &S, board: &str, key: &str, target: &str) -> Result<Moved> {
+    let b = sh.board(board);
+    if b.lane(target).is_none() {
         bail!("The board has no lane \"{target}\".");
     }
     if sh.is_local(key) {
@@ -1144,28 +1291,32 @@ pub async fn place(sh: &S, key: &str, target: &str) -> Result<Moved> {
         crate::tasks::set_lane(sh, key, target)?;
         return Ok(Moved { text: String::new(), problem: None });
     }
-    if let Some(h) = sh.hold(key).filter(|h| h.unsynced) {
-        sh.set_hold(key, Some(Hold { lane: target.to_string(), ..h }));
+    sh.add_to_board(&b.id, key);
+    if let Some(h) = sh.hold(&b.id, key).filter(|h| h.unsynced) {
+        sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), ..h }));
         sh.emit();
         return Ok(Moved { text: String::new(), problem: None });
     }
-    let moved = match move_jira(sh, key, target).await {
+    let moved = match move_jira(sh, &b, key, target).await {
         Ok(m) => m,
         Err(e) => Moved { text: String::new(), problem: Some(e.to_string()) },
     };
+    let mine = sh.board_of(key) == b.id;
     match sh.ticket(key) {
-        Some(t) if lane_for(&t, &cfg) == target => {
-            sh.set_hold(key, None);
-            sh.update(key, |r| {
-                r.lane_status.insert(target.to_string(), t.status.clone());
-            });
+        Some(t) if lane_for(&t, &b) == target => {
+            sh.set_hold(&b.id, key, None);
+            if mine {
+                sh.update(key, |r| {
+                    r.lane_status.insert(target.to_string(), t.status.clone());
+                });
+            }
         }
         Some(t) => {
             let reason = moved
                 .problem
                 .clone()
-                .unwrap_or_else(|| format!("Jira has no status for {} after the move.", lane_name(&cfg, target)));
-            sh.set_hold(key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false }));
+                .unwrap_or_else(|| format!("Jira has no status for {} after the move.", lane_name(&b, target)));
+            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false }));
         }
         None => {}
     }
@@ -1176,9 +1327,8 @@ pub async fn place(sh: &S, key: &str, target: &str) -> Result<Moved> {
 /// Moves the ticket in Jira. Jira with no move to the lane or a refused move
 /// is a `problem`, not an error: the lane labels are still set, and `place`
 /// holds the card in the lane on the board.
-async fn move_jira(sh: &S, key: &str, target: &str) -> Result<Moved> {
-    let cfg = sh.config();
-    let lane = cfg
+async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> {
+    let lane = b
         .lane(target)
         .cloned()
         .ok_or_else(|| anyhow!("The board has no lane \"{target}\"."))?;
@@ -1189,20 +1339,21 @@ async fn move_jira(sh: &S, key: &str, target: &str) -> Result<Moved> {
     };
     let remembered = |lane: &str| {
         sh.get_run(key)
+            .filter(|r| r.board == b.id)
             .and_then(|r| r.lane_status.get(lane).cloned())
             .unwrap_or_default()
     };
-    let current = status_lane(&ticket.status, &ticket.status_category, &cfg);
+    let current = status_lane(&ticket.status, &ticket.status_category, b);
     let mut done = Vec::new();
     let mut problem = None;
 
     if current != target {
         let transitions = jira.transitions(key).await?;
-        let pick = pick_transition(&transitions, &lane, &remembered(target), &cfg).or_else(|| {
+        let pick = pick_transition(&transitions, &lane, &remembered(target), b).or_else(|| {
             // QA with no QA status: reach In Progress first, then the label marks QA.
             if target == "qa" && !lane.label.is_empty() && current != "inProgress" {
-                let ip = cfg.lane("inProgress")?;
-                pick_transition(&transitions, ip, &remembered("inProgress"), &cfg)
+                let ip = b.lane("inProgress")?;
+                pick_transition(&transitions, ip, &remembered("inProgress"), b)
             } else {
                 None
             }
@@ -1227,10 +1378,10 @@ async fn move_jira(sh: &S, key: &str, target: &str) -> Result<Moved> {
     let after = jira.issue(key).await.ok();
     let after_lane = after
         .as_ref()
-        .map(|t| status_lane(&t.status, &t.status_category, &cfg))
+        .map(|t| status_lane(&t.status, &t.status_category, b))
         .unwrap_or_else(|| target.to_string());
     let labels = after.as_ref().map_or(&ticket.labels, |t| &t.labels);
-    for l in cfg.lanes.iter().filter(|l| !l.label.is_empty()) {
+    for l in b.lanes.iter().filter(|l| !l.label.is_empty()) {
         let has = labels.iter().any(|x| x.eq_ignore_ascii_case(&l.label));
         let want = l.id == target && after_lane != target;
         if want && !has {
@@ -1256,9 +1407,10 @@ async fn move_jira(sh: &S, key: &str, target: &str) -> Result<Moved> {
 /// When Jira cannot show the lane, the board holds the card in the lane while
 /// the Jira status stays as it is: the card shows where the agent works.
 async fn arrive(sh: &S, key: &str, target: &str) -> String {
-    let from = ticket_lane(sh, key);
-    let res = place(sh, key, target).await;
-    let name = lane_name(&sh.config(), target);
+    let board = sh.board_of(key);
+    let from = ticket_lane(sh, &board, key);
+    let res = place(sh, &board, key, target).await;
+    let name = lane_name(&sh.board(&board), target);
     let status = sh.ticket(key).map(|t| t.status).unwrap_or_default();
     sh.update(key, |r| match &res {
         Ok(m) => {
@@ -1276,10 +1428,10 @@ async fn arrive(sh: &S, key: &str, target: &str) -> String {
     from
 }
 
-/// Autopilot moves a card: the board places it and runs the lane's steps.
+/// Autopilot moves a card on its run's board: the board places it and runs the lane's steps.
 pub async fn move_by_autopilot(sh: &S, key: &str, lane: &str) {
     let from = arrive(sh, key, lane).await;
-    after_steps(sh, key, lane, &from);
+    after_steps(sh, &sh.board_of(key), key, lane, &from);
 }
 
 fn is_start(s: &LaneStep) -> bool {
@@ -1287,8 +1439,8 @@ fn is_start(s: &LaneStep) -> bool {
 }
 
 /// True when the lane starts the agent or QA (`what`) for a card from `from`.
-fn lane_starts(cfg: &Config, lane: &str, from: &str, what: &str) -> bool {
-    cfg.lane(lane).is_some_and(|l| l.steps_from(from).iter().any(|s| s.action == what))
+fn lane_starts(b: &Board, lane: &str, from: &str, what: &str) -> bool {
+    b.lane(lane).is_some_and(|l| l.steps_from(from).iter().any(|s| s.action == what))
 }
 
 /// A card dropped on a lane (or moved with "Move to"): move the ticket in
@@ -1298,16 +1450,17 @@ fn lane_starts(cfg: &Config, lane: &str, from: &str, what: &str) -> bool {
 ///
 /// Returns why Jira did not follow, when it did not: the card stays in the
 /// lane on the board all the same.
-pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<Option<String>> {
-    let cfg = sh.config();
-    if cfg.lane(lane_id).is_none() {
+pub async fn enter_lane(sh: &S, board: &str, key: &str, lane_id: &str) -> Result<Option<String>> {
+    let b = sh.board(board);
+    if b.lane(lane_id).is_none() {
         bail!("The board has no lane \"{lane_id}\".");
     }
-    let from = ticket_lane(sh, key);
-    let run = sh.get_run(key);
+    let from = ticket_lane(sh, &b.id, key);
+    // A run on another board is that board's work: this board's lanes do not start or send back its agents.
+    let run = sh.get_run(key).filter(|r| r.board == b.id);
     let idle = !sh.is_live(key);
     if idle
-        && lane_starts(&cfg, lane_id, &from, step::START_QA)
+        && lane_starts(&b, lane_id, &from, step::START_QA)
         && run.as_ref().is_some_and(|r| {
             r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty()) && r.phase != Phase::Passed
         })
@@ -1316,7 +1469,7 @@ pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<Option<Strin
         return Ok(None);
     }
     if idle
-        && lane_starts(&cfg, lane_id, &from, step::START_AGENT)
+        && lane_starts(&b, lane_id, &from, step::START_AGENT)
         && run
             .as_ref()
             .is_some_and(|r| !r.findings.is_empty() && r.phase == Phase::NeedsYou)
@@ -1324,20 +1477,20 @@ pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<Option<Strin
         send_back_in(sh, key, lane_id).await;
         return Ok(None);
     }
-    let moved = place(sh, key, lane_id).await?;
-    after_steps(sh, key, lane_id, &from);
+    let moved = place(sh, &b.id, key, lane_id).await?;
+    after_steps(sh, &b.id, key, lane_id, &from);
     Ok(moved.problem)
 }
 
 /// Runs the lane's other steps (merge request, comment, custom actions) for a
 /// card that came from `from`, one after the other, in the background. Each
 /// step runs also when the one before it failed. Results go in the action log.
-pub fn after_steps(sh: &S, key: &str, lane_id: &str, from: &str) {
+pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
     if from == lane_id {
         return;
     }
-    let cfg = sh.config();
-    let Some(lane) = cfg.lane(lane_id).cloned() else { return };
+    let b = sh.board(board);
+    let Some(lane) = b.lane(lane_id).cloned() else { return };
     let steps: Vec<LaneStep> = lane.steps_from(from).into_iter().filter(|s| !is_start(s)).collect();
     if steps.is_empty() {
         return;
@@ -1345,7 +1498,7 @@ pub fn after_steps(sh: &S, key: &str, lane_id: &str, from: &str) {
     let mv = actions::Moving {
         by_hand: false,
         lane: lane.name.clone(),
-        from: if from.is_empty() { String::new() } else { lane_name(&cfg, from) },
+        from: if from.is_empty() { String::new() } else { lane_name(&b, from) },
     };
     let (sh, key) = (sh.clone(), key.to_string());
     tauri::async_runtime::spawn(async move {
@@ -1383,10 +1536,10 @@ pub fn after_steps(sh: &S, key: &str, lane_id: &str, from: &str) {
 /// first: what a triage (or another agent) found before the developer starts.
 /// Only readiness checks and actions of lanes before In Progress count: the
 /// steps after the work (for example release notes) are not about the plan.
-fn earlier_findings(sh: &S, key: &str) -> Vec<(String, String, String)> {
-    let cfg = sh.config();
-    let start = cfg.lanes.iter().position(|l| l.id == "inProgress").unwrap_or(usize::MAX);
-    let before = |name: &str| cfg.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
+fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, String)> {
+    let b = sh.board(board);
+    let start = b.lanes.iter().position(|l| l.id == "inProgress").unwrap_or(usize::MAX);
+    let before = |name: &str| b.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
     let log = sh.action_runs.lock().unwrap();
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<(String, String, String)> = log
@@ -1442,12 +1595,12 @@ pub async fn add_note(sh: &S, key: &str, text: &str) -> Result<()> {
     sh.jira()?.add_comment(key, text).await
 }
 
-pub async fn draft(sh: &S, key: &str) -> Result<Draft> {
+pub async fn draft(sh: &S, board: &str, key: &str) -> Result<Draft> {
     let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let branch = prompts::branch_name(&sh.config().git.branch_prefix, &ticket.key, &ticket.summary);
     Ok(Draft {
         prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
-            + &prompts::earlier_findings(&earlier_findings(sh, key))
+            + &prompts::earlier_findings(&earlier_findings(sh, board, key))
             + &prompts::answers_block(&crate::actions::user_answers(sh, key)),
         branch,
     })
@@ -1495,10 +1648,18 @@ pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
 }
 
 pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
-    if let Some(r) = sh.get_run(&req.key)
-        && (matches!(r.phase, Phase::Implementing | Phase::Qa) || sh.is_live(&req.key))
-    {
-        bail!("{} already has an agent at work.", req.key);
+    let board = match req.board.as_deref().map(str::trim) {
+        Some(b) if !b.is_empty() => sh.config().board_or_first(b),
+        _ => sh.board_of(&req.key),
+    };
+    if let Some(r) = sh.get_run(&req.key) {
+        let there = if r.board == board { String::new() } else { format!(" on the board {}", sh.board(&r.board).name) };
+        if matches!(r.phase, Phase::Implementing | Phase::Qa) || sh.is_live(&req.key) {
+            bail!("{} already has an agent at work{there}.", req.key);
+        }
+        if r.phase == Phase::NeedsInput && r.board != board {
+            bail!("{} has an agent that waits for your answer{there}. Answer it or stop it there first.", req.key);
+        }
     }
     let remote = req
         .environment_id
@@ -1718,6 +1879,8 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         };
         (run, target, prompt)
     };
+    let mut run = run;
+    run.board = board.clone();
     sh.insert_run(run);
     spawn_turn(
         sh.clone(),
@@ -1729,14 +1892,11 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
 
     let sh2 = sh.clone();
     let key = req.key.clone();
-    let lane = req
-        .lane
-        .clone()
-        .filter(|l| sh.config().lane(l).is_some())
-        .unwrap_or_else(|| sh.config().agent_lane());
+    let b = sh.board(&board);
+    let lane = req.lane.clone().filter(|l| b.lane(l).is_some()).unwrap_or_else(|| b.agent_lane());
     tauri::async_runtime::spawn(async move {
         let from = arrive(&sh2, &key, &lane).await;
-        after_steps(&sh2, &key, &lane, &from);
+        after_steps(&sh2, &board, &key, &lane, &from);
     });
     Ok(())
 }
@@ -2205,11 +2365,12 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
         return;
     }
-    let cfg = sh.config();
+    let board = sh.board_of(key);
+    let b = sh.board(&board);
     // The pipeline's next lane. A lane that starts QA needs QA on for this run.
-    let next = cfg.lane(&cfg.automation.after_agent).cloned();
-    let here = ticket_lane(sh, key);
-    let starts_qa = next.as_ref().is_some_and(|l| lane_starts(&cfg, &l.id, &here, step::START_QA));
+    let next = b.lane(&b.automation.after_agent).cloned();
+    let here = ticket_lane(sh, &board, key);
+    let starts_qa = next.as_ref().is_some_and(|l| lane_starts(&b, &l.id, &here, step::START_QA));
     let go = sh
         .update(key, |r| {
             r.impl_summary = summary.clone();
@@ -2242,13 +2403,13 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
     } else {
         let from = arrive(sh, key, &lane.id).await;
-        after_steps(sh, key, &lane.id, &from);
+        after_steps(sh, &board, key, &lane.id, &from);
     }
 }
 
-/// Starts QA in the lane that starts QA.
+/// Starts QA in the lane that starts QA on the run's board.
 pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
-    let lane = sh.config().qa_lane();
+    let lane = sh.board(&sh.board_of(key)).qa_lane();
     start_qa_in(sh, key, &lane).await
 }
 
@@ -2360,7 +2521,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     };
     spawn_turn(sh.clone(), key.to_string(), Agent::Qa, target, prompt);
     let from = arrive(sh, key, lane).await;
-    after_steps(sh, key, lane, &from);
+    after_steps(sh, &run.board, key, lane, &from);
     Ok(())
 }
 
@@ -2381,7 +2542,8 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         .flatten()
         .filter_map(prompts::Finding::from_json)
         .collect();
-    let cfg = sh.config();
+    let board = sh.board_of(key);
+    let b = sh.board(&board);
     let Some(run) = sh.get_run(key) else { return };
     if !commit.is_empty() {
         sh.update(key, |r| r.qa_commit = commit.clone());
@@ -2425,7 +2587,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         });
     }
     if !blockers.is_empty()
-        && cfg.automation.review_findings
+        && b.automation.review_findings
         && let Some(decisions) = review_findings(sh, key, &run, &summary, &blockers).await
     {
         let mut keep = Vec::new();
@@ -2455,11 +2617,11 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
     }
 
     let round = run.round;
-    let fail_lane = cfg.lane(&cfg.automation.after_fail).cloned();
-    let here = ticket_lane(sh, key);
+    let fail_lane = b.lane(&b.automation.after_fail).cloned();
+    let here = ticket_lane(sh, &board, key);
     let sends_back = fail_lane
         .as_ref()
-        .is_some_and(|l| lane_starts(&cfg, &l.id, &here, step::START_AGENT));
+        .is_some_and(|l| lane_starts(&b, &l.id, &here, step::START_AGENT));
     // Stop rules: QA brings back a finding the developer disputed with no
     // change (deadlock), or finds mostly new things instead of checking the
     // last ones (drift). Both need a person.
@@ -2476,7 +2638,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
     let new = blockers.iter().filter(|f| f.repeat_of == 0).count();
     let drift = round > 1 && new >= 2 && new * 2 > blockers.len();
     let deadlock = !disputed_again.is_empty();
-    let can_retry = sends_back && round < cfg.automation.max_rounds && !drift && !deadlock;
+    let can_retry = sends_back && round < b.automation.max_rounds && !drift && !deadlock;
     let texts: Vec<String> = blockers.iter().map(|f| f.text.clone()).collect();
     let n = texts.len();
     sh.update(key, |r| {
@@ -2509,7 +2671,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         // A lane that does not start the agent (for example "Needs rework").
         Some(l) if !sends_back => {
             let from = arrive(sh, key, &l.id).await;
-            after_steps(sh, key, &l.id, &from);
+            after_steps(sh, &board, key, &l.id, &from);
         }
         _ if !can_retry => crate::autopilot::after_qa_stop(sh, key, round).await,
         _ => {}
@@ -2605,9 +2767,10 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
         e.items = notes.clone();
     });
     mark_mr_ready(sh, key).await;
-    let target = match cfg.automation.after_pass.as_str() {
-        "" if by_user => cfg.lanes.iter().find(|l| l.id == "done").cloned(),
-        id => cfg.lane(id).cloned(),
+    let b = sh.board(&run.board);
+    let target = match b.automation.after_pass.as_str() {
+        "" if by_user => b.lanes.iter().find(|l| l.id == "done").cloned(),
+        id => b.lane(id).cloned(),
     };
     let Some(lane) = target else { return };
     let from = arrive(sh, key, &lane.id).await;
@@ -2633,7 +2796,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             });
         }
     }
-    after_steps(sh, key, &lane.id, &from);
+    after_steps(sh, &b.id, key, &lane.id, &from);
 }
 
 /// The user says the ticket is done: no more QA rounds. Open findings stay
@@ -2718,7 +2881,7 @@ pub fn dismiss_finding(sh: &S, key: &str, index: usize, reason: Option<String>) 
 
 /// Sends the QA findings to the implementation thread for a new round.
 pub async fn send_back(sh: &S, key: &str) {
-    let lane = sh.config().agent_lane();
+    let lane = sh.board(&sh.board_of(key)).agent_lane();
     send_back_in(sh, key, &lane).await
 }
 
@@ -2775,7 +2938,7 @@ async fn send_back_in(sh: &S, key: &str, lane: &str) {
         msg,
     );
     let from = arrive(sh, key, lane).await;
-    after_steps(sh, key, lane, &from);
+    after_steps(sh, &run.board, key, lane, &from);
 }
 
 // ---------------------------------------------------------------- merge requests
@@ -3706,13 +3869,15 @@ pub async fn create_jira_issue(sh: &S, new: &crate::jira::NewIssue) -> Result<Ma
     {
         problems.push(format!("Jira did not assign it to you: {e}"));
     }
+    let b = sh.board(&new.board);
+    sh.add_to_board(&b.id, &key);
     refresh_ticket(sh, &key).await;
     // The new issue starts in Jira's first status. Put it in the lane the user chose.
-    if !new.lane.is_empty() && sh.config().lane(&new.lane).is_some() && ticket_lane(sh, &key) != new.lane {
-        match place(sh, &key, &new.lane).await {
+    if !new.lane.is_empty() && b.lane(&new.lane).is_some() && ticket_lane(sh, &b.id, &key) != new.lane {
+        match place(sh, &b.id, &key, &new.lane).await {
             Ok(Moved { problem: Some(p), .. }) => {
                 let status = sh.ticket(&key).map(|t| t.status).unwrap_or_default();
-                problems.push(format!("{p} Jira stays in {status}; the card is in {}.", lane_name(&sh.config(), &new.lane)));
+                problems.push(format!("{p} Jira stays in {status}; the card is in {}.", lane_name(&b, &new.lane)));
             }
             Ok(_) => {}
             Err(e) => problems.push(e.to_string()),
@@ -3739,7 +3904,7 @@ pub async fn task_to_jira(sh: &S, key: &str, new: &crate::jira::NewIssue) -> Res
         .cloned()
         .ok_or_else(|| anyhow!("There is no local task {key}."))?;
     // The issue goes to the lane of the task.
-    let new = crate::jira::NewIssue { lane: task.lane.clone(), ..new.clone() };
+    let new = crate::jira::NewIssue { lane: task.lane.clone(), board: task.board.clone(), ..new.clone() };
     let Made { key: new_key, problem } = create_jira_issue(sh, &new).await?;
     let jira = sh.jira()?;
     if !task.comments.is_empty() {
@@ -3779,9 +3944,9 @@ pub async fn task_to_jira(sh: &S, key: &str, new: &crate::jira::NewIssue) -> Res
 
 /// "Try Jira again": moves the ticket in Jira to the lane where the board
 /// holds the card. The card stays there when Jira still cannot follow.
-pub async fn retry_hold(sh: &S, key: &str) -> Result<()> {
-    let h = sh.hold(key).ok_or_else(|| anyhow!("Jira already shows {key} in its lane."))?;
-    place(sh, key, &h.lane).await?;
+pub async fn retry_hold(sh: &S, board: &str, key: &str) -> Result<()> {
+    let h = sh.hold(board, key).ok_or_else(|| anyhow!("Jira already shows {key} in its lane."))?;
+    place(sh, board, key, &h.lane).await?;
     Ok(())
 }
 
@@ -3796,14 +3961,14 @@ pub struct StatusMove {
     pub lane_name: String,
 }
 
-pub async fn status_moves(sh: &S, key: &str) -> Result<Vec<StatusMove>> {
-    let cfg = sh.config();
+pub async fn status_moves(sh: &S, board: &str, key: &str) -> Result<Vec<StatusMove>> {
+    let b = sh.board(board);
     let list = sh.jira()?.transitions(key).await?;
     Ok(list
         .into_iter()
         .map(|t| {
-            let lane = status_lane(&t.to_status, &t.to_category, &cfg);
-            StatusMove { lane_name: lane_name(&cfg, &lane), lane, id: t.id, name: t.name, to_status: t.to_status }
+            let lane = status_lane(&t.to_status, &t.to_category, &b);
+            StatusMove { lane_name: lane_name(&b, &lane), lane, id: t.id, name: t.name, to_status: t.to_status }
         })
         .collect())
 }
@@ -3811,11 +3976,11 @@ pub async fn status_moves(sh: &S, key: &str) -> Result<Vec<StatusMove>> {
 /// "Set a Jira status…": changes the status in Jira only. The card stays in
 /// its lane on the board; when the new status is not a status of that lane,
 /// the board holds it there.
-pub async fn set_jira_status(sh: &S, key: &str, transition: &str) -> Result<()> {
-    let cfg = sh.config();
-    let here = ticket_lane(sh, key);
+pub async fn set_jira_status(sh: &S, board: &str, key: &str, transition: &str) -> Result<()> {
+    let b = sh.board(board);
+    let here = ticket_lane(sh, &b.id, key);
     let before = sh.ticket(key).map(|t| t.status).unwrap_or_default();
-    let unsynced = sh.hold(key).is_some_and(|h| h.unsynced);
+    let unsynced = sh.hold(&b.id, key).is_some_and(|h| h.unsynced);
     sh.jira()?.do_transition(key, transition).await?;
     refresh_ticket(sh, key).await;
     let Some(t) = sh.ticket(key) else { return Ok(()) };
@@ -3823,12 +3988,12 @@ pub async fn set_jira_status(sh: &S, key: &str, transition: &str) -> Result<()> 
         r.event("jira", format!("Jira: {before} → {} (set by hand)", t.status));
     });
     if unsynced {
-        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced }));
-    } else if lane_for(&t, &cfg) == here || here.is_empty() {
-        sh.set_hold(key, None);
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced }));
+    } else if lane_for(&t, &b) == here || here.is_empty() {
+        sh.set_hold(&b.id, key, None);
     } else {
-        let reason = format!("{} is not a status of {}.", t.status, lane_name(&cfg, &here));
-        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason, unsynced }));
+        let reason = format!("{} is not a status of {}.", t.status, lane_name(&b, &here));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason, unsynced }));
     }
     sh.emit();
     Ok(())
@@ -3837,30 +4002,31 @@ pub async fn set_jira_status(sh: &S, key: &str, transition: &str) -> Result<()> 
 /// Turns the status sync of a ticket off or on. Off: the card stays in its
 /// lane whatever Jira says, and moves change the board only. On: Jira gets
 /// the card's lane again when it can.
-pub async fn set_status_sync(sh: &S, key: &str, on: bool) -> Result<()> {
+pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result<()> {
     if sh.is_local(key) {
         bail!("A local task has no Jira status.");
     }
+    let b = sh.board(board);
     let t = sh.ticket(key).ok_or_else(|| anyhow!("{key} is not on the board."))?;
-    let here = ticket_lane(sh, key);
+    let here = ticket_lane(sh, &b.id, key);
     if !on {
-        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced: true }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced: true }));
         sh.update(key, |r| {
             r.event("jira", "Status sync off: the card stays where you put it".to_string());
         });
         sh.emit();
         return Ok(());
     }
-    let Some(h) = sh.hold(key) else { return Ok(()) };
-    sh.set_hold(key, None);
+    let Some(h) = sh.hold(&b.id, key) else { return Ok(()) };
+    sh.set_hold(&b.id, key, None);
     sh.update(key, |r| {
         r.event("jira", "Status sync on".to_string());
     });
-    if lane_for(&t, &sh.config()) == h.lane {
+    if lane_for(&t, &b) == h.lane {
         sh.emit();
         return Ok(());
     }
-    place(sh, key, &h.lane).await?;
+    place(sh, &b.id, key, &h.lane).await?;
     Ok(())
 }
 
@@ -3904,8 +4070,8 @@ mod tests {
 
     #[test]
     fn lanes() {
-        let mut cfg = Config::default();
-        let lane = |t: &Ticket, cfg: &Config| lane_for(t, cfg);
+        let mut cfg = Board::default();
+        let lane = |t: &Ticket, cfg: &Board| lane_for(t, cfg);
         assert_eq!(lane(&t("To Do", "new", &[]), &cfg), "todo");
         assert_eq!(lane(&t("In Progress", "indeterminate", &[]), &cfg), "inProgress");
         assert_eq!(lane(&t("In Review", "indeterminate", &[]), &cfg), "qa");
@@ -3951,7 +4117,7 @@ mod tests {
 
     #[test]
     fn picks_a_work_status_not_a_parking_one() {
-        let cfg = Config::default();
+        let cfg = Board::default();
         let ip = cfg.lane("inProgress").unwrap();
         let pick = |list: &[Transition], remembered: &str| {
             pick_transition(list, ip, remembered, &cfg).map(|t| t.to_status.clone())
@@ -3987,7 +4153,7 @@ mod tests {
 
     #[test]
     fn a_held_card_shows_in_its_lane_until_jira_changes() {
-        let cfg = Config::default();
+        let cfg = Board::default();
         let review = t("Eng Review", "indeterminate", &[]);
         let hold = Hold { lane: "inProgress".into(), status: "Eng Review".into(), ..Default::default() };
         assert_eq!(board_lane(&review, Some(&hold), &cfg), "inProgress");

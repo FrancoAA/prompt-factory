@@ -10,7 +10,11 @@ const T = window.__TAURI__ || webBridge();
 let DEBUG = null;
 // Frequent calls that say nothing about a problem when they work.
 const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
+// Commands about a card or a setting of one board. They act on the board the
+// viewer looks at, unless the call names another board.
+const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "set_filter", "autopilot_pause", "draft_dispatch"]);
 const invoke = (cmd, args) => {
+  if (BOARD_CMDS.has(cmd) && args && args.board == null && typeof curBoard === "function") args = { ...args, board: curBoard().id };
   if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
   const t0 = performance.now();
   const ms = () => Math.round(performance.now() - t0);
@@ -136,7 +140,7 @@ function webBridge() {
   };
 }
 
-// Board lanes come from Settings → Board. The four built-in lanes always exist;
+// Board lanes come from Settings → Lanes. The four built-in lanes always exist;
 // this list is only the fallback before the first snapshot.
 const DEFAULT_LANES = [
   { id: "todo", name: "To Do", actions: [], statuses: [] },
@@ -145,7 +149,26 @@ const DEFAULT_LANES = [
   { id: "done", name: "Done", actions: [], statuses: [] },
 ];
 const BUILTIN_LANES = new Set(DEFAULT_LANES.map((l) => l.id));
-const lanes = () => (snap?.config?.lanes?.length ? snap.config.lanes : DEFAULT_LANES);
+/** All boards, in sidebar order. */
+const boards = () => snap?.config?.boards || [];
+/** The board this viewer looks at (each window and browser has its own). */
+function curBoard() {
+  const list = boards();
+  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", jql: "", lanes: DEFAULT_LANES, automation: {}, filter: {}, autopilot: {} };
+}
+const boardById = (id) => boards().find((b) => b.id === id) || null;
+/** Opens a board. The open ticket panel closes when its ticket is not on that board. */
+function setBoard(id) {
+  if (!boardById(id) || id === curBoard().id) return;
+  ui.board = id;
+  store.set("board", id);
+  ui.project = "all";
+  ui.keep.clear();
+  ui.laneMenu = null;
+  ui.filterOpen = null;
+  if (ui.drawerKey && !snap.tickets.some((t) => t.key === ui.drawerKey && t.board === id)) closeDrawer();
+}
+const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : DEFAULT_LANES);
 const lane = (id) => lanes().find((l) => l.id === id);
 // What a lane can run when a card enters it: the built-in steps, and the
 // user's own actions (Settings → Actions) by id.
@@ -176,6 +199,8 @@ let snap = null; // latest Snapshot from the backend
 const ui = {
   /** The main area: "board", or "stats" (ui/stats.js). */
   view: "board",
+  /** The id of the board this viewer looks at. See curBoard(). */
+  board: null,
   /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
   stateOpen: new Map(),
   /** Cards the user moved that the filter hides: they stay until the filter changes. */
@@ -304,6 +329,7 @@ const ICONS = {
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  compass: '<circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
 };
 
@@ -402,6 +428,8 @@ function prioIcon(p) {
   return `<span class="prio ${cls}" title="${esc(p)} priority">${ic(name)}</span>`;
 }
 /** A stable hue for a Jira project tile. */
+/** The icons a board can have (Settings → Board). */
+const BOARD_ICONS = ["kanban", "gitMerge", "bug", "shield", "ticket", "bot", "zap", "inbox", "list", "box", "terminal", "globe", "server", "eye", "compass"];
 function tileColor(key) {
   let h = 0;
   for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) % 360;
@@ -487,7 +515,7 @@ function toast(title, body = "", kind = "", { key = null, action = null } = {}) 
   el.onclick = (e) => {
     el.remove();
     if (action && e.target.closest(".t-act")) return action.run();
-    if (key && !e.target.closest(".x")) openDrawer(key);
+    if (key && !e.target.closest(".x")) openTicket(key);
   };
   const box = $("#toasts");
   // A ticket toast replaces the old toast of the same ticket.
@@ -599,11 +627,36 @@ function confirmDialog({ title, text = "", ok = "OK", danger = false }) {
     layer.querySelector('[data-cf="yes"]').focus();
   });
 }
+/** The ticket's agent run when it is on the board the viewer looks at. */
 function run(key) {
+  const r = snap?.runs?.[key] || null;
+  return r && (!r.board || r.board === curBoard().id) ? r : null;
+}
+/** The ticket's agent run on any board. */
+function runAny(key) {
   return snap?.runs?.[key] || null;
 }
+/** The ticket's card on the board the viewer looks at, else its card on another board. */
 function ticket(key) {
-  return snap?.tickets?.find((t) => t.key === key) || null;
+  const all = snap?.tickets || [];
+  return all.find((t) => t.key === key && t.board === curBoard().id) || all.find((t) => t.key === key) || null;
+}
+/** The tickets of the board the viewer looks at. */
+const boardTickets = () => (snap?.tickets || []).filter((t) => t.board === curBoard().id);
+/**
+ * Opens a ticket from outside its board (a notification, the sidebar, a
+ * toast): first the board of its agent run, or `board`, or the board that
+ * shows it, then the panel.
+ */
+function openTicket(key, board = null) {
+  const r = runAny(key);
+  const to = (board && boardById(board) && board) || (r?.board && boardById(r.board) && r.board) || (ticket(key)?.board ?? null);
+  if (to && to !== curBoard().id) {
+    setBoard(to);
+    ui.view = "board";
+    render();
+  }
+  if (ticket(key)) openDrawer(key);
 }
 function isBusy(r) {
   return !!r && (r.live || ACTIVE.has(r.phase));
@@ -675,11 +728,20 @@ function notifyChanges(prev, next) {
   }
 }
 
-/** Tickets that wait for the user, the oldest wait first. */
+/**
+ * The runs of all boards with their card: [ticket, run], one per run. The
+ * card is the one on the run's board.
+ */
+function runCards() {
+  const all = snap?.tickets || [];
+  return Object.values(snap?.runs || {})
+    .map((r) => [all.find((t) => t.key === r.key && t.board === r.board) || all.find((t) => t.key === r.key), r])
+    .filter(([t]) => t);
+}
+/** Tickets that wait for the user on any board, the oldest wait first. */
 function needsYouList() {
-  return (snap?.tickets || [])
-    .map((t) => [t, run(t.key)])
-    .filter(([, r]) => r && NEEDS_YOU.has(r.phase))
+  return runCards()
+    .filter(([, r]) => NEEDS_YOU.has(r.phase))
     .sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
 }
 /** The window title shows the count: "(2) Prompt Factory". */
@@ -1011,21 +1073,44 @@ const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another mac
 
 function sidebarTicketRow(t, r) {
   const look = runLook(r);
-  return `<button class="sb-row sb-ticket ${ui.drawerKey === t.key ? "on" : ""}" data-key="${esc(t.key)}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}">
+  // With more than one board, the row names the board of the run.
+  const b = boards().length > 1 ? boardById(r.board) : null;
+  const here = ui.drawerKey === t.key && (!r.board || r.board === curBoard().id);
+  return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(r.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}${b ? ` · ${esc(b.name)}` : ""}">
     <span class="tone-${look.iconTone}">${look.icon}</span>
-    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta tone-${look.tone}">${esc(runLine(r))}</span></span>
+    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta"><span class="tone-${look.tone}">${esc(runLine(r))}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
   </button>`;
+}
+
+/** A board's small icon tile. */
+const boardTile = (b) => `<span class="board-tile" style="--tile:${tileColor(b.id)}">${ic(b.icon || "kanban")}</span>`;
+
+/** The Boards list at the top of the sidebar, and Stats. */
+function boardsNavHtml() {
+  const count = (id) => (snap.tickets || []).filter((t) => t.board === id).length;
+  const stats = ui.view === "stats";
+  const rows = boards()
+    .map(
+      (b) =>
+        `<button class="sb-row ${!stats && b.id === curBoard().id ? "on" : ""}" data-board-open="${esc(b.id)}" data-open-board title="${esc(b.name)}">${boardTile(b)}<span class="lbl">${esc(b.name)}</span><span class="n">${count(b.id)}</span></button>`
+    )
+    .join("");
+  return `<div class="sb-label">Boards</div>${rows}
+    <button class="sb-row sb-quiet" data-new-board>${ic("plus")}<span class="lbl">New board</span></button>
+    <div class="sb-views-gap"></div>
+    <button class="sb-row ${stats ? "on" : ""}" data-view="stats" data-open-stats>${ic("chart")}<span class="lbl">Stats</span></button>`;
 }
 
 function renderShell() {
   if (typeof renderAutopilot === "function") renderAutopilot();
-  const all = snap.tickets;
+  setHtml($("#sb-boards"), boardsNavHtml());
+  const all = boardTickets();
   const projects = [...new Map(all.map((t) => [t.projectKey, t.projectName || t.projectKey])).entries()].sort((a, b) => a[0].localeCompare(b[0]));
   if (ui.project !== "all" && !projects.some(([k]) => k === ui.project)) ui.project = "all";
 
   const withRun = all.map((t) => [t, run(t.key)]).filter(([, r]) => r);
   const needs = needsYouList();
-  const working = withRun.filter(([, r]) => isBusy(r) && !NEEDS_YOU.has(r.phase));
+  const working = runCards().filter(([, r]) => isBusy(r) && !NEEDS_YOU.has(r.phase));
 
   const group = (label, count, rows, empty, hot) =>
     `<section class="sb-group"><div class="sb-label">${label}${count ? `<span class="n ${hot ? "tone-wait" : ""}">${count}</span>` : ""}</div>${rows || `<div class="sb-empty">${empty}</div>`}</section>`;
@@ -1067,9 +1152,14 @@ function renderShell() {
 
   // Top bar: where you are and what runs.
   const stats = ui.view === "stats";
-  const name = stats ? "Stats" : ui.project === "all" ? (snap.connected ? "All tickets" : "All tasks") : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
-  // Board and Stats: the sidebar marks the open view; the narrow top bar has one button that switches.
-  document.querySelectorAll(".sb-views [data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === ui.view));
+  const project = ui.project === "all" ? "" : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
+  const name = stats ? "Stats" : curBoard().name;
+  // The narrow window has no sidebar: the top bar picks the board.
+  const pick = $("#tb-boards");
+  pick.classList.toggle("hidden", boards().length < 2 || stats);
+  setHtml(pick, boards().map((b) => `<option value="${esc(b.id)}" ${b.id === curBoard().id ? "selected" : ""}>${esc(b.name)}</option>`).join(""));
+  pick.value = curBoard().id;
+  // The narrow top bar has one button that switches between the board and Stats.
   const sw = $("#btn-view-compact");
   sw.toggleAttribute("data-open-stats", !stats);
   sw.toggleAttribute("data-open-board", stats);
@@ -1079,14 +1169,15 @@ function renderShell() {
   const inScope = count(ui.project);
   const narrowed = shown !== inScope;
   const busy = withRun.filter(([t, r]) => isBusy(r) && (ui.project === "all" || t.projectKey === ui.project)).length;
+  const noun = snap.connected ? "ticket" : "task";
   // The number that matters most comes first: tickets that wait for you.
   setHtml(
     $("#topbar"),
-    `<h1>${esc(name)}</h1>${
+    `<h1 class="${boards().length > 1 && !stats ? "tb-wide" : ""}">${esc(name)}</h1>${project && !stats ? `<span class="tb-part"><span class="sep"></span><span class="meta">${esc(project)}</span></span>` : ""}${
       needs.length
         ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
         : ""
-    }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : snap.connected ? `${shown} ticket${shown === 1 ? "" : "s"} assigned to you` : `${shown} task${shown === 1 ? "" : "s"}`}</span></span>${
+    }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} ${noun}s` : `${shown} ${noun}${shown === 1 ? "" : "s"}`}</span></span>${
       busy
         ? `<span class="tb-part"><span class="sep"></span><span class="meta live" title="${busy} agent${busy === 1 ? "" : "s"} at work">${spinner()}<span class="live-txt">${busy} agent${busy === 1 ? "" : "s"} at work</span></span></span>`
         : ""
@@ -1149,7 +1240,7 @@ function mrKinds(t) {
 /** The values a list filter can take, with how many tickets have each. */
 function filterValues(def, f) {
   const counts = new Map();
-  for (const t of snap.tickets) {
+  for (const t of boardTickets()) {
     if (ui.project !== "all" && t.projectKey !== ui.project) continue;
     for (const v of def.values(t)) if (v) counts.set(v, (counts.get(v) || 0) + 1);
   }
@@ -1257,14 +1348,15 @@ function chipHtml(def, f, open) {
 async function applyFilter(f) {
   const prev = boardFilter();
   ui.keep.clear();
-  snap.config.filter = f;
+  const b = curBoard();
+  b.filter = f;
   // Updated and Open sprints change the Jira query: show that the board loads.
   ui.filterLoading = prev.updatedDays !== f.updatedDays || prev.sprint !== f.sprint;
   render();
   try {
     applySnapshot(await invoke("set_filter", { filter: f }));
   } catch (err) {
-    snap.config.filter = prev;
+    b.filter = prev;
     toast("Could not apply the filter", err, "error");
   } finally {
     ui.filterLoading = false;
@@ -1315,6 +1407,17 @@ document.addEventListener("pointerdown", (e) => {
   }
 });
 
+// The narrow window has no sidebar: the top bar picks the board.
+$("#tb-boards").addEventListener("change", (e) => {
+  setBoard(e.target.value);
+  render();
+});
+// A board row picks the board; the Stats handler (ui/stats.js) then shows the board.
+$("#sb-boards").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-board-open]");
+  if (b) setBoard(b.dataset.boardOpen);
+  if (e.target.closest("[data-new-board]")) openNewBoard();
+});
 $("#sb-nav").addEventListener("click", (e) => {
   const p = e.target.closest("[data-project]");
   if (p) {
@@ -1323,7 +1426,7 @@ $("#sb-nav").addEventListener("click", (e) => {
     return render();
   }
   const k = e.target.closest("[data-key]");
-  if (k) openDrawer(k.dataset.key);
+  if (k) openTicket(k.dataset.key, k.dataset.board || null);
 });
 /** The sidebar search and the narrow-window search are one search. */
 function setSearch(text) {
@@ -1369,7 +1472,7 @@ $("#btn-settings-compact").addEventListener("click", () => openSettings());
 $("#btn-debug").addEventListener("click", () => openSettings("debug"));
 $("#topbar").addEventListener("click", (e) => {
   const b = e.target.closest("[data-needs]");
-  if (b) openDrawer(b.dataset.needs);
+  if (b) openTicket(b.dataset.needs);
 });
 
 // ------------------------------------------------------------ layout
@@ -1463,7 +1566,7 @@ window.addEventListener("resize", syncDock);
 
 /** The board filter: `updatedDays` and `sprint` apply in Jira, the lists here. */
 function boardFilter() {
-  const f = snap.config.filter || {};
+  const f = curBoard().filter || {};
   return {
     updatedDays: f.updatedDays || 0,
     sprint: !!f.sprint,
@@ -1485,7 +1588,7 @@ function passesFilter(t, f) {
 }
 function visibleTickets() {
   const f = boardFilter();
-  return snap.tickets.filter((t) => {
+  return boardTickets().filter((t) => {
     if (ui.project !== "all" && t.projectKey !== ui.project) return false;
     if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
     return passesFilter(t, f) || ui.keep.has(t.key);
@@ -1508,11 +1611,11 @@ function renderBoard() {
   const tickets = visibleTickets();
   const board = $("#board");
   // No match for the search or the filters: one message for the whole board.
-  if (!tickets.length && snap.tickets.length && (ui.search || filterCount() > 0)) {
+  if (!tickets.length && boardTickets().length && (ui.search || filterCount() > 0)) {
     const what = ui.search ? `No tickets match “${esc(clip(ui.search, 40))}”` : "No tickets match the filters";
     const btn = ui.search && !filterCount() ? "Clear search" : ui.search ? "Clear search and filters" : "Clear filters";
     board.classList.add("is-empty");
-    setHtml(board, `<div class="board-empty">${ic(ui.search ? "search" : "filter")}<b>${what}</b><span>${snap.tickets.length} tickets are loaded.</span><button class="btn outline sm" data-filter-clear-board="1">${btn}</button></div>`);
+    setHtml(board, `<div class="board-empty">${ic(ui.search ? "search" : "filter")}<b>${what}</b><span>${boardTickets().length} tickets are loaded.</span><button class="btn outline sm" data-filter-clear-board="1">${btn}</button></div>`);
     return;
   }
   board.classList.remove("is-empty");
@@ -1526,14 +1629,14 @@ function renderBoard() {
     let empty = "";
     if (!list.length) {
       const [icon, text] =
-        c.id === lanes()[0]?.id && !snap.tickets.length && !snap.connected
+        c.id === lanes()[0]?.id && !boardTickets().length && !snap.connected
           ? ["plus", "No tasks yet. Click New task, or press N."]
-          : c.id === "todo" && !snap.tickets.length
+          : c.id === "todo" && !boardTickets().length
           ? ["search", "No tickets match the board query"]
           : hasStep(c, "startAgent")
             ? ["play", "Drag a ticket here to start an agent"]
             : hasStep(c, "startQa")
-              ? ["shield", snap.config.automation.afterAgent === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
+              ? ["shield", curBoard().automation?.afterAgent === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
               : [laneIcon(c), "No tickets"];
       empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
     }
@@ -1574,8 +1677,8 @@ function readiness(key) {
 }
 /** The lane where finished work goes: the lane after a QA pass, else Done. */
 function doneLane() {
-  const list = snap.config.lanes || [];
-  return list.find((l) => l.id === (snap.config.automation?.afterPass || "done")) || list.find((l) => l.id === "done") || { id: "done", name: "Done" };
+  const list = lanes();
+  return list.find((l) => l.id === (curBoard().automation?.afterPass || "done")) || list.find((l) => l.id === "done") || { id: "done", name: "Done" };
 }
 function needsLine(v) {
   const n = v.missing.length;
@@ -1782,7 +1885,10 @@ document.addEventListener("pointerdown", (e) => {
 /** Saves a new lane list (move or delete from the board) at once. */
 async function saveLanes(list, done) {
   try {
-    applySnapshot(await invoke("save_settings", { config: { ...structuredClone(snap.config), lanes: list } }));
+    const config = structuredClone(snap.config);
+    const b = config.boards.find((x) => x.id === curBoard().id);
+    if (b) b.lanes = list;
+    applySnapshot(await invoke("save_settings", { config }));
     if (done) toast(done);
   } catch (err) {
     toast("Could not change the lanes", err, "error");
@@ -1804,7 +1910,7 @@ async function laneAction(act, id) {
     return $(`[data-lane-menu="${CSS.escape(id)}"]`)?.focus();
   }
   if (act === "delete") {
-    const a = snap.config.automation;
+    const a = curBoard().automation || {};
     const used = [a.afterAgent, a.afterPass, a.afterFail].includes(id);
     const ok = await confirmDialog({
       title: `Delete the ${list[i].name} lane?`,
@@ -2312,6 +2418,18 @@ function stateCard(t, r) {
   const st = (name) => `<span class="st">${ic(name)}</span>`;
   const repo = r ? r.projectTitle || (r.autoRepo ? "finding the repository" : "") : "";
   if (!r) {
+    // A run on another board: one run for each ticket, so this board can not start one.
+    const other = runAny(t.key);
+    if (other) {
+      const b = boardById(other.board);
+      return {
+        tone: NEEDS_YOU.has(other.phase) ? "wait" : "idle",
+        icon: st("kanban"),
+        title: `An agent works on it on ${b?.name || "another board"}`,
+        text: `${runLine(other)}. A ticket has one agent run at a time.`,
+        actions: [{ act: "open-other-board", label: `Open it on ${b?.name || "that board"}`, icon: "arrowRight" }],
+      };
+    }
     if (t.column === "done") return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
     const v = readiness(t.key);
     const thread = v?.link ? [{ url: v.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
@@ -2600,6 +2718,13 @@ function actionRunsHtml(t) {
 
 function agentTab(t, r) {
   const acts = actionRunsHtml(t);
+  // The run is on another board: this board can not start a second one.
+  const other = !r && runAny(t.key);
+  if (other) {
+    const b = boardById(other.board);
+    return `<div class="empty-note other-board">${ic("kanban")}<div>An agent run for ${esc(t.key)} is on the <b>${esc(b?.name || "other")}</b> board: ${esc(runLine(other))}.
+      <div><button type="button" class="btn outline xs" data-open-run="${esc(t.key)}" data-board="${esc(other.board)}">Open it there</button></div></div></div>${acts}`;
+  }
   if (!r) {
     return `<div class="empty-note">The agent's steps show here after it starts.${
       t.column === "todo" ? " You can also drag the card to In Progress, or press S on the card." : ""
@@ -3211,6 +3336,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
       err: "Could not add the comment",
     });
   }
+  if (what === "open-other-board") return openTicket(key, runAny(key)?.board || null);
   if (what === "copy-branch") return copyText(r.implThread?.branch || r.branch, "Branch copied");
   if (what === "open-worktree")
     return invoke("open_path", { path: r.implThread.worktreePath }).catch((err) => toast("Could not open the worktree", err, "error"));
@@ -3235,10 +3361,11 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (yes) act(() => invoke("mark_done", { key }), { ok: `${key}: Marked done`, err: `Could not mark ${key} as done` });
     return;
   }
-  if (what === "sendback" && r && r.round >= (snap.config.automation.maxRounds || 2)) {
+  const maxRounds = boardById(r?.board)?.automation?.maxRounds || curBoard().automation?.maxRounds || 2;
+  if (what === "sendback" && r && r.round >= maxRounds) {
     const yes = await confirmDialog({
       title: `Start round ${r.round + 1}?`,
-      text: `QA ran ${r.round} round${r.round === 1 ? "" : "s"}, and the limit in Settings → Board is ${snap.config.automation.maxRounds}. Each round costs a developer turn and a QA turn.`,
+      text: `QA ran ${r.round} round${r.round === 1 ? "" : "s"}, and the limit in Settings → Pipeline is ${maxRounds}. Each round costs a developer turn and a QA turn.`,
       ok: "Send findings back",
     });
     if (!yes) return;
@@ -3350,6 +3477,11 @@ $("#composer-text").addEventListener("input", (e) => {
   $("#composer-send").disabled = !e.target.value.trim();
 });
 // The panel keeps Tab inside it while it overlays the board on a narrow window.
+// "Open it there": the ticket's run is on another board.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-open-run]");
+  if (b) openTicket(b.dataset.openRun, b.dataset.board || null);
+});
 $("#drawer").addEventListener("keydown", (e) => {
   if (getComputedStyle($("#drawer")).position === "absolute") trapFocus($("#drawer"), e);
 });
@@ -3658,7 +3790,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       <div class="field" id="d-base-field"><label>Worktree from</label><select class="input mono" id="d-base"><option>…</option></select></div>
     </div>
     <p class="help" id="d-repo-hint"></p>
-    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(cfg.lanes?.find((l) => l.id === cfg.automation.afterAgent), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(lanes().find((l) => l.id === curBoard().automation?.afterAgent), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
       <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
     <div id="d-qa-picker" class="qa-picker hidden"></div>
     <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>Open a draft merge request before QA</span></label></div>
@@ -3852,6 +3984,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       prompt: promptBox.value,
       environmentId: envSel?.value || null,
       lane: dropLane,
+      board: curBoard().id,
     };
     startBtn.dataset.busy = "1";
     startBtn.disabled = true;
@@ -3885,6 +4018,96 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   startBtn.focus();
 }
 
+// ------------------------------------------------------------ new board
+
+/**
+ * The New board dialog. A board starts empty, as the Development board, or as
+ * a copy of a board. Settings → Board, Lanes and Autopilot change it later.
+ */
+function openNewBoard() {
+  const list = boards();
+  const st = { from: "dev", copy: curBoard().id, name: "" };
+  const TPL = {
+    empty: { icon: "plus", name: "Empty board", text: "The four lanes, and nothing runs. No Jira query: add one, or make local tasks." },
+    dev: { icon: "kanban", name: "Development", text: "Your tickets → implementation agent → QA → merge request." },
+    copy: { icon: "copy", name: "Copy a board", text: "The same query, lanes, pipeline and Autopilot as one of your boards." },
+  };
+  const modal = openModal(
+    `<div class="mh sep"><div><h2>New board</h2><p>A board has its own Jira query, lanes, agent pipeline and Autopilot. Start from one of these and change it in Settings.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic("x")}</button></div>
+    <div class="mb nb">
+      <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="For example: Merge request review" style="max-width:360px"></div>
+      <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)
+        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "empty" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}</b><span>${t.text}</span></button>`)
+        .join("")}</div></div>
+      <div class="field nb-copy hidden"><label for="nb-copy">Board to copy</label><select class="input" id="nb-copy" style="max-width:360px">${list
+        .map((b) => `<option value="${esc(b.id)}" ${b.id === st.copy ? "selected" : ""}>${esc(b.name)}</option>`)
+        .join("")}</select></div>
+      <div id="nb-err" class="alert error hidden" role="alert"></div>
+    </div>
+    <div class="mf"><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nb-ok">${ic("plus")}Make the board</button></div>`,
+    { wide: true, guard: () => ($("#nb-name").value.trim() ? "Discard the new board?" : null) }
+  );
+  const sync = () => {
+    modal.querySelectorAll("[data-from]").forEach((b) => {
+      b.classList.toggle("on", b.dataset.from === st.from);
+      b.setAttribute("aria-checked", String(b.dataset.from === st.from));
+    });
+    $(".nb-copy", modal).classList.toggle("hidden", st.from !== "copy");
+  };
+  sync();
+  $("#nb-name", modal).focus();
+  modal.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-close]")) return closeModal();
+    const f = e.target.closest("[data-from]");
+    if (f) {
+      st.from = f.dataset.from;
+      return sync();
+    }
+    if (!e.target.closest("#nb-ok")) return;
+    const fallback = { empty: "New board", dev: "Development", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` }[st.from];
+    const name = $("#nb-name", modal).value.trim() || fallback;
+    // id "": Prompt Factory makes one from the name. Missing fields take the Development defaults.
+    let board;
+    if (st.from === "copy") board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
+    else if (st.from === "dev") board = { id: "", name, icon: "kanban" };
+    else
+      board = {
+        id: "",
+        name,
+        icon: "box",
+        jql: "",
+        lanes: DEFAULT_LANES.map((l) => ({ ...structuredClone(l), actions: [] })),
+        automation: { afterAgent: "", afterPass: "", afterFail: "", maxRounds: 2, reviewFindings: true },
+      };
+    const before = new Set(list.map((b) => b.id));
+    const btn = $("#nb-ok", modal);
+    btn.disabled = true;
+    btn.innerHTML = `${spinner()}Making…`;
+    try {
+      const config = structuredClone(snap.config);
+      config.boards.push(board);
+      applySnapshot(await invoke("save_settings", { config }));
+      const made = boards().find((b) => !before.has(b.id));
+      closeModal(true);
+      if (made) {
+        setBoard(made.id);
+        if (ui.view === "stats") closeStats();
+        else render();
+        toast(`${made.name} is ready`, made.jql ? "Its tickets load now." : "Add a Jira query in Settings → Board, or make local tasks.", "good");
+      }
+    } catch (err) {
+      const box = $("#nb-err", modal);
+      box.innerHTML = `${ic("alert")}<div class="alert-body"><b>Could not make the board</b>${esc(err)}</div>`;
+      box.classList.remove("hidden");
+      btn.disabled = false;
+      btn.innerHTML = `${ic("plus")}Make the board`;
+    }
+  });
+  $("#nb-name", modal).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("#nb-ok", modal).click();
+  });
+}
+
 // ------------------------------------------------------------ settings
 
 /** `lane`: on the Board page, the lane to show. `addLane`: add a new lane there. */
@@ -3892,6 +4115,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   const harnesses = await loadHarnesses().catch(() => []);
   const cfg = structuredClone(snap.config);
   const saved = JSON.stringify(snap.config);
+  // The board that the "This board" pages change. It starts as the open board.
+  let bd = cfg.boards.find((b) => b.id === curBoard().id) || cfg.boards[0];
+  const boardOpts = () => cfg.boards.map((b) => `<option value="${esc(b.id)}" ${b === bd ? "selected" : ""}>${esc(b.name || "Board")}</option>`).join("");
   let pickers = {};
   const collect = () => {
     if (pickers.implement) cfg.agents.implement = pickers.implement.value();
@@ -3909,8 +4135,12 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     `<div class="mh"><div><h2>Settings</h2></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
+        <div class="side-h">This board</div>
+        <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
+        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
+        <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
-        <button data-tab="board">${ic("columns")}Board</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
+        <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
@@ -3950,7 +4180,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     }
     if (tab !== "prompts") return;
     cfg.prompts ||= { implement: "", qa: "" };
-    const keys = snap.tickets.map((t) => t.key);
+    const keys = [...new Set(snap.tickets.map((t) => t.key))];
     const first = ui.drawerKey && keys.includes(ui.drawerKey) ? ui.drawerKey : keys[0];
     const section = (kind, title, text) => {
       const vars = defs.placeholders
@@ -4194,10 +4424,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (snap.connected) {
         main.innerHTML = `
         <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
-          <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button></div>
-        <div class="field"><label>Board query (JQL)</label><textarea class="input mono" id="s-jql" rows="3" spellcheck="false">${esc(cfg.jql)}</textarea>
-          <p class="help"><code>currentUser()</code> is the owner of the token.</p></div>${local}`;
-        $("#s-jql", main).addEventListener("input", (e) => (cfg.jql = e.target.value));
+          <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button>
+          <p class="help">Each board has its own Jira query. Change it in Settings → Board.</p></div>${local}`;
         $("#s-disconnect", main).onclick = async () => {
           if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs, their threads and your local tasks stay.", ok: "Disconnect", danger: true }))) return;
           closeModal(true);
@@ -4237,20 +4465,20 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.innerHTML = `<div><h3>Implementation agent</h3><p class="d">The default in the start dialog.</p><div id="s-impl"></div></div>
         <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
         <div><h3>Finding reviewer</h3><p class="d">Reads each QA blocker with the ticket and its evidence before it goes back. Findings the ticket does not need become notes, so the developer does not get them. It gets no repository, so a small model is enough.</p>
-          <label class="check"><input type="checkbox" id="s-review" ${cfg.automation.reviewFindings !== false ? "checked" : ""}><span>Check QA blockers before they go back</span></label>
-          <div id="s-reviewer" class="gap-top"></div></div>
+          <div id="s-reviewer"></div><p class="help">Each board turns the reviewer on or off in Settings → Lanes.</p></div>
         <div><h3>Coordinator</h3><p class="d">Used only for linked machines. It runs on this machine, starts the agents there, waits for them and relays their results. It also reads the harness list of each linked machine. A fast model is enough.</p><div id="s-coord"></div></div>
         <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Prompt Factory keeps your last choice for each machine.</p>`;
       pickers.implement = harnessPicker($("#s-impl", main), harnesses, cfg.agents.implement);
       pickers.qa = harnessPicker($("#s-qa", main), harnesses, cfg.agents.qa);
       pickers.coordinator = harnessPicker($("#s-coord", main), harnesses, cfg.agents.coordinator);
       pickers.reviewer = harnessPicker($("#s-reviewer", main), harnesses, cfg.agents.reviewer);
-      $("#s-review", main).addEventListener("change", (e) => (cfg.automation.reviewFindings = e.target.checked));
+    } else if (name === "boardinfo") {
+      showBoardInfo();
     } else if (name === "board") {
       await showBoard();
     } else if (name === "autopilot") {
       collect();
-      showAutopilotPage(main, cfg, () => (touched = true));
+      showAutopilotPage(main, cfg, bd, () => (touched = true));
     } else if (name === "actions") {
       await showActions();
     } else if (name === "environments") {
@@ -4264,6 +4492,64 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     }
   }
   /**
+   * Settings → Board: the name, the icon and the Jira query of the edited
+   * board, and the button that deletes it. Save keeps the changes.
+   */
+  function showBoardInfo() {
+    const n = (snap.tickets || []).filter((t) => t.board === bd.id).length;
+    const icons = BOARD_ICONS.map(
+      (k) => `<button type="button" class="icon-pick ${bd.icon === k ? "on" : ""}" data-icon-pick="${k}" aria-pressed="${bd.icon === k}" aria-label="${k}" style="--tile:${tileColor(bd.id)}">${ic(k)}</button>`
+    ).join("");
+    main.innerHTML = `
+      <div><h3>Board</h3><p class="d">A board has its own Jira query, lanes, agent pipeline and Autopilot. The settings in "All boards" are the same for each board.</p>
+        <div class="field"><label for="s-bname">Name</label><input class="input" id="s-bname" value="${esc(bd.name)}" maxlength="60" style="max-width:320px"></div>
+        <div class="field"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
+      <div><h3>Cards</h3><p class="d">Prompt Factory reads the query again every minute. A ticket that leaves the query leaves the board, unless an agent works on it. Local tasks that you make on this board also show here.</p>
+        <div class="field"><label for="s-jql">Jira query (JQL)</label><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="Empty: no Jira tickets, only local tasks">${esc(bd.jql)}</textarea>
+          <p class="help"><code>currentUser()</code> is the owner of the token.${snap.connected ? "" : " Jira is not connected, so the board shows local tasks only."}</p></div></div>
+      ${
+        cfg.boards.length > 1
+          ? `<div><h3>Delete the board</h3><p class="d">The board has ${n} card${n === 1 ? "" : "s"} now. Jira does not change. Its local tasks and agent runs go to ${esc(cfg.boards.find((b) => b !== bd)?.name || "")}.</p>
+        <button type="button" class="btn danger-outline sm" id="s-bdel">${ic("trash")}Delete ${esc(bd.name)}</button></div>`
+          : ""
+      }`;
+    main.oninput = (e) => {
+      if (e.target.id === "s-bname") {
+        bd.name = e.target.value;
+        const opt = $(`#s-board option[value="${CSS.escape(bd.id)}"]`, modal);
+        if (opt) opt.textContent = bd.name.trim() || "Board";
+      }
+      if (e.target.id === "s-jql") bd.jql = e.target.value;
+    };
+    main.onclick = async (e) => {
+      const pick = e.target.closest("[data-icon-pick]");
+      if (pick) {
+        bd.icon = pick.dataset.iconPick;
+        touched = true;
+        main.querySelectorAll("[data-icon-pick]").forEach((b) => {
+          b.classList.toggle("on", b === pick);
+          b.setAttribute("aria-pressed", String(b === pick));
+        });
+        return;
+      }
+      if (e.target.closest("#s-bdel")) {
+        const yes = await confirmDialog({
+          title: `Delete the ${bd.name} board?`,
+          text: "Its lanes, pipeline and Autopilot settings go when you save. Jira does not change. Its local tasks and agent runs go to the first board.",
+          ok: "Delete board",
+          danger: true,
+        });
+        if (!yes) return;
+        cfg.boards = cfg.boards.filter((b) => b !== bd);
+        bd = cfg.boards[0];
+        touched = true;
+        $("#s-board", modal).innerHTML = boardOpts();
+        showBoardInfo();
+        $("#s-note", modal).textContent = "Save to delete the board.";
+      }
+    };
+  }
+  /**
    * Settings → Board: the lanes (Jira statuses, the status a drop sets, a
    * label, the action on enter) and the agent pipeline between them.
    */
@@ -4272,8 +4558,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     if (addLane) {
       addLane = false;
       const id = `lane-${Date.now().toString(36)}`;
-      const at = cfg.lanes.length && cfg.lanes[cfg.lanes.length - 1].id === "done" ? cfg.lanes.length - 1 : cfg.lanes.length;
-      cfg.lanes.splice(at, 0, { id, name: "New lane", statuses: [], dropStatus: "", label: "", actions: [] });
+      const at = bd.lanes.length && bd.lanes[bd.lanes.length - 1].id === "done" ? bd.lanes.length - 1 : bd.lanes.length;
+      bd.lanes.splice(at, 0, { id, name: "New lane", statuses: [], dropStatus: "", label: "", actions: [] });
       focusLane = id;
       touched = true;
     }
@@ -4289,9 +4575,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     if (tab !== "board") return;
     const autoLane = (st) =>
       st.category === "done" ? "done" : st.category === "new" ? "todo" : /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(st.name) ? "qa" : "inProgress";
-    const owner = (name) => cfg.lanes.find((l) => l.statuses.includes(name.toLowerCase()));
+    const owner = (name) => bd.lanes.find((l) => l.statuses.includes(name.toLowerCase()));
     const laneOf = (st) => owner(st.name)?.id || autoLane(st);
-    const nameOf = (id) => cfg.lanes.find((l) => l.id === id)?.name || id;
+    const nameOf = (id) => bd.lanes.find((l) => l.id === id)?.name || id;
     const stepHelp = (s) => {
       const a = cfg.actions.find((x) => x.id === s.action);
       if (a) {
@@ -4314,7 +4600,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     const stepHtml = (l, s, j) => {
       const info = stepInfo(s.action, cfg.actions);
-      const others = cfg.lanes.filter((x) => x.id !== l.id && !s.from.includes(x.id));
+      const others = bd.lanes.filter((x) => x.id !== l.id && !s.from.includes(x.id));
       const fromChips = s.from
         .map((f) => `<span class="st-chip">${esc(nameOf(f))}<button type="button" data-from-del="${esc(f)}" aria-label="Remove ${esc(nameOf(f))}" title="Remove">${ic("x")}</button></span>`)
         .join("");
@@ -4370,7 +4656,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           builtin ? `<span class="badge" title="Built-in lanes can change, but not go away">Built-in</span>` : ""
         }<span class="spacer"></span>
           <button type="button" class="btn ghost-muted icon-xs" data-mv="-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(l.name)} up" title="Move up">${ic("chevronUp")}</button>
-          <button type="button" class="btn ghost-muted icon-xs" data-mv="1" ${i === cfg.lanes.length - 1 ? "disabled" : ""} aria-label="Move ${esc(l.name)} down" title="Move down">${ic("chevronDown")}</button>
+          <button type="button" class="btn ghost-muted icon-xs" data-mv="1" ${i === bd.lanes.length - 1 ? "disabled" : ""} aria-label="Move ${esc(l.name)} down" title="Move down">${ic("chevronDown")}</button>
           ${builtin ? "" : `<button type="button" class="btn ghost-muted icon-xs" data-lane-del aria-label="Delete ${esc(l.name)}" title="Delete lane">${ic("trash")}</button>`}</div>
         <div class="field"><label>Jira statuses</label><div class="st-chips">${chips}${add}${!chips && !add ? `<span class="hint">No statuses.</span>` : ""}</div>
           ${autoHere.length ? `<p class="help">Also here by the automatic rules: ${autoHere.map((st) => esc(st.name)).join(", ")}.</p>` : ""}</div>
@@ -4386,9 +4672,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <div>${stepAdd(l)}</div></div>
       </section>`;
     };
-    const a = cfg.automation;
+    const a = bd.automation;
     const pipeSel = (f, label, hint) =>
-      `<div class="field"><label for="s-${f}">${label}</label><select class="input" id="s-${f}" data-pipe="${f}"><option value="">Stay in its lane</option>${cfg.lanes
+      `<div class="field"><label for="s-${f}">${label}</label><select class="input" id="s-${f}" data-pipe="${f}"><option value="">Stay in its lane</option>${bd.lanes
         .map((l) => `<option value="${esc(l.id)}" ${a[f] === l.id ? "selected" : ""}>${esc(l.name)}</option>`)
         .join("")}</select><p class="help">${hint}</p></div>`;
     // Draws the page again and keeps the focus on the same control (Tab from a
@@ -4400,7 +4686,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
       main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes to a built-in lane by its Jira category. Status changes made in Jira run nothing.</p>
           ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
-        <div class="lanes-ed">${cfg.lanes.map(laneHtml).join("")}</div>
+        <div class="lanes-ed">${bd.lanes.map(laneHtml).join("")}</div>
         <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
         <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Prompt Factory moves the ticket after each agent step. Then the lane's steps run.</p>
           <div class="row3">
@@ -4408,7 +4694,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
             ${pipeSel("afterPass", "When QA passes", "Prompt Factory also adds a Jira comment with the QA summary.")}
             ${pipeSel("afterFail", "When QA fails", "A lane that starts the agent sends the findings back.")}
           </div>
-          <div class="field inline"><label for="s-rounds">QA rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div></div>`;
+          <div class="field inline"><label for="s-rounds">QA rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div>
+          <label class="check"><input type="checkbox" id="s-review" ${a.reviewFindings !== false ? "checked" : ""}><span>Check QA blockers before they go back</span></label>
+          <p class="help">The finding reviewer (Settings → Agents) reads each blocker first. Blockers the ticket does not need become notes.</p></div>`;
       main.scrollTop = keepY;
       if (actSel && main.contains(act) === false) {
         const scope = actLane ? main.querySelector(`[data-lane="${CSS.escape(actLane)}"]`) : main;
@@ -4421,10 +4709,10 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       el?.scrollIntoView({ block: "center" });
       const name = el?.querySelector(".lane-name");
       name?.focus();
-      if (cfg.lanes.find((l) => l.id === focusLane)?.name === "New lane") name?.select();
+      if (bd.lanes.find((l) => l.id === focusLane)?.name === "New lane") name?.select();
       focusLane = null;
     }
-    const laneAt = (el) => cfg.lanes.find((l) => l.id === el.closest("[data-lane]")?.dataset.lane);
+    const laneAt = (el) => bd.lanes.find((l) => l.id === el.closest("[data-lane]")?.dataset.lane);
     const stepAt = (el) => {
       const li = el.closest("[data-step]");
       return li ? laneAt(el)?.actions[Number(li.dataset.step)] : null;
@@ -4444,6 +4732,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     main.onchange = (e) => {
       const t = e.target;
+      if (t.id === "s-review") return (a.reviewFindings = t.checked);
       if (t.id === "s-rounds") return (a.maxRounds = Math.max(1, Math.min(9, parseInt(t.value, 10) || 1)));
       if (t.dataset.pipe) return (a[t.dataset.pipe] = t.value);
       const l = laneAt(t);
@@ -4480,7 +4769,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const b = e.target.closest("button");
       const l = b && laneAt(b);
       if (!l) return;
-      const i = cfg.lanes.indexOf(l);
+      const i = bd.lanes.indexOf(l);
       touched = true;
       const li = b.closest("[data-step]");
       const j = li ? Number(li.dataset.step) : -1;
@@ -4507,15 +4796,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         draw();
       } else if (b.dataset.mv) {
         const j = i + Number(b.dataset.mv);
-        if (j < 0 || j >= cfg.lanes.length) return;
-        [cfg.lanes[i], cfg.lanes[j]] = [cfg.lanes[j], cfg.lanes[i]];
+        if (j < 0 || j >= bd.lanes.length) return;
+        [bd.lanes[i], bd.lanes[j]] = [bd.lanes[j], bd.lanes[i]];
         draw();
         main.querySelector(`[data-lane="${CSS.escape(l.id)}"] [data-mv="${b.dataset.mv}"]:not(:disabled)`)?.focus();
       } else if (b.matches("[data-lane-del]")) {
         if (!(await confirmDialog({ title: `Delete the ${l.name} lane?`, text: "Its tickets go to the lane of their Jira status when you save. Jira does not change.", ok: "Delete lane", danger: true }))) return;
-        cfg.lanes.splice(i, 1);
+        bd.lanes.splice(i, 1);
         for (const f of ["afterAgent", "afterPass", "afterFail"]) if (a[f] === l.id) a[f] = "";
-        for (const x of cfg.lanes) for (const st of x.actions) st.from = st.from.filter((f) => f !== l.id);
+        for (const x of bd.lanes) for (const st of x.actions) st.from = st.from.filter((f) => f !== l.id);
         draw();
       }
     };
@@ -4556,7 +4845,11 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     }
     if (tab !== "actions") return;
     cfg.actions ||= [];
-    const usedIn = (a) => cfg.lanes.filter((l) => l.actions.some((st) => st.action === a.id));
+    // The lanes that run the action, on all boards. With more than one board, the name says the board.
+    const usedIn = (a) =>
+      cfg.boards.flatMap((b) =>
+        b.lanes.filter((l) => l.actions.some((st) => st.action === a.id)).map((l) => ({ name: cfg.boards.length > 1 ? `${b.name} · ${l.name}` : l.name }))
+      );
     // One "Insert" menu per editor: 20 chips would bury the fields.
     const TICKET_VARS = new Set(["ticket", "key", "summary", "url", "type", "priority", "project", "labels", "components", "description", "comments"]);
     const insertMenu = (kind, label) => {
@@ -4695,7 +4988,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         if (!yes) return;
         collect();
         cfg.actions = cfg.actions.filter((x) => x !== a);
-        for (const l of cfg.lanes) l.actions = l.actions.filter((st) => st.action !== a.id);
+        for (const b of cfg.boards) for (const l of b.lanes) l.actions = l.actions.filter((st) => st.action !== a.id);
         delete secrets[a.id];
         touched = true;
         draw();
@@ -5010,6 +5303,12 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
   }
 
+  $("#s-board", modal).addEventListener("change", (e) => {
+    collect();
+    pickers = {};
+    bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
+    if (["boardinfo", "board", "autopilot"].includes(tab)) show(tab);
+  });
   $("#s-side", modal).addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
     if (!b) return;
@@ -5125,13 +5424,12 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
   }
   document.querySelectorAll(".token-home").forEach((el) => (el.textContent = secretHome()));
   applySidebar();
+  ui.board = store.get("board");
   await syncTheme();
   try {
     await T.event.listen("snapshot", (e) => applySnapshot(e.payload));
     // A click on a desktop notification opens its ticket.
-    await T.event.listen("open-ticket", (e) => {
-      if (ticket(e.payload)) openDrawer(e.payload);
-    });
+    await T.event.listen("open-ticket", (e) => openTicket(e.payload));
     loadHarnesses().catch(() => {});
     invoke("cached_environment_harnesses")
       .then((c) => (ui.envHarnesses = { ...c, ...ui.envHarnesses }))

@@ -1189,8 +1189,8 @@ fn current_value(cfg: &Config, g: &Suggestion) -> String {
     match g.kind.as_str() {
         "prompt" => template_of(cfg, &g.target),
         "model" => harness_of(cfg, &g.target).map(|h| h.model.clone()).unwrap_or_default(),
-        "rounds" => cfg.automation.max_rounds.to_string(),
-        "review" => if cfg.automation.review_findings { "on" } else { "off" }.into(),
+        "rounds" => pipeline(cfg).automation.max_rounds.to_string(),
+        "review" => if pipeline(cfg).automation.review_findings { "on" } else { "off" }.into(),
         _ => String::new(),
     }
 }
@@ -1346,8 +1346,8 @@ fn opt_message(sh: &S, scope: &str) -> Result<(String, String)> {
         fmt_h(&cfg.agents.qa),
         fmt_h(&cfg.agents.coordinator),
         fmt_h(&cfg.agents.reviewer),
-        cfg.automation.max_rounds,
-        if cfg.automation.review_findings { "on" } else { "off" },
+        pipeline(&cfg).automation.max_rounds,
+        if pipeline(&cfg).automation.review_findings { "on" } else { "off" },
     );
     let task_line = |t: &Task| {
         let tok = |s: &Step| s.input + s.cache_write + s.cache_read + s.output;
@@ -1557,13 +1557,13 @@ fn apply(sh: &S, g: &Suggestion) -> Result<(Value, Value)> {
             if g.value == 0 {
                 bail!("The suggestion has no number of rounds.");
             }
-            let before = json!(cfg.automation.max_rounds);
-            cfg.automation.max_rounds = g.value;
+            let before = json!(pipeline_mut(&mut cfg)?.automation.max_rounds);
+            pipeline_mut(&mut cfg)?.automation.max_rounds = g.value;
             (before, json!(g.value))
         }
         "review" => {
-            let before = json!(cfg.automation.review_findings);
-            cfg.automation.review_findings = g.on;
+            let before = json!(pipeline_mut(&mut cfg)?.automation.review_findings);
+            pipeline_mut(&mut cfg)?.automation.review_findings = g.on;
             (before, json!(g.on))
         }
         _ => return Ok((Value::Null, Value::Null)),
@@ -1599,20 +1599,30 @@ fn restore(sh: &S, c: &Change) -> Result<()> {
             h.model = c.before.as_str().unwrap_or_default().to_string();
         }
         "rounds" => {
-            if json!(cfg.automation.max_rounds) != c.after {
+            if json!(pipeline_mut(&mut cfg)?.automation.max_rounds) != c.after {
                 return Err(changed_since());
             }
-            cfg.automation.max_rounds = c.before.as_u64().unwrap_or(2) as u32;
+            pipeline_mut(&mut cfg)?.automation.max_rounds = c.before.as_u64().unwrap_or(2) as u32;
         }
         "review" => {
-            if json!(cfg.automation.review_findings) != c.after {
+            if json!(pipeline_mut(&mut cfg)?.automation.review_findings) != c.after {
                 return Err(changed_since());
             }
-            cfg.automation.review_findings = c.before.as_bool().unwrap_or(true);
+            pipeline_mut(&mut cfg)?.automation.review_findings = c.before.as_bool().unwrap_or(true);
         }
         _ => return Ok(()),
     }
     save_config(sh, cfg)
+}
+
+/// The board whose agent pipeline the suggestions change: the first board
+/// (the Development board of a config from before boards).
+fn pipeline(cfg: &Config) -> &crate::config::Board {
+    cfg.board(&cfg.first_board())
+}
+
+fn pipeline_mut(cfg: &mut Config) -> Result<&mut crate::config::Board> {
+    cfg.boards.first_mut().ok_or_else(|| anyhow!("There is no board."))
 }
 
 fn save_config(sh: &S, cfg: Config) -> Result<()> {
