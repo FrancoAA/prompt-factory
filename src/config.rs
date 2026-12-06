@@ -189,6 +189,55 @@ pub enum Workspace {
     Repository,
     /// A new branch and worktree of the stage's T3 Code project.
     Branch,
+    /// A worktree with the code of the card's merge request, in the T3 Code
+    /// project whose remote is the merge request's project.
+    MergeRequest,
+}
+
+/// Whose merge requests a GitLab source reads.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MrWho {
+    /// Review requested from me.
+    #[default]
+    Reviewer,
+    /// Assigned to me.
+    Assignee,
+    /// Made by me.
+    Author,
+    /// All open merge requests of the source's projects.
+    Anyone,
+}
+
+/// A board source that makes a card for each open merge request that it finds.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MrSource {
+    pub id: String,
+    pub who: MrWho,
+    /// GitLab project paths, for example `group/app`. Empty: all projects
+    /// (not with `Anyone`).
+    pub projects: Vec<String>,
+    /// Labels that a merge request must all have.
+    pub labels: Vec<String>,
+    /// Draft merge requests also make cards.
+    pub drafts: bool,
+    /// The lane of a new card. Empty or gone: the first lane.
+    pub lane: String,
+    /// The steps of `lane` run when a card arrives (for example, a review stage).
+    pub run_steps: bool,
+    /// The lane of a card whose merge request is merged or closed. Empty or gone: Done.
+    pub done_lane: String,
+}
+
+impl MrSource {
+    /// The project path from a path or a project URL: `https://host/group/app/-/merge_requests` → `group/app`.
+    pub fn project_path(raw: &str) -> String {
+        let s = raw.trim().trim_end_matches('/');
+        let s = s.split_once("://").map_or(s, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
+        let s = s.split("/-/").next().unwrap_or_default();
+        s.trim_end_matches(".git").trim_matches('/').to_string()
+    }
 }
 
 /// The type of a result field.
@@ -308,7 +357,7 @@ impl Stage {
         if self.name.is_empty() {
             self.name = "Stage".into();
         }
-        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch) {
+        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch | Workspace::MergeRequest) {
             self.project_id.clear();
         }
         normalize_fields(&mut self.fields, false);
@@ -675,6 +724,8 @@ pub struct Board {
     pub autopilot: Autopilot,
     /// The board's own agent steps. Lane steps `stage:<id>` start them.
     pub stages: Vec<Stage>,
+    /// GitLab sources: each open merge request that one finds is a card.
+    pub sources: Vec<MrSource>,
 }
 
 impl Default for Board {
@@ -690,6 +741,7 @@ impl Default for Board {
             filter: BoardFilter::default(),
             autopilot: Autopilot::default(),
             stages: Vec::new(),
+            sources: Vec::new(),
         }
     }
 }
@@ -731,7 +783,7 @@ impl Board {
     /// Makes the lanes valid: the built-in lanes exist, ids are unique, each
     /// status is in one lane only, steps name known actions (`actions`: the
     /// custom action ids), and the pipeline points at real lanes.
-    fn normalize(&mut self, actions: &std::collections::HashSet<String>) {
+    pub(crate) fn normalize(&mut self, actions: &std::collections::HashSet<String>) {
         // Stage ids first: the lane steps name them.
         let mut seen_stages = std::collections::HashSet::new();
         for (n, st) in self.stages.iter_mut().enumerate() {
@@ -820,6 +872,41 @@ impl Board {
         for st in self.stages.iter_mut() {
             st.normalize(&lanes);
         }
+        let has = |id: &str| lanes.iter().any(|l| l.id == id);
+        let mut seen = std::collections::HashSet::new();
+        for (n, src) in self.sources.iter_mut().enumerate() {
+            let id = board_id(&src.id);
+            src.id = if id.is_empty() || seen.contains(&id) {
+                (n + 1..).map(|i| format!("gitlab-{i}")).find(|x| !seen.contains(x)).unwrap()
+            } else {
+                id
+            };
+            seen.insert(src.id.clone());
+            let mut projects: Vec<String> = Vec::new();
+            for p in src.projects.iter().flat_map(|p| p.split([',', ' ', '\n'])).map(MrSource::project_path) {
+                if !p.is_empty() && !projects.contains(&p) {
+                    projects.push(p);
+                }
+            }
+            src.projects = projects;
+            let mut labels: Vec<String> = Vec::new();
+            for l in src.labels.iter().flat_map(|l| l.split(',')).map(str::trim) {
+                if !l.is_empty() && !labels.iter().any(|x| x == l) {
+                    labels.push(l.to_string());
+                }
+            }
+            src.labels = labels;
+            if !has(&src.lane) {
+                src.lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
+            }
+            if !has(&src.done_lane) {
+                src.done_lane = if has("done") { "done".into() } else { lanes.last().map(|l| l.id.clone()).unwrap_or_default() };
+            }
+        }
+    }
+
+    pub fn source(&self, id: &str) -> Option<&MrSource> {
+        self.sources.iter().find(|s| s.id == id)
     }
 }
 

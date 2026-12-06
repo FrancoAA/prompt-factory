@@ -157,15 +157,30 @@ In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete
 
 ## Boards
 
-The sidebar lists your boards. A board has its own Jira query, lanes, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
+The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
 
 - **New board** in the sidebar starts a board as an **Empty board** (the four lanes, nothing runs, no query), as **Development**, or as a **copy** of one of your boards.
-- Settings has a **This board** group with a board selector: **Board** (name, icon, Jira query, delete), **Lanes** and **Autopilot**. An empty query gives a board with local tasks only.
+- Settings has a **This board** group with a board selector: **Board** (name, icon, delete), **Sources**, **Lanes**, **Stages** and **Autopilot**.
 - A new local task goes to the board you look at. When you delete a board, its local tasks and agent runs go to the first board. Jira does not change.
 - **Needs you** and **Agents at work** show the runs of all boards; with more than one board, each row names its board. A click opens the board and the ticket.
 - A ticket has one agent run at a time. When a ticket is on two boards, the other board shows where the run is, with **Open it on …**.
 - Autopilot runs for each board with its own settings. The agent limit and the daily budget count all boards. The Autopilot button pauses the board you look at.
 - In a narrow window, the top bar has the board selector.
+
+## Sources
+
+**Settings → Sources** says where the cards of a board come from. Prompt Factory reads each source again every minute.
+
+- **Jira query**: the board's JQL. A ticket goes to the lane of its Jira status. A ticket that leaves the query leaves the board, unless an agent works on it.
+- **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → GitLab). A board can have more than one.
+  - **Which**: review requested from me, assigned to me, made by me, or all open merge requests of the projects.
+  - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
+  - **Labels**: the merge request must have all of them. **Also draft merge requests**: drafts make cards too.
+  - **New cards go to** a lane. With **Run the steps of that lane when a card arrives**, the lane's stages, comments and actions run for each new card (for example, a review stage). It never starts the implementation agent.
+  - **Merged or closed go to** a lane (Done by default). Prompt Factory reads a merge request that the source no longer finds: merged or closed, its card goes to that lane, and leaves the board after 14 days. Still open (for example, your review is no longer requested), the card leaves the board, unless an agent or a stage works on it or waits for you.
+- **Local tasks** that you make on the board are always there.
+
+A merge request card has the key `group/app!12`. It shows `!12` and the project, its pipeline and approvals, and its author and description in the ticket panel. Moves change the board only. A merge request that two sources find has one card, on the first board. The Sources page shows how many merge requests each source found, or why the last read failed.
 
 ## Stages
 
@@ -174,13 +189,13 @@ A stage is an agent step that you make for a board: a code review, an explorator
 | Setting | What it does |
 |---|---|
 | **Name** and **Agent** | The name on the card, and the harness and model that run it. |
-| **Works in** | **No repository**: the agent reads only the card. **The ticket's work**: the worktree of the ticket's implementation agent (it needs an agent run on this computer). **A repository**: a T3 Code project, read only. **A new branch**: its own worktree of a project, on a new branch from the default branch (`factory/pf-3-review-1206-1430`); the agent commits there and does not push. |
-| **Prompt** | What to do. Placeholders such as `{{key}}`, `{{summary}}` and `{{description}}` work. |
+| **Works in** | **No repository**: the agent reads only the card. **The ticket's work**: the worktree of the ticket's implementation agent (it needs an agent run on this computer). **A repository**: a T3 Code project, read only. **A new branch**: its own worktree of a project, on a new branch from the default branch (`factory/pf-3-review-1206-1430`); the agent commits there and does not push. **The merge request**: a new worktree with the code of the card's merge request, in the T3 Code project whose `origin` is the merge request's GitLab project (or the project you choose); the agent pushes only when the prompt asks. |
+| **Prompt** | What to do. Placeholders such as `{{key}}`, `{{summary}}`, `{{description}}`, `{{mr_url}}` and `{{mr_branch}}` work. |
 | **Outcomes** | The ends that the agent can choose, each with **When** (for the agent) and **Then**: move the card to a lane, or **wait for you**. With no outcome, the stage has one: `done`, which waits. |
 | **Result fields** | What the agent must fill in: text, a number, a choice, a yes/no flag, or a list of items with their own fields (for example findings with file, line and severity). |
 
 - A lane step starts a stage when a card enters the lane: in **Settings → Lanes**, **Add a step…** lists the stages of the board, and **New stage…**. The **⋯** menu of a ticket has **Run a stage**.
-- The agent gets the card, where it works, the results of the earlier stages on the card, and an output schema with `summary`, `outcome` and the fields. The implementation agent also gets the earlier stage results of its board.
+- The agent gets the card, its merge request (when it has one), where it works, the results of the earlier stages on the card, and an output schema with `summary`, `outcome` and the fields. The implementation agent also gets the earlier stage results of its board.
 - An outcome with a lane moves the card there, and that lane's steps run. An outcome that waits, a question and a failure show on the card and in **Needs you**. The status card shows the summary and the fields, with **Done** (or **Dismiss** for a failure or a question), **Run again** and **Open the thread**. A new run of the same stage ends the older result that waits.
 - The log of a ticket (**Stages and lane actions**) keeps each run with its outcome and fields.
 
@@ -450,6 +465,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/main.rs` | Tauri commands |
 | `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
+| `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |

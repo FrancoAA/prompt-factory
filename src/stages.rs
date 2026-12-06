@@ -84,6 +84,18 @@ fn workspace_text(st: &Stage, ctx: &Context, project: &str, branch: &str) -> Str
         Workspace::None => "Work without a repository. Do not create or change files.\n".into(),
         Workspace::Repository => format!("You are in the repository of the T3 Code project \"{project}\". Read the code, and run commands that change nothing. Do not change files, commit or push.\n"),
         Workspace::Branch => format!("You work on the new branch `{branch}` in its own worktree of \"{project}\". Commit your changes on it. Do not push and do not open a merge request.\n"),
+        Workspace::MergeRequest => {
+            let m = ctx.mr.clone().unwrap_or_default();
+            format!(
+                "You work in a new worktree of \"{project}\" on the branch `{branch}`. It starts on the default branch. \
+First get the code of merge request !{iid}:\n\n```\ngit fetch origin refs/merge-requests/{iid}/head\ngit reset --hard FETCH_HEAD\n```\n\n\
+The merge request goes from `{src}` into `{dst}`. Its change: `git fetch origin {dst}`, then `git diff origin/{dst}...HEAD`. \
+Do not push unless the prompt asks you to. Then push with `git push origin HEAD:{src}`.\n",
+                iid = m.iid,
+                src = m.source_branch,
+                dst = if m.target_branch.is_empty() { "main".to_string() } else { m.target_branch.clone() },
+            )
+        }
         Workspace::Ticket => {
             let mut s = String::from("Work in the worktree of the ticket's implementation agent:\n");
             for (label, k) in [("Branch", "branch"), ("Base branch", "base_branch"), ("Repository", "repository"), ("Worktree", "worktree"), ("Merge request", "mr_url")] {
@@ -101,6 +113,21 @@ pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, Str
     let mut s = prompts::render(&st.prompt, &ctx.vars);
     if !prompts::uses(&st.prompt, "ticket") && !prompts::uses(&st.prompt, "key") {
         s.push_str(&format!("\n\nCard: {} — {} ({})\n", ctx.get("key"), ctx.get("summary"), ctx.get("url")));
+    }
+    if let Some(m) = &ctx.mr {
+        s.push_str(&format!("\n## The merge request\n- !{}: {} ({})\n- Project: {}\n", m.iid, m.title, m.web_url, m.project_path));
+        if !m.author.is_empty() {
+            s.push_str(&format!("- Author: {}\n", m.author));
+        }
+        if !m.source_branch.is_empty() {
+            s.push_str(&format!("- From `{}` into `{}`\n", m.source_branch, m.target_branch));
+        }
+        let state = match (m.state.as_str(), m.draft) {
+            ("opened", true) => "open, draft".to_string(),
+            ("opened", false) => "open".to_string(),
+            (x, _) => x.to_string(),
+        };
+        s.push_str(&format!("- State: {state}{}\n", if m.pipeline_status.is_empty() { String::new() } else { format!(", pipeline {}", m.pipeline_status) }));
     }
     s.push_str("\n## Where you work\n");
     s.push_str(&workspace_text(st, ctx, project, branch));
@@ -159,7 +186,34 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
             let t = TurnTarget::Start { project_id: p.id.clone(), title: title.into(), harness, worktree_base: base, branch: branch.clone() };
             Ok((t, p.id, p.title, branch))
         }
+        Workspace::MergeRequest => {
+            let Some(mr) = ctx.mr.as_ref() else { bail!("The card has no merge request. Choose another \"Works in\" for the stage, or link a merge request first.") };
+            let p = match project_for_mr(sh, mr).await {
+                Some(p) => p,
+                None => sh.t3.projects()?.into_iter().find(|p| p.id == st.project_id).ok_or_else(|| {
+                    anyhow!("No T3 Code project has {} as its remote. Add the repository to T3 Code, or choose a project in Settings → Stages.", mr.project_path)
+                })?,
+            };
+            let base = sh.t3.branches(&p.root).await?.default;
+            let stamp = chrono::Local::now().format("%m%d-%H%M");
+            let branch = format!("{}-{}-{stamp}", prompts::branch_name(&cfg.git.branch_prefix, &format!("mr-{}", mr.iid), ""), st.id);
+            let t = TurnTarget::Start { project_id: p.id.clone(), title: title.into(), harness, worktree_base: base, branch: branch.clone() };
+            Ok((t, p.id, p.title, branch))
+        }
     }
+}
+
+/// The T3 Code project whose `origin` is the merge request's GitLab project.
+async fn project_for_mr(sh: &S, mr: &crate::gitlab::MergeRequest) -> Option<crate::t3::Project> {
+    let base = sh.gitlab().ok()?.base().to_string();
+    for p in sh.t3.projects().ok()?.into_iter().filter(|p| p.is_git) {
+        let Ok(out) = tokio::process::Command::new("git").args(["-C", &p.root, "remote", "get-url", "origin"]).output().await else { continue };
+        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if crate::gitlab::project_path(&url, &base).is_some_and(|x| x.eq_ignore_ascii_case(&mr.project_path)) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// The fields of the output, without `summary` and `outcome`.

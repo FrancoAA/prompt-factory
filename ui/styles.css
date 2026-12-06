@@ -500,6 +500,8 @@ body.sb-hidden .tb-tools { display: flex; }
 .type-ic.bug { background: #e5484d; }
 .type-ic.story { background: #30a46c; }
 .type-ic.task { background: #3e7bfa; }
+.type-ic.mr { background: #8e4ec6; }
+.tag-repo { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px; }
 .type-ic.epic { background: #8e4ec6; }
 .prio svg.i { width: 15px; height: 15px; }
 .prio.hi { color: var(--text-muted); }
@@ -961,6 +963,7 @@ body.resizing .drawer { animation: none; }
 .stg-ed { display: grid; gap: 18px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .stg-ed.stg-none { gap: 10px; }
 .stg-ws { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stg-ws button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .stg-ws button { height: auto; min-height: 44px; padding: 7px 10px; text-align: left; white-space: normal; }
 .stg-os, .stg-fs { display: grid; gap: 8px; margin-bottom: 6px; }
 /* Each outcome: name, when, delete; then the lane and the wait switch. */
@@ -980,6 +983,21 @@ body.resizing .drawer { animation: none; }
 .stg-foot .help { margin: 0; }
 @media (max-width: 900px) {
   .stg { grid-template-columns: minmax(0, 1fr); }
+}
+/* Settings → Sources: one bordered row for each source of the board. */
+.src-row { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.src-row.src-add { border-style: dashed; gap: 10px; }
+.src-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.src-h > svg.i { flex: none; color: var(--text-muted); }
+.src-h b { font-size: 13.5px; font-weight: 600; }
+.src-h .badge { flex: none; }
+.src-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.src-grid .src-drafts { align-self: end; padding-bottom: 8px; }
+.src-row .check > span { display: grid; gap: 2px; font-size: 13px; }
+.src-adds { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 720px) {
+  .src-grid { grid-template-columns: minmax(0, 1fr); }
+  .src-grid .src-drafts { padding-bottom: 0; }
 }
 .nb { display: grid; gap: 16px; }
 .nb-tpl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

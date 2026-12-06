@@ -198,7 +198,7 @@ fn set_verdict(sh: &S, id: &str, ready: bool, already_done: bool, missing: Vec<S
 pub(crate) fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter().find(|r| r.id == id) {
         let line = format!("{}: action {:?} {state}{}", r.key, r.name, if detail.trim().is_empty() { String::new() } else { format!("\n{}", crate::debug::head(&detail, 12)) });
-        if state == "ok" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
+        if state == "ok" || state == "waits" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
     }
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
         r.state = state.into();
@@ -246,12 +246,18 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("developer_summary", "The developer agent's summary of its work."),
     ("qa_summary", "The QA agent's summary."),
     ("mr_url", "The link to the merge request. Empty when there is none."),
+    ("mr_branch", "The source branch of the merge request."),
+    ("mr_target", "The target branch of the merge request."),
+    ("mr_author", "The author of the merge request."),
+    ("mr_project", "The GitLab project of the merge request, for example group/app."),
 ];
 
 /// Everything an action can know about the ticket, by name.
 pub(crate) struct Context {
     pub ticket: Ticket,
     pub run: Option<Run>,
+    /// The card's merge request: its run's, one that GitLab search found, or its source's.
+    pub mr: Option<crate::gitlab::MergeRequest>,
     pub vars: Vec<(&'static str, String)>,
     /// The user's answers to earlier readiness questions.
     pub answers: Vec<(String, String)>,
@@ -322,10 +328,18 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
         ),
         ("developer_summary", r.impl_summary.clone()),
         ("qa_summary", r.qa_summary.clone()),
-        ("mr_url", r.mr.as_ref().map(|m| m.web_url.clone()).unwrap_or_default()),
+    ]);
+    let mr = crate::engine::ticket_mr(sh, key);
+    let m = mr.clone().unwrap_or_default();
+    vars.extend([
+        ("mr_url", m.web_url.clone()),
+        ("mr_branch", m.source_branch.clone()),
+        ("mr_target", m.target_branch.clone()),
+        ("mr_author", m.author.clone()),
+        ("mr_project", m.project_path.clone()),
     ]);
     let answers = user_answers(sh, key);
-    Ok(Context { ticket, run, vars, answers })
+    Ok(Context { ticket, run, mr, vars, answers })
 }
 
 // ---------------------------------------------------------------- running

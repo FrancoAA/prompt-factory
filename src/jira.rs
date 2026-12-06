@@ -48,6 +48,9 @@ pub struct Ticket {
     /// The lane of a local task. Empty for a Jira ticket.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub lane: String,
+    /// The board source that made the card, for example a GitLab source. Empty: Jira or the user.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]

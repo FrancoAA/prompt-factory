@@ -11,6 +11,7 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod setup;
+mod sources;
 mod stages;
 mod stats;
 mod tasks;
@@ -89,12 +90,15 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     let mut config = config;
     config.appearance = config.appearance.clean();
     let jql_changed;
+    let sources_changed;
     let first;
     {
         let mut cur = sh.config.lock().unwrap();
         // A new board, a board that is gone, or a changed JQL: read Jira again.
         let jqls = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.jql.trim().to_string())).collect::<Vec<_>>();
         jql_changed = jqls(&cur) != jqls(&config);
+        let sources = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.sources.clone())).collect::<Vec<_>>();
+        sources_changed = sources(&cur) != sources(&config);
         // The Jira and GitLab connections and the board filters have their own commands.
         // So do the harnesses chosen per linked environment (start dialog).
         // Web access too (Settings → Web access applies at once).
@@ -132,6 +136,10 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     let moved: Vec<String> = sh.runs.lock().unwrap().values().filter(|r| !ids.contains(&r.board)).map(|r| r.key.clone()).collect();
     for key in moved {
         sh.update(&key, |r| r.board = first.clone());
+    }
+    if sources_changed {
+        let sh2 = sh.inner().clone();
+        tauri::async_runtime::spawn(async move { sources::sync(&sh2).await });
     }
     if jql_changed && sh.jira.lock().unwrap().is_some() {
         engine::sync(&sh).await.map_err(err)?;

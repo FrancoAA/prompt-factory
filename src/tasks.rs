@@ -29,6 +29,12 @@ pub struct Task {
     pub created: String,
     pub updated: String,
     pub comments: Vec<Comment>,
+    /// The board source that made the card (see sources.rs). Empty: the user made it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// The merge request of a card from a GitLab source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mr: Option<crate::gitlab::MergeRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -100,23 +106,18 @@ pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
         issue_type: t.issue_type.clone(),
         priority: t.priority.clone(),
         project_key: t.key.split('-').next().unwrap_or_default().to_string(),
-        project_name: "Prompt Factory".into(),
+        project_name: t.mr.as_ref().map_or_else(|| "Prompt Factory".into(), |m| m.project_path.clone()),
         labels: t.labels.clone(),
         components: vec![],
-        reporter: String::new(),
+        reporter: t.mr.as_ref().map(|m| m.author.clone()).unwrap_or_default(),
         created: t.created.clone(),
         updated: t.updated.clone(),
-        url: String::new(),
+        url: t.mr.as_ref().map(|m| m.web_url.clone()).unwrap_or_default(),
         description: t.description.clone(),
         local: true,
         lane: lane_id,
+        source: t.source.clone(),
     }
-}
-
-/// The board tickets of all local tasks.
-pub fn tickets(sh: &S) -> Vec<Ticket> {
-    let cfg = sh.config();
-    sh.tasks.lock().unwrap().tasks.iter().map(|t| ticket_of(t, &cfg)).collect()
 }
 
 pub fn ticket(sh: &S, key: &str) -> Option<Ticket> {
@@ -135,7 +136,7 @@ pub fn board_of(sh: &S, key: &str) -> Option<String> {
 }
 
 /// Changes the store, saves it, and tells the UI.
-fn change<R>(sh: &S, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
+pub(crate) fn change<R>(sh: &S, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
     let out = {
         let mut store = sh.tasks.lock().unwrap();
         let mut next = store.clone();
@@ -206,6 +207,7 @@ pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
             created: at.clone(),
             updated: at,
             comments: vec![],
+            ..Default::default()
         });
         Ok(key)
     })

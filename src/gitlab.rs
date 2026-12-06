@@ -320,6 +320,58 @@ impl GitLab {
         }))
     }
 
+    /// The open merge requests of a board source, the newest change first.
+    /// `me` is the token user's name. The list call does not give pipelines;
+    /// `refresh` reads them.
+    pub async fn source_mrs(&self, src: &crate::config::MrSource, me: &str) -> Result<Vec<SourceMr>> {
+        use crate::config::MrWho;
+        let mut q: Vec<(&str, String)> = vec![
+            ("state", "opened".into()),
+            ("scope", "all".into()),
+            ("order_by", "updated_at".into()),
+            ("per_page", "50".into()),
+        ];
+        match src.who {
+            MrWho::Reviewer => q.push(("reviewer_username", me.into())),
+            MrWho::Assignee => q.push(("assignee_username", me.into())),
+            MrWho::Author => q.push(("author_username", me.into())),
+            MrWho::Anyone if src.projects.is_empty() => bail!("Add the projects. \"All open merge requests of the projects\" needs them."),
+            MrWho::Anyone => {}
+        }
+        if !src.labels.is_empty() {
+            q.push(("labels", src.labels.join(",")));
+        }
+        if !src.drafts {
+            q.push(("wip", "no".into()));
+        }
+        let urls: Vec<String> = if src.projects.is_empty() {
+            vec![self.api("merge_requests")]
+        } else {
+            src.projects.iter().map(|p| self.api(&format!("projects/{}/merge_requests", enc(p)))).collect()
+        };
+        let mut out: Vec<SourceMr> = Vec::new();
+        for url in urls {
+            let v = self.send(self.http.get(url).query(&q)).await?;
+            for raw in v.as_array().into_iter().flatten() {
+                if !src.drafts && raw["draft"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let Some(mr) = list_mrs(&Value::Array(vec![raw.clone()]), |_| true).pop() else { continue };
+                if mr.iid == 0 || mr.project_path.is_empty() || out.iter().any(|x| x.mr.project_path == mr.project_path && x.mr.iid == mr.iid) {
+                    continue;
+                }
+                let text = |k: &str| raw[k].as_str().unwrap_or_default().to_string();
+                out.push(SourceMr {
+                    mr,
+                    description: text("description"),
+                    created: text("created_at"),
+                    labels: raw["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// The MR's API path. An MR that T3 Code reported has no project id yet: use its path.
     fn mr_api(&self, mr: &MergeRequest, tail: &str) -> String {
         let project = if mr.project_id > 0 { mr.project_id.to_string() } else { enc(&mr.project_path) };
@@ -481,6 +533,15 @@ impl GitLab {
         }
         Ok(out)
     }
+}
+
+/// A merge request that a board source found, with the text for its card.
+#[derive(Debug, Clone)]
+pub struct SourceMr {
+    pub mr: MergeRequest,
+    pub description: String,
+    pub created: String,
+    pub labels: Vec<String>,
 }
 
 /// A job that made a pipeline fail.

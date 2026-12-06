@@ -357,6 +357,8 @@ pub struct Snapshot {
     pub mr_unknown: Vec<String>,
     /// The Autopilot button in the top bar, by board id.
     pub autopilot: BTreeMap<String, crate::autopilot::Status>,
+    /// The last read of each board source, by `board|source`.
+    pub sources: BTreeMap<String, crate::sources::SourceStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -434,6 +436,8 @@ pub struct Shared {
     snapshot_seq: std::sync::atomic::AtomicU64,
     /// Merge requests that GitLab search found for tickets with no MR on their run.
     pub found_mrs: Mutex<BTreeMap<String, FoundMr>>,
+    /// The last read of each board source, by `board|source`.
+    pub source_status: Mutex<BTreeMap<String, crate::sources::SourceStatus>>,
 }
 
 /// The result of a GitLab search for a ticket's merge request.
@@ -579,6 +583,7 @@ impl Shared {
             action_runs: Mutex::new(actions::load_log()),
             snapshot_seq: std::sync::atomic::AtomicU64::new(0),
             found_mrs: Mutex::new(BTreeMap::new()),
+            source_status: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -680,6 +685,7 @@ impl Shared {
                 })
             },
             action_runs: self.action_runs.lock().unwrap().clone(),
+            sources: self.source_status.lock().unwrap().clone(),
         }
     }
 
@@ -3212,9 +3218,9 @@ fn pick_mr<'a>(run: Option<&'a MergeRequest>, found: Option<&'a MergeRequest>) -
 }
 
 /// The ticket's merge request, as the board shows it.
-fn ticket_mr(sh: &S, key: &str) -> Option<MergeRequest> {
+pub(crate) fn ticket_mr(sh: &S, key: &str) -> Option<MergeRequest> {
     let run = sh.get_run(key).and_then(|r| r.mr);
-    let found = sh.found_mrs.lock().unwrap().get(key).and_then(|f| f.mr.clone());
+    let found = sh.found_mrs.lock().unwrap().get(key).and_then(|f| f.mr.clone()).or_else(|| crate::sources::card_mr(sh, key));
     pick_mr(run.as_ref(), found.as_ref()).cloned()
 }
 
@@ -3295,7 +3301,8 @@ async fn adopt_thread_mrs(sh: &S, key: &str, mut prs: Vec<crate::t3::ThreadPr>) 
 pub async fn discover_mrs(sh: &S) {
     let gl = sh.gitlab().ok();
     let mut keys: Vec<String> = sh.tickets.lock().unwrap().iter().map(|t| t.key.clone()).collect();
-    keys.extend(crate::tasks::tickets(sh).into_iter().map(|t| t.key));
+    // A card from a GitLab source has its MR already (see sources.rs).
+    keys.extend(sh.tasks.lock().unwrap().tasks.iter().filter(|t| t.mr.is_none()).map(|t| t.key.clone()));
     let mut changed = false;
     for key in keys {
         let run = sh.get_run(&key);
@@ -3825,6 +3832,7 @@ pub fn start_loops(sh: S) {
             }
             // GitLab merge requests every 60 s.
             if tick.is_multiple_of(10) {
+                crate::sources::sync(&sh1).await;
                 refresh_mrs(&sh1).await;
                 discover_mrs(&sh1).await;
             }

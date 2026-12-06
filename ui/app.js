@@ -200,6 +200,7 @@ const WORKSPACES = {
   ticket: { name: "The ticket's work", text: "The implementation agent's worktree", short: "Works in the ticket's worktree." },
   repository: { name: "A repository", text: "A T3 Code project, read only", short: "Reads a repository." },
   branch: { name: "A new branch", text: "Its own worktree of a project", short: "Works on a new branch." },
+  mergeRequest: { name: "The merge request", text: "A worktree with its code", short: "Works on the merge request's code." },
 };
 /** "approve → Done · changes → waits for you", for a stage. */
 function outcomesLine(st, board = curBoard()) {
@@ -419,12 +420,22 @@ function initials(name) {
 }
 function typeClass(t) {
   t = (t || "").toLowerCase();
+  if (t === "merge request") return "mr";
   if (t.includes("bug")) return "bug";
   if (t.includes("story")) return "story";
   if (t.includes("epic")) return "epic";
   return "task";
 }
-const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "check" };
+const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "check", mr: "gitMerge" };
+/** A card that a GitLab source made: its key is `group/app!12`. */
+const isMrCard = (t) => !!t?.source && String(t.key).includes("!");
+/** A key for tight places: `group/app!12` becomes `app!12`. Other keys stay. */
+const keyLabel = (key) => (String(key).includes("!") ? String(key).split("/").pop() : key);
+/** The short name of an MR card: `!12`, and its project. */
+const mrRef = (t) => {
+  const i = String(t.key).lastIndexOf("!");
+  return { iid: t.key.slice(i), project: t.key.slice(0, i) };
+};
 function typeIcon(t) {
   const c = typeClass(t);
   return `<span class="type-ic ${c}" title="${esc(t)}">${ic(TYPE_ICON[c])}</span>`;
@@ -527,7 +538,7 @@ function toast(title, body = "", kind = "", { key = null, action = null } = {}) 
   el.setAttribute("role", kind === "error" || key ? "alert" : "status");
   el.innerHTML = `<span class="st">${ic(TOAST_ICON[kind] || "bot")}</span><div class="tx"><b>${esc(title)}</b>${
     body ? `<span class="body">${esc(String(body))}</span>` : ""
-  }${key ? `<span class="act">Open ${esc(key)} ${ic("arrowRight")}</span>` : ""}${
+  }${key ? `<span class="act">Open ${esc(keyLabel(key))} ${ic("arrowRight")}</span>` : ""}${
     action ? `<button class="btn outline xs t-act">${esc(action.label)}</button>` : ""
   }</div><button class="x" aria-label="Close">${ic("x")}</button>`;
   el.onclick = (e) => {
@@ -725,11 +736,11 @@ function notifyChanges(prev, next) {
     // A quick shell or webhook step of a move is quiet when it works; the panel lists it.
     const named = x.outcome ? `${x.name}: ${x.outcome}` : x.name;
     if (x.state === "ok") {
-      if (x.kind === "agent" || x.kind === "stage" || !x.lane) say(x.key, x.kind === "stage" ? `${x.key}: ${named}` : `${x.key}: ${x.name} finished`, clip(x.detail, 140), "good");
+      if (x.kind === "agent" || x.kind === "stage" || !x.lane) say(x.key, x.kind === "stage" ? `${keyLabel(x.key)}: ${named}` : `${keyLabel(x.key)}: ${x.name} finished`, clip(x.detail, 140), "good");
     }
-    else if (x.state === "waits") say(x.key, `${x.key}: ${named}`, clip(x.detail, 140), "warn", true);
-    else if (x.state === "input") say(x.key, `${x.key}: ${x.name} waits for your answer`, "Answer it in T3 Code.", "warn", true);
-    else say(x.key, `${x.key}: ${x.name} failed`, clip(x.detail, 160), "error");
+    else if (x.state === "waits") say(x.key, `${keyLabel(x.key)}: ${named}`, clip(x.detail, 140), "warn", true);
+    else if (x.state === "input") say(x.key, `${keyLabel(x.key)}: ${x.name} waits for your answer`, "Answer it in T3 Code.", "warn", true);
+    else say(x.key, `${keyLabel(x.key)}: ${x.name} failed`, clip(x.detail, 160), "error");
   }
   for (const [key, r] of Object.entries(next.runs || {})) {
     const p = prev.runs?.[key];
@@ -1105,7 +1116,7 @@ function sidebarTicketRow(t, r) {
   const here = ui.drawerKey === t.key && (!r.board || r.board === curBoard().id);
   return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(r.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}${b ? ` · ${esc(b.name)}` : ""}">
     <span class="tone-${look.iconTone}">${look.icon}</span>
-    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta"><span class="tone-${look.tone}">${esc(runLine(r))}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
+    <span class="tx"><span class="top"><span class="k">${esc(keyLabel(t.key))}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta"><span class="tone-${look.tone}">${esc(runLine(r))}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
   </button>`;
 }
 
@@ -1117,7 +1128,7 @@ function sidebarStageRow(t, x) {
   const here = ui.drawerKey === t.key && x.board === curBoard().id;
   return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(x.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(line)}${b ? ` · ${esc(b.name)}` : ""}">
     <span class="tone-${tone}">${ic(x.state === "failed" ? "alert" : "help")}</span>
-    <span class="tx"><span class="top"><span class="k">${esc(t.key)}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(x.finished)}</span></span><span class="meta"><span class="tone-${tone}">${esc(line)}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
+    <span class="tx"><span class="top"><span class="k">${esc(keyLabel(t.key))}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(x.finished)}</span></span><span class="meta"><span class="tone-${tone}">${esc(line)}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
   </button>`;
 }
 
@@ -1763,9 +1774,11 @@ function cardHtml(t) {
   const needs = (r && NEEDS_YOU.has(r.phase)) || (!r && STAGE_NEEDS.has(stageNow(t)?.state));
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
-    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${
-      r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""
-    }${prioIcon(t.priority)}</div>
+    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
+      isMrCard(t)
+        ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
+        : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
+    }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${isMrCard(t) ? "" : prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}
@@ -2309,9 +2322,11 @@ function renderDrawer() {
   const menu = menuItems(t, r);
   if (!menu.length) ui.menuOpen = false;
   const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
-  const links = t.local
-    ? [`<span class="tag-local" title="Only Prompt Factory has this task">Local task</span>`, ...(snap.connected ? [`<button class="btn ghost xs" data-act="to-jira">${ic("upload")}Create in Jira</button>`] : [])]
-    : [link(t.url, "ticket", "Jira")];
+  const links = isMrCard(t)
+    ? [link(t.url, "gitMerge", "GitLab")]
+    : t.local
+      ? [`<span class="tag-local" title="Only Prompt Factory has this task">Local task</span>`, ...(snap.connected ? [`<button class="btn ghost xs" data-act="to-jira">${ic("upload")}Create in Jira</button>`] : [])]
+      : [link(t.url, "ticket", "Jira")];
   if (r?.environmentId) {
     // Remote runs: the threads that do the work are there; the ones here coordinate.
     if (r.remoteImplThread?.link) links.push(link(r.remoteImplThread.link, "thread", "Agent thread"));
@@ -2353,7 +2368,7 @@ function renderDrawer() {
     <h2 id="drawer-title" tabindex="-1">${esc(t.summary)}</h2>
     ${
       t.reporter || t.created
-        ? `<p class="dh-meta">${t.reporter ? `Reported by <b>${esc(t.reporter)}</b>` : ""}${t.reporter && t.created ? " · " : ""}${
+        ? `<p class="dh-meta">${t.reporter ? `${isMrCard(t) ? "Opened" : "Reported"} by <b>${esc(t.reporter)}</b>` : ""}${t.reporter && t.created ? " · " : ""}${
             t.created ? `<time datetime="${esc(t.created)}" title="Created ${esc(day(t.created))}">${t.reporter ? "" : "Created "}${date(t.created)}</time>` : ""
           }</p>`
         : ""
@@ -2686,7 +2701,7 @@ function menuItems(t, r) {
     items.push({ head: "Run an action" });
     for (const a of own) items.push({ act: `run-action:${a.id}`, icon: KINDS[a.kind]?.icon || "zap", label: a.name, compact: true });
   }
-  if (t.local) {
+  if (t.local && !isMrCard(t)) {
     items.push({ head: "Task" });
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
@@ -2697,7 +2712,7 @@ function menuItems(t, r) {
     else items.push({ act: "sync-off", icon: "unlink", label: "Stop syncing the status", hint: "The card stays where you put it. A move changes the board only." });
   }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
-  if (t.local && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
+  if (t.local && !isMrCard(t) && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
   return items;
 }
 
@@ -2924,11 +2939,11 @@ function ticketTab(t, r) {
   const branch = r ? r.implThread?.branch || r.branch : "";
   return `<dl class="kv">
       <dt>${t.local ? "Lane" : "Status"}</dt><dd>${esc(t.status)}</dd>
-      <dt>Priority</dt><dd>${esc(t.priority || "—")}</dd>
-      <dt>Project</dt><dd>${t.local ? 'Local task <span class="aside">· only in Prompt Factory</span>' : esc(t.projectName || t.projectKey)}</dd>
+      ${isMrCard(t) ? "" : `<dt>Priority</dt><dd>${esc(t.priority || "—")}</dd>`}
+      <dt>Project</dt><dd>${isMrCard(t) ? `${esc(t.projectName)} <span class="aside">· from a GitLab source</span>` : t.local ? 'Local task <span class="aside">· only in Prompt Factory</span>' : esc(t.projectName || t.projectKey)}</dd>
       ${(t.components || []).length ? `<dt>Components</dt><dd>${badges(t.components)}</dd>` : ""}
       ${t.labels.length ? `<dt>Labels</dt><dd>${badges(t.labels)}</dd>` : ""}
-      ${t.local ? "" : `<dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>`}
+      ${isMrCard(t) ? `<dt>Author</dt><dd>${esc(t.reporter || "—")}</dd>` : t.local ? "" : `<dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>`}
       ${t.created ? `<dt>Created</dt><dd><time datetime="${esc(t.created)}">${day(t.created)}</time> <span class="aside">· ${since(t.created)}</span></dd>` : ""}
       <dt>Updated</dt><dd><time datetime="${esc(t.updated)}">${day(t.updated)}</time></dd>
       ${
@@ -4299,7 +4314,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <div class="side-h">This board</div>
         <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
-        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
+        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="sources">${ic("download")}Sources</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
         <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
@@ -4636,6 +4651,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       pickers.reviewer = harnessPicker($("#s-reviewer", main), harnesses, cfg.agents.reviewer);
     } else if (name === "boardinfo") {
       showBoardInfo();
+    } else if (name === "sources") {
+      showSources();
     } else if (name === "board") {
       await showBoard();
     } else if (name === "stages") {
@@ -4735,8 +4752,12 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           .map(([k, w]) => `<button type="button" role="radio" data-ws="${k}" class="${st.workspace === k ? "on" : ""}" aria-checked="${st.workspace === k}"><b>${w.name}</b><span>${w.text}</span></button>`)
           .join("")}</div>
           ${
-            needsProject
-              ? `<div class="field gap-top"><label for="stg-project">T3 Code project</label><select class="input" id="stg-project" data-sf="projectId"><option value="">Choose a project…</option>${gitProjects
+            needsProject || st.workspace === "mergeRequest"
+              ? `<div class="field gap-top"><label for="stg-project">T3 Code project</label>${
+                  st.workspace === "mergeRequest"
+                    ? `<p class="help">Prompt Factory uses the project whose <code>origin</code> is the merge request's GitLab project. Choose one here only for a repository that it cannot find.</p>`
+                    : ""
+                }<select class="input" id="stg-project" data-sf="projectId"><option value="">${st.workspace === "mergeRequest" ? "Find it from the merge request" : "Choose a project…"}</option>${gitProjects
                   .map((p) => `<option value="${esc(p.id)}" ${p.id === st.projectId ? "selected" : ""}>${esc(p.title)} — ${esc(p.root)}</option>`)
                   .join("")}</select></div>`
               : ""
@@ -4911,12 +4932,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       (k) => `<button type="button" class="icon-pick ${bd.icon === k ? "on" : ""}" data-icon-pick="${k}" aria-pressed="${bd.icon === k}" aria-label="${k}" style="--tile:${tileColor(bd.id)}">${ic(k)}</button>`
     ).join("");
     main.innerHTML = `
-      <div><h3>Board</h3><p class="d">A board has its own Jira query, lanes, agent pipeline and Autopilot. The settings in "All boards" are the same for each board.</p>
+      <div><h3>Board</h3><p class="d">A board has its own sources, lanes, stages and Autopilot. The settings in "All boards" are the same for each board.</p>
         <div class="field"><label for="s-bname">Name</label><input class="input" id="s-bname" value="${esc(bd.name)}" maxlength="60" style="max-width:320px"></div>
         <div class="field"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
-      <div><h3>Cards</h3><p class="d">Prompt Factory reads the query again every minute. A ticket that leaves the query leaves the board, unless an agent works on it. Local tasks that you make on this board also show here.</p>
-        <div class="field"><label for="s-jql">Jira query (JQL)</label><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="Empty: no Jira tickets, only local tasks">${esc(bd.jql)}</textarea>
-          <p class="help"><code>currentUser()</code> is the owner of the token.${snap.connected ? "" : " Jira is not connected, so the board shows local tasks only."}</p></div></div>
       ${
         cfg.boards.length > 1
           ? `<div><h3>Delete the board</h3><p class="d">The board has ${n} card${n === 1 ? "" : "s"} now. Jira does not change. Its local tasks and agent runs go to ${esc(cfg.boards.find((b) => b !== bd)?.name || "")}.</p>
@@ -4929,7 +4947,6 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         const opt = $(`#s-board option[value="${CSS.escape(bd.id)}"]`, modal);
         if (opt) opt.textContent = bd.name.trim() || "Board";
       }
-      if (e.target.id === "s-jql") bd.jql = e.target.value;
     };
     main.onclick = async (e) => {
       const pick = e.target.closest("[data-icon-pick]");
@@ -4959,6 +4976,115 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       }
     };
   }
+  /**
+   * Settings → Sources: where the cards of the edited board come from. The
+   * Jira query, and GitLab sources that make a card for each open merge
+   * request they find. Local tasks are always there.
+   */
+  let jiraShown = false;
+  function showSources() {
+    bd.sources ||= [];
+    const lanes = bd.lanes || [];
+    const laneOpts = (v) => lanes.map((l) => `<option value="${esc(l.id)}" ${l.id === v ? "selected" : ""}>${esc(l.name)}</option>`).join("");
+    const st = (src) => snap.sources?.[`${bd.id}|${src.id}`];
+    const badge = (src) => {
+      const x = st(src);
+      if (!snap.gitlab) return `<span class="badge outline">GitLab is not connected</span>`;
+      if (!x) return `<span class="badge outline">Not read yet</span>`;
+      if (x.error) return `<span class="badge outline tone-fail">Failed</span>`;
+      return `<span class="badge outline">${x.count} now</span>`;
+    };
+    const jiraNow = (snap.tickets || []).filter((t) => t.board === bd.id && !t.local).length;
+    const showJira = jiraShown || !!bd.jql;
+    const WHO = { reviewer: "Review requested from me", assignee: "Assigned to me", author: "Made by me", anyone: "All open merge requests of the projects" };
+    const gitlabRow = (src, i) => {
+      const x = st(src);
+      return `<div class="src-row" data-src="${i}">
+        <div class="src-h">${ic("gitMerge")}<b>GitLab merge requests</b><span class="spacer"></span>${badge(src)}<button type="button" class="btn ghost-muted icon-sm" data-src-del="${i}" aria-label="Remove this source" title="Remove this source">${ic("trash")}</button></div>
+        ${x?.error ? `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(x.error)}</div></div>` : ""}
+        <div class="src-grid">
+          <label class="field"><span class="field-l">Which</span><select class="input" data-sf="who">${Object.entries(WHO).map(([k, n]) => `<option value="${k}" ${src.who === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+          <label class="field"><span class="field-l">Projects</span><input class="input mono" data-sf="projects" value="${esc((src.projects || []).join(", "))}" placeholder="${src.who === "anyone" ? "Needed: group/app, group/api" : "All your projects"}" spellcheck="false"></label>
+          <label class="field"><span class="field-l">Labels</span><input class="input" data-sf="labels" value="${esc((src.labels || []).join(", "))}" placeholder="Any label"></label>
+          <label class="check src-drafts"><input type="checkbox" data-sf="drafts" ${src.drafts ? "checked" : ""}><span>Also draft merge requests</span></label>
+          <label class="field"><span class="field-l">New cards go to</span><select class="input" data-sf="lane">${laneOpts(src.lane || lanes[0]?.id)}</select></label>
+          <label class="field"><span class="field-l">Merged or closed go to</span><select class="input" data-sf="doneLane">${laneOpts(src.doneLane || (lanes.some((l) => l.id === "done") ? "done" : lanes[lanes.length - 1]?.id))}</select></label>
+        </div>
+        <label class="check"><input type="checkbox" data-sf="runSteps" ${src.runSteps ? "checked" : ""}><span>Run the steps of that lane when a card arrives<span class="help">For example, a review stage starts for each new merge request. It does not start the implementation agent.</span></span></label>
+      </div>`;
+    };
+    main.innerHTML = `
+      <div><h3>Sources</h3><p class="d">Where the cards of this board come from. Prompt Factory reads them again every minute. A card that leaves every source leaves the board, unless an agent or a stage works on it. Local tasks that you make on this board also show here.</p></div>
+      ${
+        showJira
+          ? `<div class="src-row">
+        <div class="src-h">${ic("ticket")}<b>Jira query</b><span class="spacer"></span><span class="badge outline">${snap.connected ? `${jiraNow} now` : "Jira is not connected"}</span><button type="button" class="btn ghost-muted icon-sm" id="s-jql-del" aria-label="Remove the Jira query" title="Remove the Jira query">${ic("trash")}</button></div>
+        <label class="field"><span class="field-l">JQL</span><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="assignee = currentUser() AND statusCategory != Done">${esc(bd.jql)}</textarea></label>
+        <p class="help"><code>currentUser()</code> is the owner of the token. A ticket goes to the lane of its Jira status.</p></div>`
+          : ""
+      }
+      ${bd.sources.map(gitlabRow).join("")}
+      ${
+        bd.sources.length && !snap.gitlab
+          ? `<p class="help">${ic("info")} Connect GitLab in <a href="#" class="link" data-go-tab="gitlab">Settings → GitLab</a>. Until then, these sources read nothing.</p>`
+          : ""
+      }
+      <div class="src-row src-add"><div class="src-h">${ic("plus")}<b>Add a source</b></div>
+        <div class="src-adds">
+          ${showJira ? "" : `<button type="button" class="btn outline sm" data-src-add="jira">${ic("ticket")}Jira query</button>`}
+          <button type="button" class="btn outline sm" data-src-add="gitlab">${ic("gitMerge")}GitLab merge requests</button>
+        </div>
+        <p class="help">One card for each merge request. With "Run the steps", a stage of the lane can review each one.</p></div>`;
+    const list = (v) => v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+    main.oninput = main.onchange = (e) => {
+      if (e.target.id === "s-jql") {
+        bd.jql = e.target.value;
+        return;
+      }
+      const row = e.target.closest("[data-src]");
+      const f = e.target.dataset.sf;
+      if (!row || !f) return;
+      const src = bd.sources[Number(row.dataset.src)];
+      if (f === "projects" || f === "labels") src[f] = list(e.target.value);
+      else if (f === "drafts" || f === "runSteps") src[f] = e.target.checked;
+      else src[f] = e.target.value;
+      if (f === "who" && e.type === "change") showSources();
+    };
+    main.onclick = (e) => {
+      const add = e.target.closest("[data-src-add]");
+      if (add) {
+        touched = true;
+        if (add.dataset.srcAdd === "jira") jiraShown = true;
+        else
+          bd.sources.push({ id: `gitlab-${Date.now().toString(36)}`, who: "reviewer", projects: [], labels: [], drafts: false, lane: lanes[0]?.id || "", runSteps: false, doneLane: lanes.some((l) => l.id === "done") ? "done" : lanes[lanes.length - 1]?.id || "" });
+        showSources();
+        if (add.dataset.srcAdd === "jira") $("#s-jql", main)?.focus();
+        return;
+      }
+      const del = e.target.closest("[data-src-del]");
+      if (del) {
+        bd.sources.splice(Number(del.dataset.srcDel), 1);
+        touched = true;
+        showSources();
+        return;
+      }
+      if (e.target.closest("#s-jql-del")) {
+        bd.jql = "";
+        jiraShown = false;
+        touched = true;
+        showSources();
+        return;
+      }
+      const go = e.target.closest("[data-go-tab]");
+      if (go) {
+        e.preventDefault();
+        collect();
+        pickers = {};
+        show(go.dataset.goTab);
+      }
+    };
+  }
+
   /**
    * Settings → Board: the lanes (Jira statuses, the status a drop sets, a
    * label, the action on enter) and the agent pipeline between them.
@@ -5732,7 +5858,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     collect();
     pickers = {};
     bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
-    if (["boardinfo", "board", "stages", "autopilot"].includes(tab)) show(tab);
+    if (["boardinfo", "sources", "board", "stages", "autopilot"].includes(tab)) show(tab);
   });
   $("#s-side", modal).addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
