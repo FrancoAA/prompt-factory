@@ -1,0 +1,696 @@
+//! Autopilot: the steps Prompt Factory does without the user.
+//!
+//! - It starts the next ticket of a lane when an agent slot is free.
+//! - It tries a run again when T3 Code or its CLI failed (not the agent).
+//! - It moves a card to a lane when QA failed the last round.
+//!
+//! Limits: agents at the same time, a daily budget and working hours stop new
+//! starts and tries. A pause in the top bar stops everything. Each step goes on
+//! the card's timeline and in the Autopilot log (`autopilot-log.json`).
+
+use crate::config::{ApRule, Autopilot, Config};
+use crate::engine::{self, BoardTicket, DispatchRequest, Phase, Run, S};
+use anyhow::Result;
+use chrono::{Datelike, Local, NaiveTime};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
+// ---------------------------------------------------------------- status
+
+/// What the top bar shows.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// off | on | paused | hours | t3 | budget | agents
+    pub state: String,
+    pub preset: String,
+    pub working: u32,
+    pub max_agents: u32,
+    /// USD today, when the budget is on and Prompt Factory counted it.
+    pub spent: Option<f64>,
+    pub budget: f64,
+    /// "Until 19:00" or "Starts 09:00" (or "Starts Monday 09:00"). Empty
+    /// without working hours.
+    pub hours_note: String,
+    /// The tickets Autopilot starts next, in order (at most 5).
+    pub next: Vec<QueueItem>,
+    /// Tickets in the lane that Autopilot does not take, and why (at most 5).
+    pub skipped: Vec<QueueItem>,
+    /// The last steps, newest first (at most 6).
+    pub log: Vec<LogEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    pub key: String,
+    pub summary: String,
+    pub priority: String,
+    /// Why Autopilot does not take it. Empty in `next`.
+    pub reason: String,
+}
+
+/// Agents at work: a run whose agent works, or that a CLI process waits for.
+pub fn working(runs: &BTreeMap<String, Run>) -> u32 {
+    runs.values().filter(|r| r.live || matches!(r.phase, Phase::Implementing | Phase::Qa)).count() as u32
+}
+
+pub fn status(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
+    let ap = &cfg.autopilot;
+    let working = working(runs);
+    let (next, skipped) = queue(cfg, tickets, runs);
+    let spent = spent_today();
+    let gate = gate(ap, t3_online, working, spent, Local::now().naive_local());
+    let state = if !ap.any_on() {
+        "off"
+    } else if ap.paused {
+        "paused"
+    } else {
+        match gate {
+            Gate::Open => "on",
+            Gate::Hours => "hours",
+            Gate::T3 => "t3",
+            Gate::Budget => "budget",
+            Gate::Agents if ap.pick_up => "agents",
+            Gate::Agents => "on",
+        }
+    };
+    Status {
+        state: state.into(),
+        preset: ap.preset.clone(),
+        working,
+        max_agents: ap.max_agents,
+        spent: if ap.daily_budget > 0.0 { spent } else { None },
+        budget: ap.daily_budget,
+        hours_note: hours_note(&ap.hours, Local::now().naive_local()),
+        next: next.into_iter().take(5).collect(),
+        skipped: skipped.into_iter().take(5).collect(),
+        log: read_log().into_iter().rev().take(6).collect(),
+    }
+}
+
+// ---------------------------------------------------------------- limits
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Open,
+    Hours,
+    /// T3 Code does not run: a start or a try would fail.
+    T3,
+    Budget,
+    /// All agent slots are full. Tries still run: they use the run's slot.
+    Agents,
+}
+
+/// The first limit that stops a new start, in the order the user reads them.
+pub fn gate(ap: &Autopilot, t3_online: bool, working: u32, spent: Option<f64>, at: chrono::NaiveDateTime) -> Gate {
+    if !in_hours(&ap.hours, at) {
+        return Gate::Hours;
+    }
+    if !t3_online {
+        return Gate::T3;
+    }
+    if ap.daily_budget > 0.0 && spent.is_some_and(|s| s >= ap.daily_budget) {
+        return Gate::Budget;
+    }
+    if working >= ap.max_agents.max(1) {
+        return Gate::Agents;
+    }
+    Gate::Open
+}
+
+fn parse_time(s: &str) -> Option<NaiveTime> {
+    NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()
+}
+
+fn day_ok(days: &str, wd: chrono::Weekday) -> bool {
+    days != "weekdays" || wd.number_from_monday() <= 5
+}
+
+/// True inside the working hours, or when they are off. An end before the
+/// start goes over midnight (22:00–06:00).
+pub fn in_hours(h: &crate::config::WorkHours, at: chrono::NaiveDateTime) -> bool {
+    if !h.on {
+        return true;
+    }
+    let (Some(start), Some(end)) = (parse_time(&h.start), parse_time(&h.end)) else { return true };
+    let t = at.time();
+    if start <= end {
+        day_ok(&h.days, at.weekday()) && t >= start && t < end
+    } else if t >= start {
+        day_ok(&h.days, at.weekday())
+    } else if t < end {
+        // After midnight: the shift started the day before.
+        day_ok(&h.days, at.weekday().pred())
+    } else {
+        false
+    }
+}
+
+fn hours_note(h: &crate::config::WorkHours, at: chrono::NaiveDateTime) -> String {
+    if !h.on {
+        return String::new();
+    }
+    if in_hours(h, at) {
+        return format!("Until {}", h.end.trim());
+    }
+    // The next start: today, or the first day the days allow.
+    let Some(start) = parse_time(&h.start) else { return String::new() };
+    for d in 0..8 {
+        let day = at.date() + chrono::Duration::days(d);
+        let when = day.and_time(start);
+        if when > at && day_ok(&h.days, day.weekday()) {
+            return if d == 0 {
+                format!("Starts {}", h.start.trim())
+            } else if d == 1 {
+                format!("Starts tomorrow {}", h.start.trim())
+            } else {
+                format!("Starts {} {}", day.format("%A"), h.start.trim())
+            };
+        }
+    }
+    String::new()
+}
+
+// ---------------------------------------------------------------- the queue
+
+fn field_values(t: &crate::jira::Ticket, field: &str) -> Vec<String> {
+    match field {
+        "label" => t.labels.clone(),
+        "type" => vec![t.issue_type.clone()],
+        "priority" => vec![t.priority.clone()],
+        "component" => t.components.clone(),
+        "project" => vec![t.project_key.clone()],
+        _ => vec![],
+    }
+}
+
+fn rule_hits(t: &crate::jira::Ticket, r: &ApRule) -> bool {
+    field_values(t, &r.field).iter().any(|v| v.eq_ignore_ascii_case(r.value.trim()))
+}
+
+/// Why a ticket does not pass the rules. None: it passes. The "only" rules of
+/// one field are alternatives; rules of different fields must all match.
+pub fn rule_block(t: &crate::jira::Ticket, ap: &Autopilot) -> Option<String> {
+    if let Some(r) = ap.never.iter().find(|r| !r.value.trim().is_empty() && rule_hits(t, r)) {
+        return Some(format!("{}: {}", field_name(&r.field), r.value.trim()));
+    }
+    let mut fields: Vec<&str> = ap.only.iter().filter(|r| !r.value.trim().is_empty()).map(|r| r.field.as_str()).collect();
+    fields.dedup();
+    for f in fields {
+        if !ap.only.iter().filter(|r| r.field == f).any(|r| rule_hits(t, r)) {
+            let want: Vec<&str> = ap.only.iter().filter(|r| r.field == f).map(|r| r.value.trim()).collect();
+            return Some(format!("No {} {}", field_name(f).to_lowercase(), want.join(" or ")));
+        }
+    }
+    None
+}
+
+fn field_name(f: &str) -> &'static str {
+    match f {
+        "label" => "Label",
+        "type" => "Type",
+        "priority" => "Priority",
+        "component" => "Component",
+        "project" => "Project",
+        _ => "Field",
+    }
+}
+
+fn priority_rank(p: &str) -> u8 {
+    match p.to_ascii_lowercase().as_str() {
+        "highest" | "blocker" => 0,
+        "high" | "critical" => 1,
+        "medium" | "major" | "" => 2,
+        "low" | "minor" => 3,
+        "lowest" | "trivial" => 4,
+        _ => 2,
+    }
+}
+
+/// The lane Autopilot takes tickets from.
+pub fn from_lane(cfg: &Config) -> String {
+    let id = cfg.autopilot.from_lane.trim();
+    if !id.is_empty() && cfg.lane(id).is_some() {
+        return id.to_string();
+    }
+    cfg.lanes.first().map(|l| l.id.clone()).unwrap_or_default()
+}
+
+/// Tickets that Prompt Factory could not start, with the reason. A ticket
+/// stays here until it leaves the lane or the app starts again.
+static NOT_STARTED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+fn not_started(key: &str) -> Option<String> {
+    NOT_STARTED.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned())
+}
+
+/// The tickets to start, in order, and the ones in the lane it skips.
+pub fn queue(cfg: &Config, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
+    let ap = &cfg.autopilot;
+    let lane = from_lane(cfg);
+    let mut take: Vec<&BoardTicket> = Vec::new();
+    let mut skip = Vec::new();
+    let item = |b: &BoardTicket, reason: String| QueueItem {
+        key: b.ticket.key.clone(),
+        summary: b.ticket.summary.clone(),
+        priority: b.ticket.priority.clone(),
+        reason,
+    };
+    for b in tickets.iter().filter(|b| b.column == lane) {
+        let reason = if runs.contains_key(&b.ticket.key) {
+            Some("It had an agent run".to_string())
+        } else if let Some(r) = rule_block(&b.ticket, ap) {
+            Some(r)
+        } else {
+            not_started(&b.ticket.key).map(|e| format!("Could not start: {e}"))
+        };
+        match reason {
+            Some(r) => skip.push(item(b, r)),
+            None => take.push(b),
+        }
+    }
+    take.sort_by(|a, b| {
+        let by_age = a.ticket.created.cmp(&b.ticket.created);
+        if ap.order == "oldest" {
+            by_age
+        } else {
+            priority_rank(&a.ticket.priority).cmp(&priority_rank(&b.ticket.priority)).then(by_age)
+        }
+    });
+    (take.into_iter().map(|b| item(b, String::new())).collect(), skip)
+}
+
+// ---------------------------------------------------------------- budget
+
+/// (when it was counted, USD today)
+static SPENT: Mutex<Option<(std::time::Instant, String, f64)>> = Mutex::new(None);
+
+fn spent_today() -> Option<f64> {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    SPENT.lock().unwrap().as_ref().filter(|(_, d, _)| *d == today).map(|(_, _, v)| *v)
+}
+
+/// Counts today's cost again when it is older than 5 minutes. Only with a budget.
+async fn count_spent(sh: &S) {
+    if sh.config().autopilot.daily_budget <= 0.0 {
+        return;
+    }
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let fresh = SPENT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(at, d, _)| *d == today && at.elapsed() < std::time::Duration::from_secs(300));
+    if fresh {
+        return;
+    }
+    let sh2 = sh.clone();
+    let Ok(v) = tokio::task::spawn_blocking(move || crate::stats::cost_on_day(&sh2, Local::now().date_naive())).await else {
+        return;
+    };
+    *SPENT.lock().unwrap() = Some((std::time::Instant::now(), today, v));
+}
+
+// ---------------------------------------------------------------- log
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogEntry {
+    pub at: String,
+    /// start | retry | move | error | pause
+    pub kind: String,
+    pub key: String,
+    pub text: String,
+    pub detail: String,
+}
+
+fn log_path() -> std::path::PathBuf {
+    crate::config::app_data_dir().join("autopilot-log.json")
+}
+
+static LOG: Mutex<Option<Vec<LogEntry>>> = Mutex::new(None);
+
+/// All entries, oldest first.
+pub fn read_log() -> Vec<LogEntry> {
+    let mut g = LOG.lock().unwrap();
+    g.get_or_insert_with(|| {
+        std::fs::read_to_string(log_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    })
+    .clone()
+}
+
+pub fn log(kind: &str, key: &str, text: impl Into<String>, detail: impl Into<String>) {
+    let e = LogEntry {
+        at: chrono::Utc::now().to_rfc3339(),
+        kind: kind.into(),
+        key: key.into(),
+        text: text.into(),
+        detail: detail.into(),
+    };
+    crate::debug::log("autopilot", &format!("{} {}: {}", e.kind, e.key, e.text));
+    let all = {
+        let mut list = read_log();
+        list.push(e);
+        let n = list.len();
+        if n > 300 {
+            list.drain(..n - 300);
+        }
+        *LOG.lock().unwrap() = Some(list.clone());
+        list
+    };
+    let path = log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&all) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+/// One Autopilot pass: tries failed runs again, then starts tickets. The
+/// engine calls it every 30 seconds.
+pub async fn tick(sh: &S) {
+    let cfg = sh.config();
+    let ap = cfg.autopilot.clone();
+    if !ap.active() {
+        return;
+    }
+    count_spent(sh).await;
+    let snap = sh.snapshot();
+    let now = Local::now().naive_local();
+    let mut working = working(&snap.runs);
+    let t3 = snap.t3_online;
+
+    // Tries: the run keeps its slot, so the number of agents does not stop them.
+    if ap.retries > 0 && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
+        for r in snap.runs.values().filter(|r| r.phase == Phase::Failed && r.retryable && !r.live) {
+            if r.auto_tries >= ap.retries || minutes_since(&r.phase_since) < ap.retry_wait_min as i64 {
+                continue;
+            }
+            try_again(sh, r).await;
+        }
+    }
+
+    // Starts: one free slot each.
+    if !ap.pick_up {
+        return;
+    }
+    let (next, _) = queue(&cfg, &snap.tickets, &snap.runs);
+    for q in next {
+        if gate(&ap, t3, working, spent_today(), now) != Gate::Open {
+            break;
+        }
+        match start(sh, &cfg, &q.key, false).await {
+            Ok(()) => working += 1,
+            Err(e) => {
+                let msg = first_line(&e.to_string());
+                NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert(q.key.clone(), msg.clone());
+                log("error", &q.key, format!("Could not start {}", q.key), msg);
+                sh.emit();
+            }
+        }
+    }
+    // A ticket that left the lane can be tried again when it comes back.
+    let lane = from_lane(&cfg);
+    if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
+        m.retain(|k, _| snap.tickets.iter().any(|t| &t.ticket.key == k && t.column == lane));
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or_default().to_string()
+}
+
+fn minutes_since(ts: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|d| chrono::Utc::now().signed_duration_since(d).num_minutes())
+        .unwrap_or(i64::MAX)
+}
+
+/// Why Autopilot takes this ticket, for the log and the timeline.
+fn why(cfg: &Config) -> String {
+    let rules: Vec<String> = cfg
+        .autopilot
+        .only
+        .iter()
+        .filter(|r| !r.value.trim().is_empty())
+        .map(|r| format!("{} {}", field_name(&r.field).to_lowercase(), r.value.trim()))
+        .collect();
+    let lane = engine::lane_name(cfg, &from_lane(cfg));
+    if rules.is_empty() {
+        format!("Next in {lane} · a slot was free")
+    } else {
+        let text = format!("{} · next in {lane} · a slot was free", rules.join(", "));
+        let mut c = text.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    }
+}
+
+/// Starts the agent like the start dialog does, with the settings of
+/// Settings → Agents, and lets the agent find the repository. `again`: a try
+/// after a failure, which has its own event and log entry.
+async fn start(sh: &S, cfg: &Config, key: &str, again: bool) -> Result<()> {
+    let d = engine::draft(sh, key).await?;
+    // The start dialog remembers the user's last choices: keep them.
+    let keep = (cfg.last_project_id.clone(), cfg.last_environment_id.clone(), cfg.last_mr_early);
+    let res = engine::dispatch(
+        sh,
+        DispatchRequest {
+            key: key.to_string(),
+            project_id: None,
+            base_branch: String::new(),
+            branch: d.branch,
+            implement: cfg.agents.implement.clone(),
+            qa: cfg.agents.qa.clone(),
+            qa_enabled: true,
+            mr_early: cfg.last_mr_early,
+            prompt: d.prompt,
+            environment_id: None,
+            lane: None,
+        },
+    )
+    .await;
+    {
+        let mut c = sh.config.lock().unwrap();
+        (c.last_project_id, c.last_environment_id, c.last_mr_early) = keep;
+        let _ = c.save();
+    }
+    res?;
+    if again {
+        sh.update(key, |r| r.autopilot = true);
+        return Ok(());
+    }
+    let reason = why(cfg);
+    sh.update(key, |r| {
+        r.autopilot = true;
+        r.event("autopilot", "Autopilot started the agent").detail = reason.clone();
+    });
+    log("start", key, format!("Started {key}"), reason);
+    Ok(())
+}
+
+/// Tries a failed run again. A run with no thread starts again from the start.
+async fn try_again(sh: &S, r: &Run) {
+    let n = r.auto_tries + 1;
+    let of = sh.config().autopilot.retries;
+    let cause = r.events.iter().rev().find(|e| e.kind == "error").map(|e| e.text.clone()).unwrap_or_default();
+    let has_thread = r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty());
+    sh.update(&r.key, |x| {
+        x.auto_tries = n;
+        x.event("autopilot", format!("Autopilot tries again ({n} of {of})")).detail = cause.clone();
+    });
+    log("retry", &r.key, format!("Tried {} again ({n} of {of})", r.key), cause);
+    let res = if has_thread {
+        engine::retry(sh, &r.key).await
+    } else if r.autopilot {
+        // The agent never started: start the ticket again. The new run keeps
+        // the old timeline.
+        let cfg = sh.config();
+        let old = sh.get_run(&r.key).map(|x| x.events).unwrap_or_default();
+        sh.remove_run(&r.key);
+        start(sh, &cfg, &r.key, true).await.inspect(|_| {
+            sh.update(&r.key, |x| {
+                x.auto_tries = n;
+                let new = std::mem::take(&mut x.events);
+                x.events = old.clone();
+                x.events.extend(new);
+            });
+        })
+    } else {
+        Err(anyhow::anyhow!("The agent did not start. Start it again from the card."))
+    };
+    if let Err(e) = res {
+        let msg = e.to_string();
+        if sh.get_run(&r.key).is_none() {
+            // The run is gone, so the queue must not take the ticket again.
+            NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert(r.key.clone(), first_line(&msg));
+        }
+        sh.update(&r.key, |x| {
+            x.retryable = false;
+            x.event("error", "Autopilot could not try again").detail = msg.clone();
+        });
+        log("error", &r.key, format!("Could not try {} again", r.key), msg);
+    }
+}
+
+/// QA failed its last round. With "Move to a lane", the card goes to that
+/// lane, and the run waits there for the user.
+pub async fn after_qa_stop(sh: &S, key: &str, rounds: u32) {
+    let cfg = sh.config();
+    let ap = &cfg.autopilot;
+    if ap.paused || ap.qa_fail != "lane" {
+        return;
+    }
+    let Some(lane) = cfg.lane(&ap.qa_fail_lane).cloned() else { return };
+    if engine::ticket_lane(sh, key) == lane.id {
+        return;
+    }
+    let text = format!("QA failed {rounds} round{}", if rounds == 1 { "" } else { "s" });
+    sh.update(key, |r| {
+        r.event("autopilot", format!("Autopilot moved the card to {}", lane.name)).detail = text.clone();
+        r.question = format!("{} Autopilot moved the card to {}.", r.question.trim_end(), lane.name);
+    });
+    log("move", key, format!("Moved {key} to {}", lane.name), text);
+    engine::move_by_autopilot(sh, key, &lane.id).await;
+}
+
+/// The top-bar switch.
+pub fn set_paused(sh: &S, paused: bool) -> Result<()> {
+    {
+        let mut cfg = sh.config.lock().unwrap();
+        if cfg.autopilot.paused == paused {
+            return Ok(());
+        }
+        cfg.autopilot.paused = paused;
+        cfg.save()?;
+    }
+    log("pause", "", if paused { "Paused" } else { "Started again" }, "");
+    sh.emit();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::WorkHours;
+    use crate::jira::Ticket;
+
+    fn t(key: &str, prio: &str, created: &str, labels: &[&str]) -> BoardTicket {
+        BoardTicket {
+            ticket: Ticket {
+                key: key.into(),
+                summary: key.into(),
+                priority: prio.into(),
+                created: created.into(),
+                issue_type: "Task".into(),
+                labels: labels.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+            column: "todo".into(),
+            hold: None,
+        }
+    }
+
+    fn cfg() -> Config {
+        let mut c = Config::default();
+        c.autopilot.pick_up = true;
+        c
+    }
+
+    #[test]
+    fn rules_pick_and_skip() {
+        let c = cfg();
+        let tickets = vec![
+            t("A-1", "Low", "2026-01-01", &["agent-ok"]),
+            t("A-2", "High", "2026-01-03", &["agent-ok"]),
+            t("A-3", "High", "2026-01-02", &["agent-ok"]),
+            t("A-4", "Highest", "2026-01-01", &[]),
+            t("A-5", "Highest", "2026-01-01", &["agent-ok", "no-agent"]),
+        ];
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new());
+        let keys: Vec<&str> = next.iter().map(|q| q.key.as_str()).collect();
+        assert_eq!(keys, ["A-3", "A-2", "A-1"]);
+        assert_eq!(skip.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-4", "A-5"]);
+        assert_eq!(skip[0].reason, "No label agent-ok");
+        assert_eq!(skip[1].reason, "Label: no-agent");
+
+        let mut c2 = cfg();
+        c2.autopilot.order = "oldest".into();
+        let (next, _) = queue(&c2, &tickets, &BTreeMap::new());
+        assert_eq!(next[0].key, "A-1");
+    }
+
+    #[test]
+    fn a_ticket_with_a_run_is_not_taken() {
+        let c = cfg();
+        let tickets = vec![t("A-1", "High", "2026-01-01", &["agent-ok"])];
+        let mut runs = BTreeMap::new();
+        runs.insert("A-1".to_string(), Run { key: "A-1".into(), phase: Phase::Passed, ..Default::default() });
+        let (next, skip) = queue(&c, &tickets, &runs);
+        assert!(next.is_empty());
+        assert_eq!(skip[0].reason, "It had an agent run");
+    }
+
+    #[test]
+    fn rules_of_one_field_are_alternatives() {
+        let ap = Autopilot {
+            only: vec![
+                ApRule { field: "type".into(), value: "Bug".into() },
+                ApRule { field: "type".into(), value: "Task".into() },
+                ApRule { field: "priority".into(), value: "High".into() },
+            ],
+            never: vec![],
+            ..Default::default()
+        };
+        let mut x = t("A-1", "High", "", &[]).ticket;
+        assert_eq!(rule_block(&x, &ap), None);
+        x.priority = "Low".into();
+        assert_eq!(rule_block(&x, &ap).as_deref(), Some("No priority High"));
+        x.priority = "High".into();
+        x.issue_type = "Story".into();
+        assert_eq!(rule_block(&x, &ap).as_deref(), Some("No type Bug or Task"));
+    }
+
+    fn at(s: &str) -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn working_hours() {
+        let h = WorkHours { on: true, days: "weekdays".into(), start: "09:00".into(), end: "19:00".into() };
+        // 2026-12-07 is a Monday.
+        assert!(in_hours(&h, at("2026-12-07 09:00")));
+        assert!(!in_hours(&h, at("2026-12-07 19:00")));
+        assert!(!in_hours(&h, at("2026-12-06 12:00"))); // Sunday
+        assert_eq!(hours_note(&h, at("2026-12-07 10:00")), "Until 19:00");
+        assert_eq!(hours_note(&h, at("2026-12-07 07:00")), "Starts 09:00");
+        assert_eq!(hours_note(&h, at("2026-12-07 20:00")), "Starts tomorrow 09:00");
+        assert_eq!(hours_note(&h, at("2026-12-05 20:00")), "Starts Monday 09:00");
+        let night = WorkHours { on: true, days: "weekdays".into(), start: "22:00".into(), end: "06:00".into() };
+        assert!(in_hours(&night, at("2026-12-07 23:00")));
+        assert!(in_hours(&night, at("2026-12-08 03:00")));
+        assert!(in_hours(&night, at("2026-12-12 03:00"))); // Saturday morning: Friday's shift
+        assert!(!in_hours(&night, at("2026-12-07 12:00")));
+        assert!(in_hours(&WorkHours::default(), at("2026-12-06 03:00")));
+    }
+
+    #[test]
+    fn limits_in_order() {
+        let mut ap = Autopilot { max_agents: 2, daily_budget: 10.0, ..Default::default() };
+        let now = at("2026-12-07 10:00");
+        assert_eq!(gate(&ap, true, 1, Some(3.0), now), Gate::Open);
+        assert_eq!(gate(&ap, true, 2, Some(3.0), now), Gate::Agents);
+        assert_eq!(gate(&ap, true, 2, Some(10.0), now), Gate::Budget);
+        assert_eq!(gate(&ap, false, 2, Some(10.0), now), Gate::T3);
+        assert_eq!(gate(&ap, true, 0, None, now), Gate::Open);
+        ap.hours.on = true;
+        assert_eq!(gate(&ap, false, 0, Some(20.0), at("2026-12-07 20:00")), Gate::Hours);
+    }
+}

@@ -479,6 +479,8 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("stats.js", "text/javascript; charset=utf-8", include_bytes!("../ui/stats.js")),
     ("tasks.js", "text/javascript; charset=utf-8", include_bytes!("../ui/tasks.js")),
     ("optimize.js", "text/javascript; charset=utf-8", include_bytes!("../ui/optimize.js")),
+    ("setup.js", "text/javascript; charset=utf-8", include_bytes!("../ui/setup.js")),
+    ("autopilot.js", "text/javascript; charset=utf-8", include_bytes!("../ui/autopilot.js")),
     ("styles.css", "text/css; charset=utf-8", include_bytes!("../ui/styles.css")),
     ("logo.png", "image/png", include_bytes!("../ui/logo.png")),
     ("board-logo.png", "image/png", include_bytes!("../ui/board-logo.png")),

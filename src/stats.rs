@@ -422,6 +422,27 @@ pub fn collect(sh: &S) -> StatsData {
     data
 }
 
+/// The estimated cost in USD of the agent turns that started on this local
+/// day, with the prices of T3 Code's usage settings (Autopilot's budget).
+pub fn cost_on_day(sh: &S, day: chrono::NaiveDate) -> f64 {
+    let data = collect(sh);
+    let on_day = |ts: &str| {
+        chrono::DateTime::parse_from_rfc3339(ts)
+            .map(|d| d.with_timezone(&chrono::Local).date_naive() == day)
+            .unwrap_or(false)
+    };
+    data.tasks
+        .iter()
+        .flat_map(|t| t.steps.iter())
+        .filter(|s| on_day(&s.started))
+        .map(|s| {
+            data.rates.get(&s.model).map_or(0.0, |p| {
+                (s.input as f64 * p.input + s.cache_write as f64 * p.cache_write + s.cache_read as f64 * p.cache_read + s.output as f64 * p.output) / 1e6
+            })
+        })
+        .sum()
+}
+
 fn task_of(r: &Run, archived: bool) -> Task {
     let state = phase_state(r.phase);
     let pass_at = r.events.iter().rev().find(|e| e.kind == "pass").map(|e| e.at.clone());

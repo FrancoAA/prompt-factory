@@ -300,6 +300,10 @@ const ICONS = {
   chevronLeft: '<path d="m15 18-6-6 6-6"/>',
   chevronRight: '<path d="m9 18 6-6-6-6"/>',
   chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  pilot: '<polygon points="3 11 22 2 13 21 11 13 3 11"/>',
+  pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
 };
 
@@ -1014,6 +1018,7 @@ function sidebarTicketRow(t, r) {
 }
 
 function renderShell() {
+  if (typeof renderAutopilot === "function") renderAutopilot();
   const all = snap.tickets;
   const projects = [...new Map(all.map((t) => [t.projectKey, t.projectName || t.projectKey])).entries()].sort((a, b) => a[0].localeCompare(b[0]));
   if (ui.project !== "all" && !projects.some(([k]) => k === ui.project)) ui.project = "all";
@@ -1616,7 +1621,9 @@ function cardHtml(t) {
   const needs = r && NEEDS_YOU.has(r.phase);
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
-    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${prioIcon(t.priority)}</div>
+    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${
+      r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""
+    }${prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}
@@ -2542,6 +2549,7 @@ const EV_ICON = {
   error: ["fail", "alert"],
   info: ["", "branch"],
   pr: ["pass", "gitMerge"],
+  autopilot: ["run", "pilot"],
 };
 
 // Runs saved before the backend fix say "· low ·". Show the same casing as the rest of the UI.
@@ -3902,7 +3910,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
-        <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
+        <button data-tab="board">${ic("columns")}Board</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
@@ -4158,7 +4166,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   async function show(name) {
     tab = name;
     // Each page sets its own handlers; the last page's must not act on this one.
-    main.onclick = main.oninput = main.onchange = null;
+    main.onclick = main.oninput = main.onchange = main.onkeydown = null;
     modal.querySelectorAll("#s-side button").forEach((b) => {
       b.classList.toggle("on", b.dataset.tab === name);
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
@@ -4240,6 +4248,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       $("#s-review", main).addEventListener("change", (e) => (cfg.automation.reviewFindings = e.target.checked));
     } else if (name === "board") {
       await showBoard();
+    } else if (name === "autopilot") {
+      collect();
+      showAutopilotPage(main, cfg, () => (touched = true));
     } else if (name === "actions") {
       await showActions();
     } else if (name === "environments") {

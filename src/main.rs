@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod autopilot;
 mod config;
 mod debug;
 mod engine;
@@ -965,6 +966,23 @@ fn debug_inspector(window: tauri::WebviewWindow) -> Res<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- autopilot
+
+/// The switch and the Pause button in the Autopilot panel.
+#[tauri::command]
+fn autopilot_pause(sh: State<'_, S>, paused: bool) -> Res<Snapshot> {
+    autopilot::set_paused(&sh, paused).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The full Autopilot log, newest first.
+#[tauri::command]
+fn autopilot_log() -> Vec<autopilot::LogEntry> {
+    let mut l = autopilot::read_log();
+    l.reverse();
+    l
+}
+
 // ---------------------------------------------------------------- setup checklist
 
 #[tauri::command]
@@ -1148,6 +1166,8 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "resolve_link" => out(resolve_link(arg(&a, "url")?)?),
         // Setup: the checks only. Installs and terminals need the window.
         "setup_state" => out(setup_state(st()).await?),
+        "autopilot_pause" => out(autopilot_pause(st(), arg(&a, "paused")?)?),
+        "autopilot_log" => out(autopilot_log()),
         "setup_skip" => out(setup_skip(st(), arg(&a, "skipped")?)?),
         _ => Err(format!("\"{cmd}\" works only in the Prompt Factory window.")),
     }
@@ -1262,6 +1282,8 @@ fn main() {
             optimize_state,
             optimize_start,
             optimize_decide,
+            autopilot_pause,
+            autopilot_log,
             setup_state,
             setup_install,
             setup_cancel_install,
