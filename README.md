@@ -56,7 +56,7 @@ The ⋯ menu in the ticket panel has **Move to** for each column, so you can mov
 
 ## Run
 
-Requirements: Rust (stable), the Tauri Linux libraries (`webkit2gtk-4.1`, `gtk3`, `libsoup3`), and T3 Code running on the same machine.
+Requirements: Rust (stable) and the Tauri Linux libraries (`webkit2gtk-4.1`, `gtk3`, `libsoup3`). Prompt Factory needs T3 Code on the same machine; the setup checklist (below) can install it.
 
 ```sh
 cargo run            # development
@@ -88,6 +88,22 @@ The workflow `.github/workflows/release.yml` builds the macOS and Windows apps:
 
 A pull request that changes the app also builds both, and keeps the installers for 7 days as workflow artifacts. It makes no release.
 
+## Setup
+
+The first screen is a checklist. Prompt Factory checks each step again when you open the screen and when the window gets the focus again:
+
+1. **Install T3 Code.** **Install T3 Code** runs the official installer (`curl -fsSL https://t3.codes/install.sh | sh`; on Windows `irm https://t3.codes/install.ps1 | iex`) and shows its output. **Stop** ends it. The installer puts `t3` in `~/.local/bin`.
+2. **Start T3 Code in the background.** **Start T3 Code** runs `t3 service install`: T3 Code then starts each time you log in. The step is also done when the T3 Code app runs.
+3. **Sign in to an agent.** Prompt Factory looks for Claude Code, Codex and OpenCode in T3 Code's copy of your shell's `PATH`. It checks the sign-in with `claude auth status` (it reads only `loggedIn`) and `codex login status`. **Open a terminal and sign in** opens a terminal with the sign-in command (`$TERMINAL` first on Linux; Terminal on macOS; a command window on Windows). If no terminal opens, copy the command.
+4. **Add your repositories.** Choose a folder: Prompt Factory finds the git repositories in it and in the folders under it (3 levels; not in hidden folders, `node_modules`, `target` and the like). Each one you choose becomes a T3 Code project (`t3 project add`). A repository with no remote starts unchecked, and one that is a project already cannot be chosen.
+5. **Choose where your tickets come from:** connect Jira, or use local tasks.
+
+**Skip for now** opens the board (with local tasks, when you chose no ticket source). The checklist shows again only when there is no ticket source. **Settings → Setup** has the same checks, and also: **Restart** and **Stop and remove the service**, **Add a folder of repositories…**, the agents' sign-in, and **Repair**: `t3 doctor --dry-run` shows what it would repair, then **Repair** runs `t3 doctor --fix`.
+
+When T3 Code does not run, the board says so, with **Start T3 Code** (it installs or restarts the service) and **Open Setup**.
+
+The setup actions work only in the Prompt Factory window. In a browser (web access), the checklist shows the checks without the buttons.
+
 ## Connect Jira
 
 - **Jira Cloud:** site URL, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The app uses REST v3.
@@ -99,7 +115,7 @@ The token is kept in the system keyring (Secret Service). If no keyring is avail
 
 ## Without Jira: local tasks
 
-On the first screen, **Use without Jira** opens the board with no Jira. You can connect Jira later in Settings → Jira. When you disconnect Jira, your local tasks stay.
+On the first screen, **Use local tasks** (setup step 5) opens the board with no Jira. You can connect Jira later in Settings → Jira. When you disconnect Jira, your local tasks stay.
 
 **New task** (in the filter bar, the **N** key, or **New task here…** in a lane's ⋯ menu) opens one dialog:
 
@@ -380,6 +396,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |
+| `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
 | `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |
 | `src/config.rs` | Settings file and token storage |

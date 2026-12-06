@@ -298,6 +298,8 @@ pub struct Snapshot {
     pub tickets: Vec<BoardTicket>,
     pub runs: BTreeMap<String, Run>,
     pub t3_online: bool,
+    /// The T3 Code CLI is on this computer.
+    pub t3_installed: bool,
     pub last_sync: Option<String>,
     pub sync_error: Option<String>,
     pub syncing: bool,
@@ -568,6 +570,7 @@ impl Shared {
             tickets,
             runs,
             t3_online: self.t3.server_running(),
+            t3_installed: self.t3.cli_installed(),
             last_sync: self.last_sync.lock().unwrap().clone(),
             sync_error: self.sync_error.lock().unwrap().clone(),
             syncing: *self.syncing.lock().unwrap(),
@@ -3603,7 +3606,7 @@ pub fn start_loops(sh: S) {
 
 // ---------------------------------------------------------------- new tasks
 
-/// "Use without Jira": the board shows with no Jira connection.
+/// "Use local tasks": the board shows with no Jira connection.
 pub fn use_without_jira(sh: &S) -> Result<()> {
     {
         let mut cfg = sh.config.lock().unwrap();

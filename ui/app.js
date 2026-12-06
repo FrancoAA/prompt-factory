@@ -237,6 +237,7 @@ const ICONS = {
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  download: '<path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
   checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
   xCircle: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
   alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
@@ -688,15 +689,18 @@ function syncAttention() {
 
 function render() {
   if (!snap) return;
-  // The board shows with Jira, or without it when the user chose that.
-  const onBoard = snap.board;
-  const loading = snap.starting && !onBoard;
+  // The board shows with Jira, or without it when the user chose that. The
+  // setup checklist shows before it, and also while T3 Code is not installed,
+  // until the user skips it.
+  const loading = snap.starting && !snap.board;
+  const setup = !loading && (!snap.board || (!snap.t3Installed && !snap.config.setup?.skipped));
+  const onBoard = !loading && !setup;
   $("#loading-view").classList.toggle("hidden", !loading);
-  $("#connect-view").classList.toggle("hidden", onBoard || loading);
+  $("#connect-view").classList.toggle("hidden", !setup);
   $("#board-view").classList.toggle("hidden", !onBoard);
   if (loading) return;
   syncAttention();
-  if (!onBoard) return renderConnect();
+  if (setup) return renderConnect();
   renderShell();
   if (!ui.drag) renderBoard();
   renderDrawer();
@@ -717,6 +721,7 @@ function renderConnect() {
     errBox.textContent = snap.syncError;
     errBox.classList.remove("hidden");
   }
+  renderSetup();
 }
 
 $("#connect-form").addEventListener("submit", async (e) => {
@@ -1088,7 +1093,11 @@ function renderShell() {
     snap.syncError
       ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div></div>`
       : !snap.t3Online
-        ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>Open T3 Code to start agents. Runs that already started continue on the T3 Code server.</div></div>`
+        ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
+            snap.t3Installed ? "Agents cannot start. Runs that already started continue when T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
+          }<div class="alert-acts">${
+            snap.t3Installed && !WEB ? `<button class="btn outline sm" data-t3-start>${ic("play")}Start T3 Code</button>` : ""
+          }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div></div>`
         : ""
   );
   renderFilters();
@@ -3892,7 +3901,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     `<div class="mh"><div><h2>Settings</h2></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
-        <button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
+        <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="board">${ic("columns")}Board</button><button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
@@ -4155,11 +4164,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
     });
     // Environments and GitLab act at once (Link, Connect); they have nothing to save.
-    const instant = ["environments", "gitlab", "web", "about", "debug"].includes(name);
+    const instant = ["setup", "environments", "gitlab", "web", "about", "debug"].includes(name);
     $("#s-save", modal).classList.toggle("hidden", instant);
     $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
     $("#s-note", modal).textContent = instant && name !== "about" && name !== "debug" ? "Changes on this page apply at once." : "";
-    if (name === "about") {
+    if (name === "setup") {
+      await showSetupPage(main, () => tab === "setup");
+    } else if (name === "about") {
       await showAbout();
     } else if (name === "debug") {
       await showDebug();

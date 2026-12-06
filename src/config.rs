@@ -479,6 +479,15 @@ pub struct Config {
     pub appearance: Appearance,
     /// Local tasks: tasks that live only in Prompt Factory.
     pub tasks: TaskSettings,
+    /// The setup checklist.
+    pub setup: SetupSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetupSettings {
+    /// The user chose "Skip for now": the board shows without T3 Code.
+    pub skipped: bool,
 }
 
 /// Local tasks (see tasks.rs).
@@ -487,7 +496,7 @@ pub struct Config {
 pub struct TaskSettings {
     /// The key of a new local task is this prefix and a number: PF-1, PF-2.
     pub key_prefix: String,
-    /// The user chose "Use without Jira": the board shows with no Jira connection.
+    /// The user chose "Use local tasks" (or skipped the setup): the board shows with no Jira connection.
     pub without_jira: bool,
 }
 
@@ -537,6 +546,7 @@ impl Default for Config {
             prompts: PromptTemplates::default(),
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),
+            setup: SetupSettings::default(),
         }
     }
 }

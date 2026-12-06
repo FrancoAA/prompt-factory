@@ -9,6 +9,7 @@ mod files;
 mod gitlab;
 mod jira;
 mod prompts;
+mod setup;
 mod stats;
 mod tasks;
 mod t3;
@@ -490,7 +491,7 @@ fn forget_run(sh: State<'_, S>, key: String) -> Snapshot {
     sh.snapshot()
 }
 
-/// "Use without Jira" on the first screen.
+/// "Use local tasks" on the first screen (setup step 5).
 #[tauri::command]
 fn use_without_jira(sh: State<'_, S>) -> Res<Snapshot> {
     engine::use_without_jira(&sh).map_err(err)?;
@@ -964,6 +965,93 @@ fn debug_inspector(window: tauri::WebviewWindow) -> Res<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- setup checklist
+
+#[tauri::command]
+async fn setup_state(sh: State<'_, S>) -> Res<setup::SetupState> {
+    let sh = sh.inner().clone();
+    Ok(setup::state(&sh).await)
+}
+
+/// Runs the official T3 Code installer. Output lines come as `setup-log` events.
+#[tauri::command]
+async fn setup_install(sh: State<'_, S>) -> Res<String> {
+    let sh = sh.inner().clone();
+    setup::install(&sh).await.map_err(err)
+}
+
+#[tauri::command]
+fn setup_cancel_install() -> bool {
+    setup::cancel_install()
+}
+
+/// `install`, `restart` or `uninstall` the T3 Code background service.
+#[tauri::command]
+async fn setup_service(sh: State<'_, S>, action: String) -> Res<String> {
+    let sh = sh.inner().clone();
+    setup::service(&sh, &action).await.map_err(err)
+}
+
+#[tauri::command]
+async fn setup_doctor(sh: State<'_, S>, fix: bool) -> Res<String> {
+    let sh = sh.inner().clone();
+    setup::doctor(&sh, fix).await.map_err(err)
+}
+
+#[tauri::command]
+fn setup_guess_folder() -> String {
+    setup::guess_folder()
+}
+
+/// The system folder dialog. None: the user closed it.
+#[tauri::command]
+async fn setup_pick_folder(app: tauri::AppHandle, start: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file().set_title("Choose the folder that has your repositories");
+    let dir = setup::expand(&start);
+    if dir.is_dir() {
+        d = d.set_directory(dir);
+    }
+    d.pick_folder(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()));
+    });
+    let picked = rx.await.map_err(err)?;
+    Ok(picked.map(|p| setup::tilde(&p)))
+}
+
+#[tauri::command]
+async fn setup_scan(sh: State<'_, S>, folder: String) -> Res<Vec<setup::FoundRepo>> {
+    let sh = sh.inner().clone();
+    tokio::task::spawn_blocking(move || setup::scan_folder(&sh, &folder))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn setup_add_projects(sh: State<'_, S>, paths: Vec<String>) -> Res<setup::AddResult> {
+    let sh = sh.inner().clone();
+    setup::add_projects(&sh, &paths).await.map_err(err)
+}
+
+#[tauri::command]
+fn setup_open_terminal(sh: State<'_, S>, agent: String) -> Res<()> {
+    setup::open_terminal(&sh, &agent).map_err(err)
+}
+
+/// "Skip for now" (true), or show the checklist again (false).
+#[tauri::command]
+fn setup_skip(sh: State<'_, S>, skipped: bool) -> Res<Snapshot> {
+    {
+        let mut cfg = sh.config.lock().unwrap();
+        cfg.setup.skipped = skipped;
+        cfg.save().map_err(err)?;
+    }
+    sh.emit();
+    Ok(sh.snapshot())
+}
+
 fn arg<T: serde::de::DeserializeOwned>(a: &serde_json::Value, name: &str) -> Res<T> {
     serde_json::from_value(a.get(name).cloned().unwrap_or(serde_json::Value::Null))
         .map_err(|e| format!("Bad value for {name}: {e}"))
@@ -1058,6 +1146,9 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "link_environment" => out(link_environment(st(), arg(&a, "url")?, arg(&a, "code")?, arg(&a, "access")?).await?),
         "unlink_environment" => out(unlink_environment(st(), arg(&a, "id")?).await?),
         "resolve_link" => out(resolve_link(arg(&a, "url")?)?),
+        // Setup: the checks only. Installs and terminals need the window.
+        "setup_state" => out(setup_state(st()).await?),
+        "setup_skip" => out(setup_skip(st(), arg(&a, "skipped")?)?),
         _ => Err(format!("\"{cmd}\" works only in the Prompt Factory window.")),
     }
 }
@@ -1066,6 +1157,7 @@ fn main() {
     debug::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         // Jira attachments for <img>: the backend adds the Jira credentials (see files.rs).
         .register_asynchronous_uri_scheme_protocol("jira-file", |ctx, request, responder| {
             let sh: S = ctx.app_handle().state::<S>().inner().clone();
@@ -1170,6 +1262,17 @@ fn main() {
             optimize_state,
             optimize_start,
             optimize_decide,
+            setup_state,
+            setup_install,
+            setup_cancel_install,
+            setup_service,
+            setup_doctor,
+            setup_guess_folder,
+            setup_pick_folder,
+            setup_scan,
+            setup_add_projects,
+            setup_open_terminal,
+            setup_skip,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Prompt Factory");

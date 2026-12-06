@@ -10,35 +10,52 @@
 <body>
   <div id="loading-view" class="center-view"><div class="loading"><span class="spinner" data-icon="loader"></span>Connecting to Jira…</div></div>
 
-  <!-- First run: connect Jira -->
+  <!-- First run: the setup checklist (ui/setup.js). Step 5 holds the Jira form. -->
   <div id="connect-view" class="center-view hidden">
-    <form class="connect" id="connect-form" autocomplete="off">
+    <div class="setup">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Prompt Factory</span></div>
-      <h1>Connect to Jira, or start without it</h1>
-      <p class="lead">Prompt Factory hands your Jira tickets, or tasks you make here, to agents in T3 Code.</p>
-      <div class="stack">
-        <div class="field">
-          <label for="c-site">Jira site</label>
-          <input class="input" id="c-site" placeholder="https://your-team.atlassian.net" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="c-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label>
-          <input class="input" id="c-email" placeholder="you@company.com" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="c-token">API token <span class="hint" id="c-token-hint"></span></label>
-          <input class="input" id="c-token" type="password" placeholder="Paste the token" spellcheck="false">
-          <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Prompt Factory keeps the token in <span class="token-home">the system keyring</span>.</p>
-        </div>
-        <div id="c-error" class="alert error hidden"></div>
-        <div class="connect-actions">
-          <button type="button" class="btn ghost" id="c-local">Use without Jira</button>
-          <span class="spacer"></span>
-          <button type="submit" class="btn primary" id="c-submit">Connect</button>
-        </div>
-        <p class="help">Without Jira, you make the tasks in Prompt Factory. You can connect Jira later in Settings → Jira.</p>
+      <h1>Set up Prompt Factory</h1>
+      <p class="lead">Prompt Factory gives your tickets to coding agents in T3 Code. Do these steps one time. Prompt Factory checks each step again when you open it.</p>
+      <ol class="su-list" id="su-steps" aria-label="Setup steps"></ol>
+      <ol class="su-list" start="5">
+        <li class="su" id="su-tickets">
+          <span class="step-dot">5</span>
+          <div class="step-main">
+            <div class="su-h"><b>Choose where your tickets come from</b><span class="step-state" id="su-tickets-state">Jira, or tasks that you make here</span></div>
+            <div class="step-acts su-tickets-pick hidden" id="su-tickets-pick">
+              <button type="button" class="btn outline sm" id="su-jira-open"><span data-icon="ticket"></span>Connect Jira…</button>
+              <button type="button" class="btn ghost sm" id="su-local"><span data-icon="list"></span>Use local tasks</button>
+            </div>
+            <form class="step-card connect hidden" id="connect-form" autocomplete="off">
+              <p>Connect Jira to work on your Jira tickets. Or use local tasks: you make the tasks in Prompt Factory, and you can connect Jira later in Settings → Jira.</p>
+              <div class="field">
+                <label for="c-site">Jira site</label>
+                <input class="input" id="c-site" placeholder="https://your-team.atlassian.net" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="c-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label>
+                <input class="input" id="c-email" placeholder="you@company.com" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="c-token">API token <span class="hint" id="c-token-hint"></span></label>
+                <input class="input" id="c-token" type="password" placeholder="Paste the token" spellcheck="false">
+                <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Prompt Factory keeps the token in <span class="token-home">the system keyring</span>.</p>
+              </div>
+              <div id="c-error" class="alert error hidden"></div>
+              <div class="connect-actions">
+                <button type="button" class="btn ghost" id="c-local">Use local tasks</button>
+                <span class="spacer"></span>
+                <button type="submit" class="btn primary" id="c-submit">Connect</button>
+              </div>
+            </form>
+          </div>
+        </li>
+      </ol>
+      <div class="setup-foot">
+        <p class="help" id="su-foot-note">You can do the steps later in Settings → Setup.</p>
+        <button type="button" class="btn ghost" id="su-skip">Skip for now</button>
       </div>
-    </form>
+    </div>
   </div>
 
   <!-- Main: T3-style shell -->
@@ -130,5 +147,6 @@
   <script src="stats.js"></script>
   <script src="optimize.js"></script>
   <script src="tasks.js"></script>
+  <script src="setup.js"></script>
 </body>
 </html>
