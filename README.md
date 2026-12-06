@@ -39,6 +39,30 @@ A ticket waits for you when its agent asks a question or an approval, when QA fa
 - A toast stays until you click it. The click opens the ticket.
 - When the Prompt Factory window is not in focus, you also get a desktop notification (`notify-send`). Click **Open ticket** in it to open the ticket. The window title shows the count, for example `(2) Prompt Factory`.
 
+## Autopilot
+
+Autopilot does steps that otherwise wait for you. It is off until you turn it on in **Settings → Autopilot**. Choose a preset, then change the settings you want:
+
+- **Assist** (the default): you start each ticket. Nothing changes.
+- **Supervised**: Autopilot starts tickets, tries a failed run again 2 times, and moves a card to a lane such as **Blocked** when QA fails its last round. You answer the questions and merge.
+
+What Autopilot can do:
+
+- **Pick up tickets.** When an agent slot is free, Autopilot starts the next ticket of a lane (default: the first lane). It skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. Rules choose the tickets: **Only tickets with** (default: the label `agent-ok`) and **Never tickets with** (default: the label `no-agent`). A rule is a label, a type, a priority, a component or a project. Rules of one field are alternatives; rules of different fields must all match. The order is priority, then oldest (or oldest first). Autopilot takes only a ticket that never had a run. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane.
+- **Try a failed run again.** Only when T3 Code or its CLI failed (for example, T3 Code stopped), not when the agent's work failed. Set the number of tries (0 to 5) and the wait between them. The card keeps its whole timeline.
+- **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
+
+Limits stop new starts and tries. Agents that work continue:
+
+- **Agents at the same time** (default 3). Agents that you start count too.
+- **Daily budget** in dollars, with the prices of the Stats page (0: no budget).
+- **Working hours** (Mon–Fri or every day, a start and an end; an end before the start goes over midnight).
+- Autopilot also waits while T3 Code does not run.
+
+When Autopilot is on, the top bar has an **Autopilot** button. It shows the state: the number of agents at work, *paused*, the next start of the working hours, *budget used*, or *T3 Code is not running*. A click opens a panel with the next tickets in the lane, the tickets it skips and why, the last steps it did, **Pause** (or the switch), **Full log** and **Settings**. Each step also goes on the card's timeline, and a card that Autopilot started has an **Auto** tag. The log (`autopilot-log.json` in the app data folder) keeps the last 300 steps.
+
+Autopilot never merges and never approves. Merge requests need your approval.
+
 ## Keyboard
 
 | Key | What it does |
@@ -396,6 +420,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |
+| `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
 | `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |

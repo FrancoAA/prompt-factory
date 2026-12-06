@@ -162,6 +162,13 @@ pub struct Run {
     pub hold_lane: String,
     #[serde(skip_serializing)]
     pub hold_status: String,
+    /// Autopilot started this run.
+    pub autopilot: bool,
+    /// The run failed because of T3 Code or its CLI, not because of the
+    /// agent's work: Autopilot can try it again.
+    pub retryable: bool,
+    /// The times Autopilot tried this run again.
+    pub auto_tries: u32,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
     pub live: bool,
@@ -216,6 +223,9 @@ impl Default for Run {
             lane_status: BTreeMap::new(),
             hold_lane: String::new(),
             hold_status: String::new(),
+            autopilot: false,
+            retryable: false,
+            auto_tries: 0,
             live: false,
         }
     }
@@ -227,8 +237,16 @@ impl Run {
             self.phase = p;
             self.phase_since = now();
         }
+        if p != Phase::Failed {
+            self.retryable = false;
+        }
     }
-    fn event(&mut self, kind: &str, text: impl Into<String>) -> &mut Event {
+    /// A failure of T3 Code or its CLI: Autopilot can try the run again.
+    fn fail_retryable(&mut self) {
+        self.set_phase(Phase::Failed);
+        self.retryable = true;
+    }
+    pub(crate) fn event(&mut self, kind: &str, text: impl Into<String>) -> &mut Event {
         self.events.push(Event {
             kind: kind.into(),
             text: text.into(),
@@ -313,6 +331,8 @@ pub struct Snapshot {
     /// Tickets with no merge request in `mrs` that were not searched yet (or
     /// could not be: no GitLab). "No merge request" is not sure for them.
     pub mr_unknown: Vec<String>,
+    /// The Autopilot button in the top bar.
+    pub autopilot: crate::autopilot::Status,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -558,7 +578,10 @@ impl Shared {
         };
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
+        let t3_online = self.t3.server_running();
+        let autopilot = crate::autopilot::status(&cfg, &tickets, &runs, t3_online);
         Snapshot {
+            autopilot,
             seq,
             board,
             mrs,
@@ -569,7 +592,7 @@ impl Shared {
             config: cfg,
             tickets,
             runs,
-            t3_online: self.t3.server_running(),
+            t3_online,
             t3_installed: self.t3.cli_installed(),
             last_sync: self.last_sync.lock().unwrap().clone(),
             sync_error: self.sync_error.lock().unwrap().clone(),
@@ -771,7 +794,7 @@ pub fn lane_for(t: &Ticket, cfg: &Config) -> String {
     status_lane(&t.status, &t.status_category, cfg)
 }
 
-fn lane_name(cfg: &Config, id: &str) -> String {
+pub fn lane_name(cfg: &Config, id: &str) -> String {
     cfg.lane(id).map_or_else(|| id.to_string(), |l| l.name.clone())
 }
 
@@ -1233,6 +1256,12 @@ async fn arrive(sh: &S, key: &str, target: &str) -> String {
         }
     });
     from
+}
+
+/// Autopilot moves a card: the board places it and runs the lane's steps.
+pub async fn move_by_autopilot(sh: &S, key: &str, lane: &str) {
+    let from = arrive(sh, key, lane).await;
+    after_steps(sh, key, lane, &from);
 }
 
 fn is_start(s: &LaneStep) -> bool {
@@ -1795,7 +1824,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
         Err(e) => {
             sh.update(key, |r| {
                 r.pending = None;
-                r.set_phase(Phase::Failed);
+                r.fail_retryable();
                 r.event("error", "The T3 Code CLI failed").detail = e.to_string();
             });
             return;
@@ -2189,7 +2218,7 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
     if starts_qa {
         if let Err(e) = start_qa_in(sh, key, &lane.id).await {
             sh.update(key, |r| {
-                r.set_phase(Phase::Failed);
+                r.fail_retryable();
                 r.event("error", "Could not start the QA agent").detail = e.to_string();
             });
         }
@@ -2464,6 +2493,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
             let from = arrive(sh, key, &l.id).await;
             after_steps(sh, key, &l.id, &from);
         }
+        _ if !can_retry => crate::autopilot::after_qa_stop(sh, key, round).await,
         _ => {}
     }
 }
@@ -3588,6 +3618,10 @@ pub fn start_loops(sh: S) {
                         apply_thread_state(&sh1, &run, agent, &st);
                     }
                 }
+            }
+            // Autopilot every 30 s.
+            if tick.is_multiple_of(5) {
+                crate::autopilot::tick(&sh1).await;
             }
             // GitLab merge requests every 60 s.
             if tick.is_multiple_of(10) {

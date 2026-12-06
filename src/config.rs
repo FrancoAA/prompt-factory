@@ -481,6 +481,96 @@ pub struct Config {
     pub tasks: TaskSettings,
     /// The setup checklist.
     pub setup: SetupSettings,
+    /// Settings → Autopilot: the steps Prompt Factory does without the user.
+    pub autopilot: Autopilot,
+}
+
+/// Autopilot (see autopilot.rs). The preset is only a name for the UI: the
+/// switches below decide what Autopilot does.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Autopilot {
+    /// assist | supervised | custom: the preset the user chose last.
+    pub preset: String,
+    /// The user paused Autopilot in the top bar. Nothing automatic happens.
+    pub paused: bool,
+    /// Start tickets without the user.
+    pub pick_up: bool,
+    /// The lane the tickets come from. Empty: the first lane.
+    pub from_lane: String,
+    /// A ticket must match these rules: one value of each field.
+    pub only: Vec<ApRule>,
+    /// A ticket that matches one of these rules is never taken.
+    pub never: Vec<ApRule>,
+    /// priority (then oldest) | oldest
+    pub order: String,
+    /// When QA fails the last round: stop (wait in the lane) | lane (move it).
+    pub qa_fail: String,
+    pub qa_fail_lane: String,
+    /// Tries after a run fails because of T3 Code or its CLI. 0: none.
+    pub retries: u32,
+    pub retry_wait_min: u32,
+    /// Agents at the same time, the agents the user starts included.
+    pub max_agents: u32,
+    /// USD per day for all agents. 0: no budget.
+    pub daily_budget: f64,
+    pub hours: WorkHours,
+}
+
+impl Default for Autopilot {
+    fn default() -> Self {
+        Self {
+            preset: "assist".into(),
+            paused: false,
+            pick_up: false,
+            from_lane: String::new(),
+            only: vec![ApRule { field: "label".into(), value: "agent-ok".into() }],
+            never: vec![ApRule { field: "label".into(), value: "no-agent".into() }],
+            order: "priority".into(),
+            qa_fail: "stop".into(),
+            qa_fail_lane: String::new(),
+            retries: 0,
+            retry_wait_min: 5,
+            max_agents: 3,
+            daily_budget: 0.0,
+            hours: WorkHours::default(),
+        }
+    }
+}
+
+impl Autopilot {
+    /// Something is switched on, and the user did not pause it.
+    pub fn active(&self) -> bool {
+        !self.paused && self.any_on()
+    }
+    pub fn any_on(&self) -> bool {
+        self.pick_up || self.qa_fail == "lane" || self.retries > 0
+    }
+}
+
+/// A rule on a ticket field: label, type, priority, component or project.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApRule {
+    pub field: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkHours {
+    pub on: bool,
+    /// weekdays (Monday to Friday) | every (every day)
+    pub days: String,
+    /// "09:00"
+    pub start: String,
+    pub end: String,
+}
+
+impl Default for WorkHours {
+    fn default() -> Self {
+        Self { on: false, days: "weekdays".into(), start: "09:00".into(), end: "19:00".into() }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -547,6 +637,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),
             setup: SetupSettings::default(),
+            autopilot: Autopilot::default(),
         }
     }
 }
