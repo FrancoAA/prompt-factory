@@ -1629,7 +1629,7 @@ button.ap-chip.add:hover { color: var(--text); border-color: var(--icon-muted); 
 .ap-inl input.input { width: 70px; font-variant-numeric: tabular-nums; }
 .ap-seg.seg { grid-template-columns: repeat(2, auto); }
 .ap-seg.seg button { padding: 0 12px; }
-.ap-presets.seg { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 10px; }
+.ap-presets.seg { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
 .ap-presets button { text-align: left; padding: 10px 12px; height: auto; display: grid; gap: 2px; align-content: start; }
 .ap-presets button span { white-space: normal; line-height: 1.35; }
 .ap-custom { margin-top: 8px; font-size: 12.5px; color: var(--text-muted); display: flex; gap: 6px; align-items: center; }
@@ -1642,3 +1642,4 @@ button.ap-chip.add:hover { color: var(--text); border-color: var(--icon-muted); 
 }
 .ap-note { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
 .ap-note svg.i { width: 13px; height: 13px; flex: none; color: var(--icon-muted); }
+@media (max-width: 720px) { .ap-presets.seg { grid-template-columns: minmax(0, 1fr); } }

@@ -1019,6 +1019,47 @@ When you are not sure, choose send. Do not use tools. Answer only with the decis
     s
 }
 
+/// What the stand-in agent knows: the ticket, the question, and where the
+/// work is. It answers only when it is sure.
+pub fn standin_message(t: &Ticket, asker: &str, question: &str, worktree: &str, branch: &str, summary: &str) -> String {
+    let mut s = String::from(
+        "An agent works on a ticket and asked the user a question. You answer for the user, but only when you are sure. \
+The user reads your answer later.\n\n",
+    );
+    s.push_str(&ticket_block(t, &[]));
+    if !summary.trim().is_empty() {
+        s.push_str(&format!("\n## The work so far\n{}\n", summary.trim()));
+    }
+    if !worktree.trim().is_empty() {
+        s.push_str(&format!(
+            "\n## The code\nThe agent's checkout is {} (branch {}). Read the files there to check facts. Do not change, create or delete a file, and do not run git commands that change the checkout.\n",
+            worktree.trim(),
+            if branch.trim().is_empty() { "unknown" } else { branch.trim() }
+        ));
+    }
+    s.push_str(&format!("\n## The question of the {asker}\n{}\n", question.trim()));
+    s.push_str(
+        "\nRules:\n\
+- sure = true only when the ticket, the code or a clear convention of the repository gives the answer. Give it in a few sentences, with where you found it.\n\
+- sure = false when the answer is a product or business decision that the ticket does not make, when it adds work outside the ticket, when it removes or changes data, accounts, secrets or a deployment, or when the agent asks for an approval. Then the question waits for the user; give in `reason` why you are not sure.\n\
+- Never invent facts. When two answers are possible and the ticket does not choose, you are not sure.\n",
+    );
+    s
+}
+
+pub fn standin_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sure": { "type": "boolean", "description": "True only when the ticket or the code gives the answer." },
+            "answer": { "type": "string", "description": "The answer for the agent, in 1 to 4 sentences, with where you found it. Empty when not sure." },
+            "reason": { "type": "string", "description": "One sentence: why you are sure, or why the user must decide." }
+        },
+        "required": ["sure", "answer", "reason"],
+        "additionalProperties": false
+    })
+}
+
 pub fn answer_message(text: &str) -> String {
     format!(
         "{}\n\n(When you finish, report the result in the required output.)",

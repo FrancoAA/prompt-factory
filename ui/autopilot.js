@@ -6,9 +6,11 @@ const apUi = { open: false };
 
 /** What each preset switches on. The other settings stay as they are. */
 const AP_PRESETS = {
-  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false },
-  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true },
+  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false, questions: "wait" },
+  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "wait" },
+  full: { title: "Full", text: "A stand-in also answers questions. You merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "standin" },
 };
+// No preset turns on "Merge after approval": only the user does.
 
 /** A lane for cards that QA failed: a lane named like "Blocked" that starts nothing. */
 function apGuessLane(cfg) {
@@ -25,6 +27,7 @@ function apApplyPreset(cfg, name) {
   ap.retries = p.retries;
   ap.fixPipeline = p.fixPipeline;
   ap.fixConflicts = p.fixConflicts;
+  ap.questions = p.questions;
   if (p.qaFail === "lane") {
     ap.qaFailLane = cfg.lanes.some((l) => l.id === ap.qaFailLane) ? ap.qaFailLane : apGuessLane(cfg);
     ap.qaFail = ap.qaFailLane ? "lane" : "stop";
@@ -42,12 +45,14 @@ function apChanges(cfg) {
   else if (ap.retries !== p.retries) out.push(`tries ${ap.retries} time${ap.retries === 1 ? "" : "s"}, not ${p.retries}`);
   if (!!ap.fixPipeline !== p.fixPipeline) out.push(ap.fixPipeline ? "fixes failed pipelines" : "does not fix failed pipelines");
   if (!!ap.fixConflicts !== p.fixConflicts) out.push(ap.fixConflicts ? "fixes merge conflicts" : "does not fix merge conflicts");
+  if ((ap.questions || "wait") !== p.questions) out.push(ap.questions === "standin" ? "lets a stand-in answer questions" : "leaves questions to you");
+  if (ap.mergeAfterApproval) out.push("merges after approval");
   return out;
 }
 
 // ------------------------------------------------------------ top bar
 
-const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"] };
+const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"], answer: ["run", "message"], ask: ["wait", "help"], merge: ["pass", "gitMerge"] };
 
 function apPillHtml(st, ap) {
   const agents = `<span class="dim">· ${st.working} of ${st.maxAgents} agent${st.maxAgents === 1 ? "" : "s"}</span>`;
@@ -339,6 +344,15 @@ function showAutopilotPage(main, cfg, changed) {
       </div>
       <div class="ap-sec"><h3>When something needs you</h3>
         <div class="ap-rows">
+          ${row(
+            "An agent asks a question",
+            `${
+              ap.questions === "standin"
+                ? `A stand-in agent reads the ticket, the code and the question, and answers only when it is sure. Else the question waits for you. It uses the QA agent of Settings → Agents, at most 3 times for a ticket. Each answer shows on the timeline.`
+                : "The question waits for you."
+            }`,
+            seg("questions", [["wait", "Wait for me"], ["standin", "Stand-in answers"]], ap.questions || "wait")
+          )}
           ${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is on the Board page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
           ${ap.qaFail === "lane" ? row("Lane", cfg.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Board page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}
           ${row("A run fails", "When T3 Code or its CLI failed, for example T3 Code stopped. A failure of the agent's work is not tried again.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
@@ -356,6 +370,11 @@ function showAutopilotPage(main, cfg, changed) {
             "Fix merge conflicts",
             "Autopilot asks the developer agent to rebase onto the target branch and fix the conflicts. At most 2 times for a ticket.",
             sw("fixConflicts", ap.fixConflicts, "Fix merge conflicts")
+          )}
+          ${row(
+            "Merge after approval",
+            "Off by default. No preset turns it on. When the work passed QA, at least one reviewer approved (and every approval that GitLab requires), the pipeline passed and GitLab can merge, Autopilot merges, or adds to the merge train. Autopilot never approves.",
+            sw("mergeAfterApproval", ap.mergeAfterApproval, "Merge after approval")
           )}
         </div>
       </div>
@@ -394,6 +413,20 @@ function showAutopilotPage(main, cfg, changed) {
       let v = el.type === "checkbox" ? el.checked : el.value;
       if (el.type === "number") v = Math.max(Number(el.min) || 0, Math.min(Number(el.max) || 1e9, Number(el.value) || 0));
       if (k === "pickUp" && v && !ap.fromLane) ap.fromLane = cfg.lanes[0]?.id || "";
+      if (k === "mergeAfterApproval" && v) {
+        // Merges cannot be undone: ask first.
+        el.checked = false;
+        confirmDialog({
+          title: "Let Autopilot merge?",
+          text: "Autopilot merges a merge request without asking you when a reviewer approved it and its pipeline passed. A merge cannot be undone. Save the settings to turn it on.",
+          ok: "Merge after approval",
+        }).then((yes) => {
+          if (!yes) return;
+          set(k, true);
+          draw();
+        });
+        return;
+      }
       set(k, v);
       if (el.type !== "number") draw();
     } else if (el.dataset.ruleField) {
