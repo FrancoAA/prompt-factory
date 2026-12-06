@@ -443,10 +443,20 @@ async fn shell(a: &CustomAction, ctx: &Context) -> (&'static str, String, String
     if !dir.is_dir() {
         return ("failed", format!("The folder {} does not exist.", dir.display()), String::new());
     }
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(&a.command)
-        .current_dir(&dir)
+    // Windows has no `sh`: the command runs in cmd.exe there.
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").raw_arg(&a.command);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(&a.command);
+        c
+    };
+    cmd.current_dir(&dir)
         .envs(env_vars(ctx, &a.id))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -484,6 +494,9 @@ async fn shell(a: &CustomAction, ctx: &Context) -> (&'static str, String, String
             if let Some(pid) = pid {
                 let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
             }
+            // Elsewhere `kill_on_drop` stops the shell.
+            #[cfg(not(unix))]
+            let _ = pid;
             ("failed", format!("Stopped after {} minute(s) (the time limit).", a.timeout_minutes.max(1)), String::new())
         }
     }

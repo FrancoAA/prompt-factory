@@ -69,6 +69,25 @@ The app was called Handoff before. Its folders (`~/.config/handoff`, `~/.local/s
 
 To make `.deb` / AppImage packages: `cargo install tauri-cli` and then `cargo tauri build`.
 
+### macOS and Windows
+
+The [releases](https://github.com/FrancoAA/prompt-factory/releases) have a `.dmg` for macOS (Apple silicon and Intel) and an installer for Windows (`-setup.exe` or `.msi`). The builds are not signed with a paid certificate:
+
+- macOS: if macOS says that the app "is damaged" or "cannot be opened", move it to Applications, run `xattr -cr "/Applications/Prompt Factory.app"` in Terminal, and open it again.
+- Windows: if SmartScreen stops the installer, click **More info**, then **Run anyway**.
+
+Prompt Factory finds the `t3` CLI in `~/.t3/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or (Windows) `%APPDATA%\npm`. If it is somewhere else, set `T3CODE_CLI_PATH`. On Windows, shell actions run in `cmd.exe`, so use `%HANDOFF_KEY%` in place of `$HANDOFF_KEY`. Desktop notifications work only on Linux; on macOS and Windows the window title and the task bar still show the tickets that wait for you.
+
+### Make a release
+
+The workflow `.github/workflows/release.yml` builds the macOS and Windows apps:
+
+1. Set the new version in `Cargo.toml` and `tauri.conf.json`, and commit it.
+2. Push a tag with the same version: `git tag v0.2.0 && git push origin v0.2.0`. You can also click **Run workflow** on the workflow's Actions page; the tag is then `v` + the version in `tauri.conf.json`.
+3. When the two builds are done, a draft release has the installers. Read it and publish it.
+
+A pull request that changes the app also builds both, and keeps the installers for 7 days as workflow artifacts. It makes no release.
+
 ## Connect Jira
 
 - **Jira Cloud:** site URL, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The app uses REST v3.

@@ -374,15 +374,21 @@ impl T3 {
         let home = std::env::var_os("T3CODE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".t3"));
+        // A desktop app does not get the shell's PATH on macOS, so the usual
+        // install folders are tried first. Windows: t3.exe or an npm t3.cmd.
+        let user = dirs::home_dir().unwrap_or_default();
+        let names: &[&str] = if cfg!(windows) { &["t3.exe", "t3.cmd"] } else { &["t3"] };
+        let folders = [
+            home.join("bin"),
+            user.join(".local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            user.join("AppData/Roaming/npm"),
+        ];
         let cli = std::env::var_os("T3CODE_CLI_PATH")
             .map(PathBuf::from)
             .filter(|p| p.exists())
-            .or_else(|| Some(home.join("bin/t3")).filter(|p| p.exists()))
-            .or_else(|| {
-                dirs::home_dir()
-                    .map(|h| h.join(".local/bin/t3"))
-                    .filter(|p| p.exists())
-            })
+            .or_else(|| folders.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.exists()))
             .unwrap_or_else(|| PathBuf::from("t3"));
         Self { cli, home }
     }
