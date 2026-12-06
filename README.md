@@ -2,7 +2,7 @@
 
 <img src="icons/icon.png" alt="The Prompt Factory logo: a tired cat in a tie next to a factory that says >..." width="112">
 
-A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban board and hands them to agents in T3 Code.
+A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban board and hands them to agents in T3 Code. Jira is optional: you can also make tasks in Prompt Factory only.
 
 [![Prompt Factory: a ticket goes from In Progress through QA to Done](docs/showcase.gif)](docs/showcase.mp4)
 
@@ -77,6 +77,20 @@ To make `.deb` / AppImage packages: `cargo install tauri-cli` and then `cargo ta
 The app reads who you are from the token (`/myself`). The board query defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. You can change it in Settings → Jira.
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
+
+## Without Jira: local tasks
+
+On the first screen, **Use without Jira** opens the board with no Jira. You can connect Jira later in Settings → Jira. When you disconnect Jira, your local tasks stay.
+
+**New task** (in the filter bar, the **N** key, or **New task here…** in a lane's ⋯ menu) opens one dialog:
+
+- **Prompt Factory only** makes a local task: title, description (Markdown), type, priority, lane and labels. Its key is `PF-1`, `PF-2` and so on; change the prefix in Settings → Jira → Local tasks. Local tasks are in `tasks.json` in the app's data folder.
+- **Jira** (when Jira is connected) makes a Jira issue: choose the project and the issue type. The dialog asks for the fields that the create screen of that issue type requires and that have no default (select, multi-select, text, number and date fields). If Jira needs a field of another kind, make the issue in Jira. **Assign it to me** assigns the issue, so it shows on your board. If the create screen has no assignee field, Prompt Factory assigns the issue after Jira makes it. A new issue goes to the lane you choose. If something fails after Jira made the issue (the assignee or the lane), a warning says so; the issue is there, so do not make it again.
+- **Start an agent after it is made** opens the start dialog for the new ticket.
+
+A local task works like a Jira ticket: you drag it, agents implement it and QA checks it, and the merge request flow is the same. Its lane is its status. Comments on a local task stay in Prompt Factory, and **Send to agent** works on them. The agent's prompt says that the task is local, so the agent does not look for it in Jira.
+
+In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete task** (not while an agent works on it) and **Create in Jira…**. **Create in Jira** makes a Jira issue from the task: Jira gets the title, the description and the comments (as one comment), and the issue goes to the task's lane. The agent run, its threads, its branch and its lane-action log move to the new key.
 
 ## Lanes
 

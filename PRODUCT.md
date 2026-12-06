@@ -22,7 +22,7 @@ It is a thin control surface over two tools the user already has: Jira (the work
 
 ## Operating Context
 
-- Jira Cloud (API token) or Data Center (personal access token).
+- Jira Cloud (API token) or Data Center (personal access token), or no Jira: local tasks live only in Prompt Factory and work like tickets.
 - T3 Code runs locally; Prompt Factory calls the `t3` CLI and reads T3 Code's data in `~/.t3`.
 - There is no mapping from Jira projects to repositories. By default the agent finds the repository itself.
 

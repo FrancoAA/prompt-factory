@@ -10,6 +10,7 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod stats;
+mod tasks;
 mod t3;
 mod themes;
 mod web;
@@ -52,7 +53,10 @@ fn disconnect_jira(sh: State<'_, S>) -> Snapshot {
 
 #[tauri::command]
 async fn refresh(sh: State<'_, S>) -> Res<Snapshot> {
-    engine::sync(&sh).await.map_err(err)?;
+    // With no Jira there is nothing to load: the local tasks are in memory.
+    if sh.jira.lock().unwrap().is_some() {
+        engine::sync(&sh).await.map_err(err)?;
+    }
     Ok(sh.snapshot())
 }
 
@@ -181,6 +185,9 @@ async fn answer_agent(sh: State<'_, S>, key: String, text: String) -> Res<Snapsh
 
 #[tauri::command]
 async fn ticket_details(sh: State<'_, S>, key: String) -> Res<jira::Details> {
+    if sh.is_local(&key) {
+        return tasks::details(&sh, &key).map_err(err);
+    }
     let d = sh.jira().map_err(err)?.details(&key).await.map_err(err)?;
     files::remember(&d.attachments);
     Ok(d)
@@ -196,6 +203,9 @@ async fn add_comment(
     if text.trim().is_empty() {
         return Err("Write a comment first.".into());
     }
+    if sh.is_local(&key) {
+        return tasks::add_comment(&sh, &key, &text).map_err(err);
+    }
     let jira = sh.jira().map_err(err)?;
     jira.post_comment(&key, text.trim(), reply_to.as_ref())
         .await
@@ -204,6 +214,9 @@ async fn add_comment(
 
 #[tauri::command]
 async fn delete_comment(sh: State<'_, S>, key: String, id: String) -> Res<()> {
+    if sh.is_local(&key) {
+        return tasks::delete_comment(&sh, &key, &id).map_err(err);
+    }
     let jira = sh.jira().map_err(err)?;
     jira.delete_comment(&key, &id).await.map_err(err)
 }
@@ -270,9 +283,7 @@ struct PromptPreview {
 /// preview uses example values for the branch and the developer's summary.
 #[tauri::command]
 async fn preview_prompt(sh: State<'_, S>, kind: String, template: String, key: String) -> Res<PromptPreview> {
-    let jira = sh.jira().map_err(err)?;
-    let ticket = jira.issue(&key).await.map_err(err)?;
-    let comments = jira.comments(&key, 5).await.unwrap_or_default();
+    let (ticket, comments) = engine::ticket_and_comments(&sh, &key).await.map_err(err)?;
     let git = sh.config().git;
     let branch = prompts::branch_name(&git.branch_prefix, &ticket.key, &ticket.summary);
     if kind == "qa" {
@@ -450,6 +461,69 @@ async fn mark_done(sh: State<'_, S>, key: String) -> Res<Snapshot> {
 fn forget_run(sh: State<'_, S>, key: String) -> Snapshot {
     sh.remove_run(&key);
     sh.snapshot()
+}
+
+/// "Use without Jira" on the first screen.
+#[tauri::command]
+fn use_without_jira(sh: State<'_, S>) -> Res<Snapshot> {
+    engine::use_without_jira(&sh).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The key of the new local task.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    key: String,
+    snapshot: Snapshot,
+    /// What did not work after the ticket was made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+}
+
+#[tauri::command]
+fn create_task(sh: State<'_, S>, fields: tasks::TaskFields) -> Res<Created> {
+    let key = tasks::create(&sh, &fields).map_err(err)?;
+    Ok(Created { key, problem: None, snapshot: sh.snapshot() })
+}
+
+#[tauri::command]
+fn edit_task(sh: State<'_, S>, key: String, fields: tasks::TaskFields) -> Res<Snapshot> {
+    tasks::edit(&sh, &key, &fields).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+#[tauri::command]
+fn delete_task(sh: State<'_, S>, key: String) -> Res<Snapshot> {
+    engine::delete_task(&sh, &key).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+#[tauri::command]
+async fn jira_projects(sh: State<'_, S>) -> Res<Vec<jira::JiraProject>> {
+    sh.jira().map_err(err)?.projects().await.map_err(err)
+}
+
+#[tauri::command]
+async fn jira_issue_types(sh: State<'_, S>, project: String) -> Res<Vec<jira::IssueType>> {
+    sh.jira().map_err(err)?.issue_types(&project).await.map_err(err)
+}
+
+#[tauri::command]
+async fn jira_create_fields(sh: State<'_, S>, project: String, issue_type: String) -> Res<jira::CreateScreen> {
+    sh.jira().map_err(err)?.create_fields(&project, &issue_type).await.map_err(err)
+}
+
+#[tauri::command]
+async fn create_jira_issue(sh: State<'_, S>, issue: jira::NewIssue) -> Res<Created> {
+    let m = engine::create_jira_issue(&sh, &issue).await.map_err(err)?;
+    Ok(Created { key: m.key, problem: m.problem, snapshot: sh.snapshot() })
+}
+
+#[tauri::command]
+async fn task_to_jira(sh: State<'_, S>, key: String, issue: jira::NewIssue) -> Res<Created> {
+    let m = engine::task_to_jira(&sh, &key, &issue).await.map_err(err)?;
+    Ok(Created { key: m.key, problem: m.problem, snapshot: sh.snapshot() })
 }
 
 #[tauri::command]
@@ -934,6 +1008,15 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "mr_action" => out(mr_action(st(), key()?, arg(&a, "action")?).await?),
         "fix_mr" => out(fix_mr(st(), key()?, arg(&a, "what")?).await?),
         "forget_run" => out(forget_run(st(), key()?)),
+        "use_without_jira" => out(use_without_jira(st())?),
+        "create_task" => out(create_task(st(), arg(&a, "fields")?)?),
+        "edit_task" => out(edit_task(st(), key()?, arg(&a, "fields")?)?),
+        "delete_task" => out(delete_task(st(), key()?)?),
+        "jira_projects" => out(jira_projects(st()).await?),
+        "jira_issue_types" => out(jira_issue_types(st(), arg(&a, "project")?).await?),
+        "jira_create_fields" => out(jira_create_fields(st(), arg(&a, "project")?, arg(&a, "issueType")?).await?),
+        "create_jira_issue" => out(create_jira_issue(st(), arg(&a, "issue")?).await?),
+        "task_to_jira" => out(task_to_jira(st(), key()?, arg(&a, "issue")?).await?),
         "set_filter" => out(set_filter(st(), arg(&a, "filter")?).await?),
         "connect_gitlab" => out(connect_gitlab(st(), arg(&a, "url")?, arg(&a, "token")?).await?),
         "disconnect_gitlab" => out(disconnect_gitlab(st())),
@@ -986,6 +1069,15 @@ fn main() {
             app_info,
             ticket_details,
             add_comment,
+            use_without_jira,
+            create_task,
+            edit_task,
+            delete_task,
+            jira_projects,
+            jira_issue_types,
+            jira_create_fields,
+            create_jira_issue,
+            task_to_jira,
             delete_comment,
             forward_comment,
             open_attachment,

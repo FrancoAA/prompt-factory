@@ -283,6 +283,10 @@ pub struct Snapshot {
     /// Grows with each snapshot. The page drops a snapshot older than the one
     /// it shows: a command's answer can arrive after a newer event.
     pub seq: u64,
+    /// True when the board shows: Jira is connected, or the user chose to use
+    /// Prompt Factory without Jira, or there are local tasks.
+    pub board: bool,
+    /// True when Jira is connected.
     pub connected: bool,
     pub cloud: bool,
     pub me: Option<Me>,
@@ -351,7 +355,10 @@ pub struct Shared {
     pub config: Mutex<Config>,
     pub jira: Mutex<Option<Jira>>,
     pub me: Mutex<Option<Me>>,
+    /// The Jira tickets of the board. Local tasks are in `tasks`.
     pub tickets: Mutex<Vec<Ticket>>,
+    /// Local tasks (tasks.rs).
+    pub tasks: Mutex<crate::tasks::Store>,
     pub last_sync: Mutex<Option<String>>,
     pub sync_error: Mutex<Option<String>>,
     pub syncing: Mutex<bool>,
@@ -416,6 +423,7 @@ impl Shared {
             jira: Mutex::new(None),
             me: Mutex::new(None),
             tickets: Mutex::new(vec![]),
+            tasks: Mutex::new(crate::tasks::load()),
             last_sync: Mutex::new(None),
             sync_error: Mutex::new(None),
             syncing: Mutex::new(false),
@@ -450,11 +458,13 @@ impl Shared {
         let cfg = self.config();
         let live = self.live.lock().unwrap().clone();
         let mut runs = self.runs.lock().unwrap().clone();
+        let local: Vec<Ticket> = self.tasks.lock().unwrap().tasks.iter().map(|t| crate::tasks::ticket_of(t, &cfg)).collect();
         let tickets: Vec<BoardTicket> = self
             .tickets
             .lock()
             .unwrap()
             .iter()
+            .chain(local.iter())
             .map(|t| BoardTicket {
                 column: board_lane(t, runs.get(&t.key), &cfg),
                 ticket: t.clone(),
@@ -482,8 +492,10 @@ impl Shared {
             (mrs, unknown)
         };
         let jira = self.jira.lock().unwrap().clone();
+        let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         Snapshot {
             seq,
+            board,
             mrs,
             mr_unknown,
             connected: jira.is_some(),
@@ -515,7 +527,7 @@ impl Shared {
         let _ = self.app.emit("snapshot", snap);
     }
 
-    fn save_runs(&self) {
+    pub fn save_runs(&self) {
         let runs = self.runs.lock().unwrap().clone();
         let _ = std::fs::create_dir_all(app_data_dir());
         if let Ok(text) = serde_json::to_string_pretty(&runs) {
@@ -579,13 +591,25 @@ impl Shared {
             .ok_or_else(|| anyhow!("GitLab is not connected. Connect it in Settings → GitLab."))
     }
 
-    fn ticket(&self, key: &str) -> Option<Ticket> {
+    /// The board ticket: a Jira ticket, or a local task.
+    pub fn ticket(self: &Arc<Self>, key: &str) -> Option<Ticket> {
         self.tickets
             .lock()
             .unwrap()
             .iter()
             .find(|t| t.key == key)
             .cloned()
+            .or_else(|| crate::tasks::ticket(self, key))
+    }
+
+    /// True when the board has a Jira ticket with this key.
+    pub fn jira_ticket_exists(&self, key: &str) -> bool {
+        self.tickets.lock().unwrap().iter().any(|t| t.key == key)
+    }
+
+    /// True for a local task.
+    pub fn is_local(self: &Arc<Self>, key: &str) -> bool {
+        crate::tasks::is_local(self, key)
     }
 
     fn is_live(&self, key: &str) -> bool {
@@ -649,6 +673,9 @@ pub fn status_lane(status: &str, category: &str, cfg: &Config) -> String {
 /// The lane of a ticket. A lane label wins over the status, but not for a
 /// ticket that is done in Jira.
 pub fn lane_for(t: &Ticket, cfg: &Config) -> String {
+    if t.local {
+        return t.lane.clone();
+    }
     if t.status_category != "done"
         && let Some(l) = cfg.lanes.iter().find(|l| {
             !l.label.is_empty() && t.labels.iter().any(|x| x.eq_ignore_ascii_case(&l.label))
@@ -668,7 +695,8 @@ fn lane_name(cfg: &Config, id: &str) -> String {
 pub fn board_lane(t: &Ticket, run: Option<&Run>, cfg: &Config) -> String {
     match run {
         Some(r)
-            if !r.hold_lane.is_empty()
+            if !t.local
+                && !r.hold_lane.is_empty()
                 && t.status_category != "done"
                 && r.hold_status.eq_ignore_ascii_case(&t.status)
                 && cfg.lane(&r.hold_lane).is_some() =>
@@ -912,7 +940,7 @@ pub async fn sync(sh: &S) -> Result<()> {
                 .lock()
                 .unwrap()
                 .keys()
-                .filter(|k| !keys.contains(*k))
+                .filter(|k| !keys.contains(*k) && !sh.is_local(k))
                 .cloned()
                 .collect();
             for k in missing {
@@ -937,6 +965,10 @@ pub async fn sync(sh: &S) -> Result<()> {
 }
 
 async fn refresh_ticket(sh: &S, key: &str) {
+    if sh.is_local(key) {
+        sh.emit();
+        return;
+    }
     let Ok(jira) = sh.jira() else { return };
     if let Ok(t) = jira.issue(key).await {
         let mut list = sh.tickets.lock().unwrap();
@@ -966,12 +998,17 @@ struct Moved {
 /// Jira has no move to the lane. A pipeline move goes on: it still fixes the
 /// lane labels, and the caller holds the card in the lane on the board.
 async fn move_jira(sh: &S, key: &str, target: &str, pipeline: bool) -> Result<Moved> {
-    let jira = sh.jira()?;
     let cfg = sh.config();
     let lane = cfg
         .lane(target)
         .cloned()
         .ok_or_else(|| anyhow!("The board has no lane \"{target}\"."))?;
+    if sh.is_local(key) {
+        // A local task has no status: its lane is where it is.
+        crate::tasks::set_lane(sh, key, &lane.id)?;
+        return Ok(Moved { text: String::new(), problem: None });
+    }
+    let jira = sh.jira()?;
     let ticket = match sh.ticket(key) {
         Some(t) => t,
         None => jira.issue(key).await?,
@@ -1236,10 +1273,28 @@ If it is true, commit nothing and report `no_change` with the evidence.",
     out
 }
 
-pub async fn draft(sh: &S, key: &str) -> Result<Draft> {
+/// The ticket with its newest comments: from Jira, or from a local task.
+pub async fn ticket_and_comments(sh: &S, key: &str) -> Result<(Ticket, Vec<crate::jira::Comment>)> {
+    if let Some(t) = crate::tasks::ticket(sh, key) {
+        return Ok((t, crate::tasks::comments(sh, key, 5)));
+    }
     let jira = sh.jira()?;
     let ticket = jira.issue(key).await?;
     let comments = jira.comments(key, 5).await.unwrap_or_default();
+    Ok((ticket, comments))
+}
+
+/// Adds a comment to the ticket: in Jira, or on the local task.
+pub async fn add_note(sh: &S, key: &str, text: &str) -> Result<()> {
+    if sh.is_local(key) {
+        crate::tasks::add_comment(sh, key, text)?;
+        return Ok(());
+    }
+    sh.jira()?.add_comment(key, text).await
+}
+
+pub async fn draft(sh: &S, key: &str) -> Result<Draft> {
+    let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let branch = prompts::branch_name(&sh.config().git.branch_prefix, &ticket.key, &ticket.summary);
     Ok(Draft {
         prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
@@ -1338,8 +1393,10 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let _ = cfg.save();
         cfg.agents.coordinator.clone()
     };
+    // A local task has no project to match the repositories against.
     let (pkey, pname) = ticket
         .as_ref()
+        .filter(|t| !t.local)
         .map(|t| (t.project_key.clone(), t.project_name.clone()))
         .unwrap_or_default();
 
@@ -2053,9 +2110,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
-    let jira = sh.jira()?;
-    let ticket = jira.issue(key).await?;
-    let comments = jira.comments(key, 5).await.unwrap_or_default();
+    let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let impl_thread = run.impl_thread.clone().unwrap_or_default();
     let impl_branch = if impl_thread.branch.is_empty() {
         run.branch.clone()
@@ -2406,7 +2461,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     };
     let Some(lane) = target else { return };
     let from = arrive(sh, key, &lane.id).await;
-    if let Ok(jira) = sh.jira() {
+    if sh.jira().is_ok() || sh.is_local(key) {
         let impl_link = run.impl_thread.as_ref().map(|t| t.link.clone()).unwrap_or_default();
         let branch = run
             .impl_thread
@@ -2422,7 +2477,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             let qa_link = sh.get_run(key).and_then(|r| r.qa_thread.map(|t| t.link)).unwrap_or_default();
             prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
         };
-        if let Err(e) = jira.add_comment(key, &text).await {
+        if let Err(e) = add_note(sh, key, &text).await {
             sh.update(key, |r| {
                 r.event("error", "Could not add the Jira comment").detail = e.to_string();
             });
@@ -2742,10 +2797,10 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 )
                 .detail = mr.web_url.clone();
             });
-            if created && let Ok(jira) = sh.jira() {
+            if created && (sh.jira().is_ok() || sh.is_local(key)) {
                 let credit = if sh.config().git.attribution { " (Prompt Factory)" } else { "" };
                 let text = format!("Merge request{credit}: {}", mr.web_url);
-                if let Err(e) = jira.add_comment(key, &text).await {
+                if let Err(e) = add_note(sh, key, &text).await {
                     sh.update(key, |r| {
                         r.event("error", "Could not add the MR link to Jira").detail = e.to_string();
                     });
@@ -2918,7 +2973,8 @@ async fn adopt_thread_mrs(sh: &S, key: &str, mut prs: Vec<crate::t3::ThreadPr>) 
 /// per ticket (30 after a find).
 pub async fn discover_mrs(sh: &S) {
     let gl = sh.gitlab().ok();
-    let keys: Vec<String> = sh.tickets.lock().unwrap().iter().map(|t| t.key.clone()).collect();
+    let mut keys: Vec<String> = sh.tickets.lock().unwrap().iter().map(|t| t.key.clone()).collect();
+    keys.extend(crate::tasks::tickets(sh).into_iter().map(|t| t.key));
     let mut changed = false;
     for key in keys {
         let run = sh.get_run(&key);
@@ -3446,6 +3502,123 @@ pub fn start_loops(sh: S) {
     });
 }
 
+// ---------------------------------------------------------------- new tasks
+
+/// "Use without Jira": the board shows with no Jira connection.
+pub fn use_without_jira(sh: &S) -> Result<()> {
+    {
+        let mut cfg = sh.config.lock().unwrap();
+        cfg.tasks.without_jira = true;
+        cfg.save()?;
+    }
+    sh.emit();
+    Ok(())
+}
+
+/// Makes a Jira issue from the New task dialog and puts it on the board.
+/// Returns its key.
+/// A Jira issue that Prompt Factory made. `problem` tells what did not work
+/// after Jira made it (the assignee or the lane): the issue is there, so the
+/// user must not make it again.
+pub struct Made {
+    pub key: String,
+    pub problem: Option<String>,
+}
+
+pub async fn create_jira_issue(sh: &S, new: &crate::jira::NewIssue) -> Result<Made> {
+    if new.summary.trim().is_empty() {
+        bail!("Write a title.");
+    }
+    let jira = sh.jira()?;
+    let screen = jira.create_fields(&new.project, &new.issue_type).await?;
+    let me = sh.me.lock().unwrap().clone();
+    let key = jira.create_issue(new, &screen, me.as_ref()).await?;
+    let mut problems = Vec::new();
+    if new.assign_to_me
+        && !screen.on_screen.iter().any(|f| f == "assignee")
+        && let Some(m) = &me
+        && let Err(e) = jira.assign(&key, m).await
+    {
+        problems.push(format!("Jira did not assign it to you: {e}"));
+    }
+    refresh_ticket(sh, &key).await;
+    // The new issue starts in Jira's first status. Put it in the lane the user chose.
+    if !new.lane.is_empty()
+        && sh.config().lane(&new.lane).is_some()
+        && ticket_lane(sh, &key) != new.lane
+        && let Err(e) = move_to(sh, &key, &new.lane).await
+    {
+        problems.push(format!("It stays in {}: {e}", lane_name(&sh.config(), &ticket_lane(sh, &key))));
+    }
+    let problem = (!problems.is_empty()).then(|| problems.join(" "));
+    Ok(Made { key, problem })
+}
+
+/// Makes a Jira issue from a local task. The task becomes the Jira ticket: its
+/// agent run, its lane step log and its comments go with it, and the board
+/// puts it in the task's lane. Returns the new key.
+pub async fn task_to_jira(sh: &S, key: &str, new: &crate::jira::NewIssue) -> Result<Made> {
+    if sh.is_live(key) {
+        bail!("An agent is at work on {key}. Wait until it stops.");
+    }
+    let task = sh
+        .tasks
+        .lock()
+        .unwrap()
+        .tasks
+        .iter()
+        .find(|t| t.key == key)
+        .cloned()
+        .ok_or_else(|| anyhow!("There is no local task {key}."))?;
+    // The issue goes to the lane of the task.
+    let new = crate::jira::NewIssue { lane: task.lane.clone(), ..new.clone() };
+    let Made { key: new_key, problem } = create_jira_issue(sh, &new).await?;
+    let jira = sh.jira()?;
+    if !task.comments.is_empty() {
+        let text = std::iter::once(format!("Comments from {key} in Prompt Factory:"))
+            .chain(task.comments.iter().map(|c| {
+                // "2026-12-05T23:39:17Z" -> "2026-12-05 23:39 UTC"
+                let when = c.created.get(..16).map(|d| format!("{} UTC", d.replace('T', " "))).unwrap_or_default();
+                format!("{}, {when}:\n{}", c.author, c.body)
+            }))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let _ = jira.add_comment(&new_key, &text).await;
+    }
+    crate::tasks::take(sh, key)?;
+    {
+        let mut runs = sh.runs.lock().unwrap();
+        if let Some(mut r) = runs.remove(key) {
+            r.key = new_key.clone();
+            r.event("jira", format!("{key} is now the Jira ticket {new_key}"));
+            runs.insert(new_key.clone(), r);
+        }
+    }
+    sh.save_runs();
+    {
+        let mut log = sh.action_runs.lock().unwrap();
+        for a in log.iter_mut().filter(|a| a.key == key) {
+            a.key = new_key.clone();
+        }
+    }
+    actions::save_log(sh);
+    sh.found_mrs.lock().unwrap().remove(key);
+    sh.emit();
+    Ok(Made { key: new_key, problem })
+}
+
+/// Deletes a local task and its agent run.
+pub fn delete_task(sh: &S, key: &str) -> Result<()> {
+    if sh.is_live(key) {
+        bail!("An agent is at work on {key}. Stop it first.");
+    }
+    crate::tasks::delete(sh, key)?;
+    if sh.get_run(key).is_some() {
+        sh.remove_run(key);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3468,6 +3641,7 @@ mod tests {
             updated: String::new(),
             url: String::new(),
             description: String::new(),
+            ..Default::default()
         }
     }
 

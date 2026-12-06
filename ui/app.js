@@ -282,6 +282,7 @@ const ICONS = {
   tag: '<path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
   box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
@@ -677,7 +678,7 @@ function needsYouList() {
 }
 /** The window title shows the count: "(2) Prompt Factory". */
 function syncAttention() {
-  const n = snap?.connected ? needsYouList().length : 0;
+  const n = snap?.board ? needsYouList().length : 0;
   if (n === ui.lastAttention) return;
   const urgent = n > ui.lastAttention && ui.lastAttention >= 0;
   ui.lastAttention = n;
@@ -686,14 +687,15 @@ function syncAttention() {
 
 function render() {
   if (!snap) return;
-  const connected = snap.connected;
-  const loading = snap.starting && !connected;
+  // The board shows with Jira, or without it when the user chose that.
+  const onBoard = snap.board;
+  const loading = snap.starting && !onBoard;
   $("#loading-view").classList.toggle("hidden", !loading);
-  $("#connect-view").classList.toggle("hidden", connected || loading);
-  $("#board-view").classList.toggle("hidden", !connected);
+  $("#connect-view").classList.toggle("hidden", onBoard || loading);
+  $("#board-view").classList.toggle("hidden", !onBoard);
   if (loading) return;
   syncAttention();
-  if (!connected) return renderConnect();
+  if (!onBoard) return renderConnect();
   renderShell();
   if (!ui.drag) renderBoard();
   renderDrawer();
@@ -738,6 +740,14 @@ $("#connect-form").addEventListener("submit", async (e) => {
   } finally {
     btn.disabled = false;
     btn.textContent = "Connect";
+  }
+});
+
+$("#c-local").addEventListener("click", async () => {
+  try {
+    applySnapshot(await invoke("use_without_jira"));
+  } catch (err) {
+    toast("Could not open the board", err, "error");
   }
 });
 
@@ -1018,7 +1028,7 @@ function renderShell() {
       (projects.length < 2 ? "" : group(
         "Projects",
         0,
-        `<button class="sb-row ${ui.project === "all" ? "on" : ""}" data-project="all">${ic("kanban")}<span class="lbl">All tickets</span><span class="n">${count("all")}</span></button>` +
+        `<button class="sb-row ${ui.project === "all" ? "on" : ""}" data-project="all">${ic("kanban")}<span class="lbl">${snap.connected ? "All tickets" : "All tasks"}</span><span class="n">${count("all")}</span></button>` +
           projects
             .map(
               ([k, name]) =>
@@ -1046,7 +1056,7 @@ function renderShell() {
 
   // Top bar: where you are and what runs.
   const stats = ui.view === "stats";
-  const name = stats ? "Stats" : ui.project === "all" ? "All tickets" : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
+  const name = stats ? "Stats" : ui.project === "all" ? (snap.connected ? "All tickets" : "All tasks") : projects.find(([k]) => k === ui.project)?.[1] || ui.project;
   // Board and Stats: the sidebar marks the open view; the narrow top bar has one button that switches.
   document.querySelectorAll(".sb-views [data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === ui.view));
   const sw = $("#btn-view-compact");
@@ -1065,7 +1075,7 @@ function renderShell() {
       needs.length
         ? `<span class="tb-part"><span class="sep"></span><button class="tb-needs" data-needs="${esc(needs[0][0].key)}" title="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest." aria-label="${needs.length} need${needs.length === 1 ? "s" : ""} you. Open the ticket that waits longest.">${ic("help")}<span>${needs.length}<span class="tb-needs-txt"> need${needs.length === 1 ? "s" : ""} you</span></span></button></span>`
         : ""
-    }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : `${shown} ticket${shown === 1 ? "" : "s"} assigned to you`}</span></span>${
+    }<span class="tb-part tb-count${stats ? " hidden" : ""}"><span class="sep"></span><span class="meta">${narrowed ? `${shown} of ${inScope} tickets` : snap.connected ? `${shown} ticket${shown === 1 ? "" : "s"} assigned to you` : `${shown} task${shown === 1 ? "" : "s"}`}</span></span>${
       busy
         ? `<span class="tb-part"><span class="sep"></span><span class="meta live" title="${busy} agent${busy === 1 ? "" : "s"} at work">${spinner()}<span class="live-txt">${busy} agent${busy === 1 ? "" : "s"} at work</span></span></span>`
         : ""
@@ -1140,10 +1150,12 @@ function renderFilters() {
   const bar = $("#filterbar");
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
   const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
-  const chips = FILTERS.map((def, i) => {
+  // With no Jira, the filters of the Jira query do nothing.
+  const defs = snap.connected ? FILTERS : FILTERS.filter((d) => !d.jira);
+  const chips = defs.map((def, i) => {
     const open = ui.filterOpen === def.id;
     // A thin rule between the Jira query filters and the board filters.
-    const div = i > 0 && FILTERS[i - 1].jira && !def.jira ? `<span class="fb-div" aria-hidden="true"></span>` : "";
+    const div = i > 0 && defs[i - 1].jira && !def.jira ? `<span class="fb-div" aria-hidden="true"></span>` : "";
     return div + chipHtml(def, f, open);
   }).join("");
   const n = filterCount(f) + (ui.search ? 1 : 0);
@@ -1152,7 +1164,8 @@ function renderFilters() {
   // and sync problems show in the banner over the board.
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
   const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
-  setHtml(bar, `${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${sync}`);
+  const add = `<button class="btn primary xs fb-new" data-new-task title="New task (N)">${ic("plus")}<span class="fb-text">New task</span></button>`;
+  setHtml(bar, `${add}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
   const menu = ui.filterOpen && bar.querySelector(".fmenu");
   placeFilterMenu(menu);
   if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
@@ -1253,6 +1266,7 @@ function clearAll() {
 
 $("#filterbar").addEventListener("click", (e) => {
   if (e.target.closest("#btn-sync")) return syncNow();
+  if (e.target.closest("[data-new-task]")) return openTaskDialog();
   const f = boardFilter();
   if (e.target.closest("[data-filter-clear]")) return clearAll();
   const menu = e.target.closest(".fmenu");
@@ -1497,7 +1511,9 @@ function renderBoard() {
     let empty = "";
     if (!list.length) {
       const [icon, text] =
-        c.id === "todo" && !snap.tickets.length
+        c.id === lanes()[0]?.id && !snap.tickets.length && !snap.connected
+          ? ["plus", "No tasks yet. Click New task, or press N."]
+          : c.id === "todo" && !snap.tickets.length
           ? ["search", "No tickets match the board query"]
           : hasStep(c, "startAgent")
             ? ["play", "Drag a ticket here to start an agent"]
@@ -1510,7 +1526,7 @@ function renderBoard() {
     const item = (act, icon, label, danger = false) =>
       `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
     const menu = open
-      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}<div class="sep"></div>${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${BUILTIN_LANES.has(c.id) ? "" : `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}`}</div>`
       : "";
@@ -1590,7 +1606,7 @@ function cardHtml(t) {
   const needs = r && NEEDS_YOU.has(r.phase);
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
-    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${prioIcon(t.priority)}</div>
+    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
   </article>`;
@@ -1685,6 +1701,7 @@ async function laneAction(act, id) {
   const i = list.findIndex((l) => l.id === id);
   if (i < 0) return;
   if (act === "edit") return openSettings("board", { lane: id });
+  if (act === "new-task") return openTaskDialog({ lane: id });
   if (act === "left" || act === "right") {
     const j = act === "left" ? i - 1 : i + 1;
     if (j < 0 || j >= list.length) return;
@@ -2050,7 +2067,9 @@ function renderDrawer() {
   const menu = menuItems(t, r);
   if (!menu.length) ui.menuOpen = false;
   const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
-  const links = [link(t.url, "ticket", "Jira")];
+  const links = t.local
+    ? [`<span class="tag-local" title="Only Prompt Factory has this task">Local task</span>`, ...(snap.connected ? [`<button class="btn ghost xs" data-act="to-jira">${ic("upload")}Create in Jira</button>`] : [])]
+    : [link(t.url, "ticket", "Jira")];
   if (r?.environmentId) {
     // Remote runs: the threads that do the work are there; the ones here coordinate.
     if (r.remoteImplThread?.link) links.push(link(r.remoteImplThread.link, "thread", "Agent thread"));
@@ -2080,7 +2099,7 @@ function renderDrawer() {
     .join("");
 
   setHtml($("#drawer-head"), `
-    <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button><span class="badge outline" title="Jira status">${esc(t.status)}</span>
+    <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button><span class="badge outline" title="${t.local ? "Lane" : "Jira status"}">${esc(t.status)}</span>
       <span class="spacer"></span>
       ${
         menu.length
@@ -2405,7 +2424,13 @@ function menuItems(t, r) {
     items.push({ head: "Run an action" });
     for (const a of own) items.push({ act: `run-action:${a.id}`, icon: KINDS[a.kind]?.icon || "zap", label: a.name, compact: true });
   }
+  if (t.local) {
+    items.push({ head: "Task" });
+    items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
+    if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
+  }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
+  if (t.local && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
   return items;
 }
 
@@ -2515,12 +2540,12 @@ function ticketTab(t, r) {
   const copyBtn = (text, what) => `<button class="btn ghost-muted xs icon-xs" data-copy="${esc(text)}" data-copy-what="${what}" aria-label="${what.replace(" copied", "")}: copy">${ic("copy")}</button>`;
   const branch = r ? r.implThread?.branch || r.branch : "";
   return `<dl class="kv">
-      <dt>Status</dt><dd>${esc(t.status)}</dd>
+      <dt>${t.local ? "Lane" : "Status"}</dt><dd>${esc(t.status)}</dd>
       <dt>Priority</dt><dd>${esc(t.priority || "—")}</dd>
-      <dt>Project</dt><dd>${esc(t.projectName || t.projectKey)}</dd>
+      <dt>Project</dt><dd>${t.local ? 'Local task <span class="aside">· only in Prompt Factory</span>' : esc(t.projectName || t.projectKey)}</dd>
       ${(t.components || []).length ? `<dt>Components</dt><dd>${badges(t.components)}</dd>` : ""}
       ${t.labels.length ? `<dt>Labels</dt><dd>${badges(t.labels)}</dd>` : ""}
-      <dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>
+      ${t.local ? "" : `<dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>`}
       ${t.created ? `<dt>Created</dt><dd><time datetime="${esc(t.created)}">${day(t.created)}</time> <span class="aside">· ${since(t.created)}</span></dd>` : ""}
       <dt>Updated</dt><dd><time datetime="${esc(t.updated)}">${day(t.updated)}</time></dd>
       ${
@@ -2662,7 +2687,7 @@ function forwardBlock(r) {
 }
 
 function commentHtml(t, r, c, atts) {
-  const mine = !!snap.me?.accountId && c.authorId === snap.me.accountId;
+  const mine = c.authorId === "local:me" || (!!snap.me?.accountId && c.authorId === snap.me.accountId);
   const edited = c.updated && c.updated.slice(0, 19) !== c.created.slice(0, 19);
   const btn = (act, icon, label, { text = true, extra = "" } = {}) =>
     `<button class="btn ghost-muted xs ${text ? "" : "icon-xs"}" data-cmt="${act}" ${text ? "" : `aria-label="${label}" title="${label}"`} ${extra}>${ic(icon)}${text ? label : ""}</button>`;
@@ -2675,10 +2700,10 @@ function commentHtml(t, r, c, atts) {
     }Send to agent</button>`;
   } else agentBtn = btn("start", "play", "Start agent with this");
   return `<article class="cmt" data-cid="${esc(c.id)}">
-    <div class="cmt-h">${mine ? '<span class="avatar me" aria-hidden="true"></span>' : `<span class="avatar">${esc(initials(c.author || "?"))}</span>`}<b>${esc(c.author || "Unknown")}</b>${mine ? '<span class="badge">You</span>' : ""}
+    <div class="cmt-h">${mine ? '<span class="avatar me" aria-hidden="true"></span>' : `<span class="avatar">${esc(initials(c.author || "?"))}</span>`}<b>${esc(c.author || "Unknown")}</b>${mine && c.author !== "You" ? '<span class="badge">You</span>' : ""}
       <span class="when">${clock(c.created)}${edited ? " · edited" : ""}</span></div>
     <div class="cmt-body rich">${richHtml(c.body, atts)}</div>
-    <div class="cmt-acts">${btn("reply", "reply", "Reply")}${agentBtn}<span class="spacer"></span>${btn("copy", "copy", "Copy the comment", { text: false })}${btn("open", "external", "Open in Jira", { text: false })}${
+    <div class="cmt-acts">${t.local ? "" : btn("reply", "reply", "Reply")}${agentBtn}<span class="spacer"></span>${btn("copy", "copy", "Copy the comment", { text: false })}${t.local ? "" : btn("open", "external", "Open in Jira", { text: false })}${
       mine ? btn("delete", "trash", "Delete the comment", { text: false, extra: 'data-danger="1"' }) : ""
     }</div>
   </article>`;
@@ -2689,12 +2714,12 @@ function commentsTab(t, r) {
   if (!d?.data) {
     if (d?.error)
       return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the comments</b>${esc(d.error)}<div><button class="btn outline xs" data-details-retry>Try again</button></div></div></div>`;
-    return `<div class="loading">${spinner()}Reading comments from Jira…</div>`;
+    return `<div class="loading">${spinner()}${t.local ? "Reading comments…" : "Reading comments from Jira…"}</div>`;
   }
   const list = d.data.comments;
   const head = `<div class="cmt-top"><span>${list.length ? `${list.length} comment${list.length === 1 ? "" : "s"}` : "No comments yet"}</span><span class="spacer"></span>
-    <button class="btn ghost-muted xs" data-details-retry title="Read the comments again from Jira" ${d.loading ? "disabled" : ""}>${d.loading ? spinner() : ic("refresh")}Refresh</button></div>`;
-  if (!list.length) return `${head}<div class="empty-note">Write the first comment below. It posts to Jira as you.</div>`;
+    <button class="btn ghost-muted xs" data-details-retry title="${t.local ? "Read the comments again" : "Read the comments again from Jira"}" ${d.loading ? "disabled" : ""}>${d.loading ? spinner() : ic("refresh")}Refresh</button></div>`;
+  if (!list.length) return `${head}<div class="empty-note">${t.local ? "Write the first comment below. Only Prompt Factory keeps it." : "Write the first comment below. It posts to Jira as you."}</div>`;
   return `${head}<div class="cmts">${list.map((c) => commentHtml(t, r, c, d.data.attachments)).join("")}</div>`;
 }
 
@@ -2713,10 +2738,11 @@ function renderJiraComposer(t) {
       ? `${ic("reply")}<span>Reply to <b>${esc(rt.author)}</b>${rt.authorId ? ". Jira tells them." : ""}</span><button class="btn ghost-muted icon-xs" data-reply-cancel aria-label="Cancel the reply" title="Cancel the reply">${ic("x")}</button>`
       : ""
   );
+  $("#jc-hint").textContent = t.local ? "Only Prompt Factory keeps it. Ctrl+Enter sends." : "Posts to Jira as you. Ctrl+Enter sends.";
   const box = $("#jc-text");
   if (!box.dataset.sending) {
-    box.placeholder = rt ? `Reply to ${rt.author}…` : "Comment in Jira…";
-    box.setAttribute("aria-label", rt ? `Reply to ${rt.author} in Jira` : "Comment in Jira");
+    box.placeholder = rt ? `Reply to ${rt.author}…` : t.local ? "Comment…" : "Comment in Jira…";
+    box.setAttribute("aria-label", rt ? `Reply to ${rt.author} in Jira` : t.local ? "Comment" : "Comment in Jira");
   }
   $("#jc-send").disabled = !box.value.trim() || !!box.dataset.sending;
 }
@@ -3070,12 +3096,14 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (what === "copy-questions") return copyText(questionsText(v), "Questions copied");
     const yes = await confirmDialog({
       title: `Ask the questions in ${key}?`,
-      text: `Prompt Factory adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
+      text: ticket(key)?.local
+        ? `Prompt Factory adds a comment to the task with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here.`
+        : `Prompt Factory adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
       ok: "Add the comment",
     });
     if (!yes) return;
     return act(() => invoke("add_comment", { key, text: questionsText(v), replyTo: null }).then(() => invoke("get_state")), {
-      ok: `${key}: questions added to Jira`,
+      ok: ticket(key)?.local ? `${key}: questions added as a comment` : `${key}: questions added to Jira`,
       err: "Could not add the comment",
     });
   }
@@ -3112,6 +3140,9 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (!yes) return;
   }
   if (what === "tab-mr") return showTab("mr");
+  if (what === "edit-task") return openTaskDialog({ edit: key });
+  if (what === "to-jira") return openTaskDialog({ toJira: key });
+  if (what === "delete-task") return deleteTask(key);
   if (what === "forget") {
     const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Prompt Factory stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
     if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
@@ -3437,7 +3468,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     <div class="mh sep"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div><button class="btn ghost-muted icon-sm" id="d-close" aria-label="Close">${ic("x")}</button></div>
     <div class="mb" id="d-body"><div class="loading">${spinner()}Reading the ticket and T3 Code…</div></div>
     <div id="d-error" class="alert error mf-alert hidden" role="alert"></div>
-    <div class="mf"><span class="note" id="d-note">Jira moves to In Progress when the agent starts.</span><span class="spacer"></span>
+    <div class="mf"><span class="note" id="d-note">${t.local ? "The task moves to In Progress when the agent starts." : "Jira moves to In Progress when the agent starts."}</span><span class="spacer"></span>
       <button class="btn ghost" id="d-cancel">Cancel</button><button class="btn primary" id="d-start" disabled>${ic("play")}Start agent</button></div>`,
     { guard: () => dirty() }
   );
@@ -3629,7 +3660,9 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     startBtn.disabled = !!block || startBtn.dataset.busy === "1";
     $("#d-note", modal).textContent = reading
       ? "If you start now, the agent uses the harness that is selected now."
-      : "Jira moves to In Progress when the agent starts.";
+      : t.local
+        ? "The task moves to In Progress when the agent starts."
+        : "Jira moves to In Progress when the agent starts.";
   }
 
   const sel = $("#d-project", modal);
@@ -4033,18 +4066,52 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     } else if (name === "appearance") {
       await showAppearance();
     } else if (name === "jira") {
-      main.innerHTML = `
+      cfg.tasks ||= { keyPrefix: "PF", withoutJira: false };
+      const local = `<div><h3>Local tasks</h3><p class="d">Tasks that only Prompt Factory has. Agents, QA and merge requests work on them the same as on Jira tickets.</p>
+          <div class="field"><label for="s-prefix">Key of new tasks</label><input class="input mono" id="s-prefix" value="${esc(cfg.tasks.keyPrefix || "PF")}" maxlength="10" spellcheck="false" style="max-width:140px">
+          <p class="help">New tasks get this key and a number: ${esc((cfg.tasks.keyPrefix || "PF").toUpperCase())}-1, ${esc((cfg.tasks.keyPrefix || "PF").toUpperCase())}-2. Agents use the key in branch names. Letters and digits only.</p></div></div>`;
+      if (snap.connected) {
+        main.innerHTML = `
         <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
           <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button></div>
         <div class="field"><label>Board query (JQL)</label><textarea class="input mono" id="s-jql" rows="3" spellcheck="false">${esc(cfg.jql)}</textarea>
-          <p class="help"><code>currentUser()</code> is the owner of the token.</p></div>`;
-      $("#s-jql", main).addEventListener("input", (e) => (cfg.jql = e.target.value));
-      $("#s-disconnect", main).onclick = async () => {
-        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs and their threads stay.", ok: "Disconnect", danger: true }))) return;
-        closeModal(true);
-        connectFilled = false;
-        applySnapshot(await invoke("disconnect_jira"));
-      };
+          <p class="help"><code>currentUser()</code> is the owner of the token.</p></div>${local}`;
+        $("#s-jql", main).addEventListener("input", (e) => (cfg.jql = e.target.value));
+        $("#s-disconnect", main).onclick = async () => {
+          if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs, their threads and your local tasks stay.", ok: "Disconnect", danger: true }))) return;
+          closeModal(true);
+          connectFilled = false;
+          applySnapshot(await invoke("disconnect_jira"));
+        };
+      } else {
+        main.innerHTML = `
+        <div><h3>Connection</h3><p class="d">Jira is not connected. The board shows your local tasks. Connect Jira to see the tickets assigned to you and to create tasks in Jira.</p></div>
+        <div class="field"><label for="s-site">Jira site</label><input class="input" id="s-site" placeholder="https://your-team.atlassian.net" value="${esc(cfg.jira.site || "")}" spellcheck="false"></div>
+        <div class="field"><label for="s-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label><input class="input" id="s-email" placeholder="you@company.com" value="${esc(cfg.jira.email || "")}" spellcheck="false"></div>
+        <div class="field"><label for="s-token">API token</label><input class="input" id="s-token" type="password" placeholder="Paste the token" spellcheck="false"></div>
+        <div id="s-jerr" class="alert error hidden" role="alert"></div>
+        <div><button class="btn primary sm" id="s-connect">Connect</button></div>${local}`;
+        $("#s-connect", main).onclick = async (e) => {
+          const b = e.currentTarget;
+          const box = $("#s-jerr", main);
+          box.classList.add("hidden");
+          b.disabled = true;
+          b.innerHTML = `${spinner()}Connecting…`;
+          try {
+            const s2 = await invoke("connect_jira", { site: $("#s-site", main).value, email: $("#s-email", main).value, token: $("#s-token", main).value });
+            applySnapshot(s2);
+            toast(`Connected as ${s2.me?.displayName || "you"}`, `${s2.tickets.filter((t) => !t.local).length} Jira tickets on the board.`, "good");
+            cfg.jira = structuredClone(s2.config.jira);
+            show("jira");
+          } catch (err) {
+            box.textContent = String(err);
+            box.classList.remove("hidden");
+            b.disabled = false;
+            b.textContent = "Connect";
+          }
+        };
+      }
+      $("#s-prefix", main).addEventListener("input", (e) => (cfg.tasks.keyPrefix = e.target.value.replace(/[^A-Za-z0-9]/g, "")));
     } else if (name === "agents") {
       main.innerHTML = `<div><h3>Implementation agent</h3><p class="d">The default in the start dialog.</p><div id="s-impl"></div></div>
         <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
@@ -4089,7 +4156,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     main.innerHTML = `<div class="loading">${spinner()}Reading statuses from Jira…</div>`;
     let err = "";
     try {
-      statuses = statuses || (await invoke("jira_statuses"));
+      // With no Jira there are no statuses: lanes hold local tasks only.
+      statuses = statuses || (snap.connected ? await invoke("jira_statuses") : []);
     } catch (e) {
       err = String(e);
       statuses = [];

@@ -347,6 +347,15 @@ I can send you more messages about this ticket (answers, QA findings, other requ
 if that thread waits on a pending request, answer it with `t3_pending_request` action \"respond\"; else send it with `t3_thread_send` \
 (environmentId, threadId, the message, and the output schema that my message gives, or else the one below). Then do steps 3 and 4 again.\n";
 
+/// The project part of "match the repositories against …". A local task has no project.
+fn match_on(project_key: &str, project_name: &str) -> String {
+    if project_key.is_empty() {
+        String::new()
+    } else {
+        format!("the Jira project ({project_key}, \"{project_name}\"), ")
+    }
+}
+
 /// First message for a coordinator that runs the developer agent in a linked environment.
 pub fn remote_implement(
     r: &Remote,
@@ -356,12 +365,13 @@ pub fn remote_implement(
     message: &str,
 ) -> String {
     let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
+    let match_on = match_on(project_key, project_name);
     format!(
-        "You are a coordinator. The work on Jira ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
+        "You are a coordinator. The work on ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
 Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
 ## Steps\n\
-1. Find the repository there: call `t3_project_list` with the environmentId. Match the projects against the Jira project ({project_key}, \"{project_name}\") \
-and the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.\n\
+1. Find the repository there: call `t3_project_list` with the environmentId. Match the projects against {match_on}\
+the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.\n\
 2. Start the developer agent there with `t3_thread_launch`:\n\
    - `environmentId`: \"{env}\", `projectId`: the project, `title`: \"{title}\"\n\
    - `modelSelection`: {model}.\n\
@@ -388,7 +398,7 @@ pub fn remote_qa(
 ) -> String {
     let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
     format!(
-        "You are a coordinator. QA for Jira ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
+        "You are a coordinator. QA for ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
 Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
 ## Steps\n\
 1. The repository there is the T3 project `{project_id}`.\n\
@@ -475,7 +485,7 @@ If no project is a clear match, use the first one and say so in `summary`."
         format!("The repository there is the T3 project `{project_id}`.")
     };
     format!(
-        "You are a coordinator. A task for Jira ticket {key} runs on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
+        "You are a coordinator. A task for ticket {key} runs on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
 Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
 ## Steps\n\
 1. {project}\n\
@@ -525,8 +535,13 @@ Output schema:\n```json\n{}\n```\n\nMessage:\n-----\n{ask}\n-----\n",
 
 fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
     let mut s = String::new();
-    s.push_str(&format!("Jira ticket: {} - {}\n", t.key, t.summary));
-    s.push_str(&format!("Link: {}\n", t.url));
+    if t.local {
+        s.push_str(&format!("Task: {} - {}\n", t.key, t.summary));
+        s.push_str("A local task: it is in Prompt Factory only, not in Jira.\n");
+    } else {
+        s.push_str(&format!("Jira ticket: {} - {}\n", t.key, t.summary));
+        s.push_str(&format!("Link: {}\n", t.url));
+    }
     let mut meta = vec![];
     if !t.issue_type.is_empty() {
         meta.push(format!("Type: {}", t.issue_type));
@@ -534,7 +549,7 @@ fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
     if !t.priority.is_empty() {
         meta.push(format!("Priority: {}", t.priority));
     }
-    if !t.project_name.is_empty() {
+    if !t.project_name.is_empty() && !t.local {
         meta.push(format!("Project: {}", t.project_name));
     }
     if !meta.is_empty() {
@@ -573,7 +588,7 @@ fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
 
 /// Default template for the implementation agent's first message.
 pub const DEFAULT_IMPLEMENT: &str = "\
-Implement this Jira ticket.
+Implement this ticket.
 
 {{ticket}}
 
@@ -586,7 +601,7 @@ Implement this Jira ticket.
 
 /// Default template for the QA agent's message.
 pub const DEFAULT_QA: &str = "\
-You are the QA reviewer for a Jira ticket. Another agent implemented it.
+You are the QA reviewer for a ticket. Another agent implemented it.
 
 {{ticket}}
 
@@ -757,11 +772,12 @@ pub fn workflow_find_repo(
     branch: &str,
     attribution: bool,
 ) -> String {
+    let match_on = match_on(project_key, project_name);
     format!(
         "\n## Find the repository\n\
 You start in an empty scratch folder. The ticket does not say which repository it belongs to, so find it:\n\
 1. Call `t3_project_list` to see the repositories in T3 Code. Look at their names, README files, git remotes and code.\n\
-2. Match them against the Jira project ({project_key}, \"{project_name}\"), the words in the ticket, and any code, files or services the ticket names.\n\
+2. Match them against {match_on}the words in the ticket, and any code, files or services the ticket names.\n\
 3. If no repository is a clear match, do not guess. Report `needs_input` and name your best candidates in the question.\n\n\
 ## Branch, commits and report\n\
 - Do not change the repository's main checkout. Make a new git worktree inside your scratch folder, on a new branch `{branch}`:\n\
@@ -1010,10 +1026,10 @@ pub fn answer_message(text: &str) -> String {
     )
 }
 
-/// A Jira comment the user sends to the implementation agent as more work.
+/// A comment (Jira, or on a local task) the user sends to the implementation agent as more work.
 pub fn comment_message(key: &str, author: &str, text: &str) -> String {
     format!(
-        "New comment on {key} in Jira, from {author}:\n\n{}\n\n\
+        "New comment on {key}, from {author}:\n\n{}\n\n\
 Act on it if it asks for a change to your work: make the change on the same branch and commit it. \
 If it needs no change, say why. If it is not clear, ask with `needs_input`. \
 (When you finish, report the result in the required output.)",
@@ -1175,7 +1191,7 @@ mod tests {
     #[test]
     fn comment_is_quoted() {
         let m = comment_message("PAY-1", "Sam Lee", "Use a 2s delay.\nNot 5s.");
-        assert!(m.starts_with("New comment on PAY-1 in Jira, from Sam Lee:\n\n> Use a 2s delay.\n> Not 5s.\n\n"));
+        assert!(m.starts_with("New comment on PAY-1, from Sam Lee:\n\n> Use a 2s delay.\n> Not 5s.\n\n"));
         assert!(m.ends_with("required output.)"));
     }
 
@@ -1212,6 +1228,17 @@ mod tests {
         assert!(harnesses_scout("env-1", "work-box").contains(r#"`environmentId: "env-1"`"#));
     }
 
+    #[test]
+    fn local_task_has_no_jira_link_and_no_project_to_match() {
+        let t = Ticket { key: "PF-2".into(), summary: "Add a switch".into(), local: true, project_key: "PF".into(), project_name: "Prompt Factory".into(), ..ticket() };
+        let d = implement_brief(&t, &[], "");
+        assert!(d.contains("Task: PF-2 - Add a switch\nA local task"));
+        assert!(!d.contains("Link:") && !d.contains("Project: Prompt Factory"));
+        let w = workflow_find_repo("PF-2", "", "", "factory/pf-2", false);
+        assert!(w.contains("2. Match them against the words in the ticket"));
+        assert!(workflow_find_repo("PAY-7", "PAY", "Payments", "b", false).contains("the Jira project (PAY, \"Payments\"), the words"));
+    }
+
     fn ticket() -> Ticket {
         Ticket {
             key: "PAY-7".into(),
@@ -1229,6 +1256,7 @@ mod tests {
             updated: String::new(),
             url: "https://acme.atlassian.net/browse/PAY-7".into(),
             description: "Retry 3 times.".into(),
+            ..Default::default()
         }
     }
 
@@ -1262,7 +1290,7 @@ mod tests {
         let t = ticket();
         // Default template: the same text as before templates.
         let d = implement_brief(&t, &[], "");
-        assert!(d.starts_with("Implement this Jira ticket.\n\nJira ticket: PAY-7 - Retry webhooks\n"));
+        assert!(d.starts_with("Implement this ticket.\n\nJira ticket: PAY-7 - Retry webhooks\n"));
         assert!(d.contains("## How to work\n- Read the related code first."));
         // A custom template without the ticket: the ticket goes at the end.
         let c = implement_brief(&t, &[], "Fix {{key}} ({{labels}}). Use TDD.");

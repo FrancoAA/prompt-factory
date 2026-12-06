@@ -477,6 +477,32 @@ pub struct Config {
     pub prompts: PromptTemplates,
     /// Settings → Appearance.
     pub appearance: Appearance,
+    /// Local tasks: tasks that live only in Prompt Factory.
+    pub tasks: TaskSettings,
+}
+
+/// Local tasks (see tasks.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskSettings {
+    /// The key of a new local task is this prefix and a number: PF-1, PF-2.
+    pub key_prefix: String,
+    /// The user chose "Use without Jira": the board shows with no Jira connection.
+    pub without_jira: bool,
+}
+
+impl Default for TaskSettings {
+    fn default() -> Self {
+        Self { key_prefix: "PF".into(), without_jira: false }
+    }
+}
+
+impl TaskSettings {
+    /// The prefix in capitals with only letters and digits; "PF" when that is empty.
+    pub fn prefix(&self) -> String {
+        let p: String = self.key_prefix.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        if p.is_empty() || !p.starts_with(|c: char| c.is_ascii_alphabetic()) { "PF".into() } else { p }
+    }
 }
 
 /// The user's prompt templates. Empty means Prompt Factory's default, so a better
@@ -510,6 +536,7 @@ impl Default for Config {
             remote_agents: BTreeMap::new(),
             prompts: PromptTemplates::default(),
             appearance: Appearance::default(),
+            tasks: TaskSettings::default(),
         }
     }
 }
