@@ -44,15 +44,17 @@ A ticket waits for you when its agent asks a question or an approval, when QA fa
 Autopilot does steps that otherwise wait for you. It is off until you turn it on in **Settings → Autopilot**. Choose a preset, then change the settings you want:
 
 - **Assist** (the default): you start each ticket. Nothing changes.
-- **Supervised**: Autopilot starts tickets, tries a failed run again 2 times, and moves a card to a lane such as **Blocked** when QA fails its last round. You answer the questions and merge.
+- **Supervised**: Autopilot starts tickets, tries a failed run again 2 times, moves a card to a lane such as **Blocked** when QA fails its last round, and sends failed pipelines and merge conflicts to the developer agent. You answer the questions and merge.
 
 What Autopilot can do:
 
 - **Pick up tickets.** When an agent slot is free, Autopilot starts the next ticket of a lane (default: the first lane). It skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. Rules choose the tickets: **Only tickets with** (default: the label `agent-ok`) and **Never tickets with** (default: the label `no-agent`). A rule is a label, a type, a priority, a component or a project. Rules of one field are alternatives; rules of different fields must all match. The order is priority, then oldest (or oldest first). Autopilot takes only a ticket that never had a run. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane.
 - **Try a failed run again.** Only when T3 Code or its CLI failed (for example, T3 Code stopped), not when the agent's work failed. Set the number of tries (0 to 5) and the wait between them. The card keeps its whole timeline.
 - **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
+- **Fix a failed pipeline.** When the work is done (QA passed, or the agent finished with QA off) and the pipeline of its merge request fails, Autopilot does what **Fix the pipeline** does: it sends the failed jobs and the end of their logs to the developer agent. It sends each failed pipeline once, and at most the number of times you set (default 2) for a ticket. Then it stops and says so on the card and in the log. Needs GitLab (Settings → GitLab).
+- **Fix merge conflicts.** Autopilot does what **Fix the conflicts** does: the developer agent rebases onto the target branch and fixes the conflicts. At most 2 times for a ticket. When a merge request has conflicts and a failed pipeline, the conflicts come first, because the rebase starts a new pipeline.
 
-Limits stop new starts and tries. Agents that work continue:
+Limits stop new starts, tries and fixes. Agents that work continue:
 
 - **Agents at the same time** (default 3). Agents that you start count too.
 - **Daily budget** in dollars, with the prices of the Stats page (0: no budget).

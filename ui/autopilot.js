@@ -6,8 +6,8 @@ const apUi = { open: false };
 
 /** What each preset switches on. The other settings stay as they are. */
 const AP_PRESETS = {
-  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0 },
-  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2 },
+  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false },
+  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true },
 };
 
 /** A lane for cards that QA failed: a lane named like "Blocked" that starts nothing. */
@@ -23,6 +23,8 @@ function apApplyPreset(cfg, name) {
   ap.preset = name;
   ap.pickUp = p.pickUp;
   ap.retries = p.retries;
+  ap.fixPipeline = p.fixPipeline;
+  ap.fixConflicts = p.fixConflicts;
   if (p.qaFail === "lane") {
     ap.qaFailLane = cfg.lanes.some((l) => l.id === ap.qaFailLane) ? ap.qaFailLane : apGuessLane(cfg);
     ap.qaFail = ap.qaFailLane ? "lane" : "stop";
@@ -38,12 +40,14 @@ function apChanges(cfg) {
   if (ap.qaFail !== p.qaFail) out.push(ap.qaFail === "lane" ? "moves cards after failed QA" : "does not move cards after failed QA");
   if ((ap.retries > 0) !== (p.retries > 0)) out.push(ap.retries > 0 ? "tries failed runs again" : "does not try failed runs again");
   else if (ap.retries !== p.retries) out.push(`tries ${ap.retries} time${ap.retries === 1 ? "" : "s"}, not ${p.retries}`);
+  if (!!ap.fixPipeline !== p.fixPipeline) out.push(ap.fixPipeline ? "fixes failed pipelines" : "does not fix failed pipelines");
+  if (!!ap.fixConflicts !== p.fixConflicts) out.push(ap.fixConflicts ? "fixes merge conflicts" : "does not fix merge conflicts");
   return out;
 }
 
 // ------------------------------------------------------------ top bar
 
-const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"] };
+const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"] };
 
 function apPillHtml(st, ap) {
   const agents = `<span class="dim">· ${st.working} of ${st.maxAgents} agent${st.maxAgents === 1 ? "" : "s"}</span>`;
@@ -338,6 +342,21 @@ function showAutopilotPage(main, cfg, changed) {
           ${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is on the Board page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
           ${ap.qaFail === "lane" ? row("Lane", cfg.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Board page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}
           ${row("A run fails", "When T3 Code or its CLI failed, for example T3 Code stopped. A failure of the agent's work is not tried again.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
+        </div>
+      </div>
+      <div class="ap-sec"><h3>Merge requests</h3>
+        ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}Autopilot reads the pipeline and the conflicts from GitLab. Connect GitLab in Settings → GitLab.</p>`}
+        <div class="ap-rows">
+          ${row(
+            "Fix a failed pipeline",
+            "When the work is done and the pipeline of its merge request fails, Autopilot sends the failed jobs and the end of their logs to the developer agent. QA does not run again.",
+            `<div class="ap-inl">${ap.fixPipeline ? `Up to ${num("pipelineTries", ap.pipelineTries, 1, 5, "Pipeline fixes for one ticket")} times` : ""}${sw("fixPipeline", ap.fixPipeline, "Fix a failed pipeline")}</div>`
+          )}
+          ${row(
+            "Fix merge conflicts",
+            "Autopilot asks the developer agent to rebase onto the target branch and fix the conflicts. At most 2 times for a ticket.",
+            sw("fixConflicts", ap.fixConflicts, "Fix merge conflicts")
+          )}
         </div>
       </div>
       <div class="ap-sec"><h3>Limits</h3>

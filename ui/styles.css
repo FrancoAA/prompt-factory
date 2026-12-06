@@ -1640,3 +1640,5 @@ button.ap-chip.add:hover { color: var(--text); border-color: var(--icon-muted); 
   .ap-row { grid-template-columns: minmax(0, 1fr); }
   .ap-ctl, .ap-inl, .ap-chips { justify-content: flex-start; }
 }
+.ap-note { display: flex; gap: 6px; align-items: center; margin: 4px 0 2px; }
+.ap-note svg.i { width: 13px; height: 13px; flex: none; color: var(--icon-muted); }

@@ -3,6 +3,8 @@
 //! - It starts the next ticket of a lane when an agent slot is free.
 //! - It tries a run again when T3 Code or its CLI failed (not the agent).
 //! - It moves a card to a lane when QA failed the last round.
+//! - It sends a failed pipeline or merge conflicts of the run's merge request
+//!   to the developer agent.
 //!
 //! Limits: agents at the same time, a daily budget and working hours stop new
 //! starts and tries. A pause in the top bar stops everything. Each step goes on
@@ -319,7 +321,7 @@ async fn count_spent(sh: &S) {
 #[serde(rename_all = "camelCase", default)]
 pub struct LogEntry {
     pub at: String,
-    /// start | retry | move | error | pause
+    /// start | retry | move | fix | stop | error | pause
     pub kind: String,
     pub key: String,
     pub text: String,
@@ -395,6 +397,23 @@ pub async fn tick(sh: &S) {
                 continue;
             }
             try_again(sh, r).await;
+        }
+    }
+
+    // Merge request fixes: before new starts, so that work ends first.
+    if ap.fix_pipeline || ap.fix_conflicts {
+        for r in snap.runs.values() {
+            let fix = mr_fix(&ap, r);
+            if fix == MrFix::None {
+                continue;
+            }
+            let gives_up = matches!(fix, MrFix::StopPipeline | MrFix::StopConflicts);
+            if !gives_up && gate(&ap, t3, working, spent_today(), now) != Gate::Open {
+                continue;
+            }
+            if fix_mr(sh, &ap, r, fix).await {
+                working += 1;
+            }
         }
     }
 
@@ -540,6 +559,118 @@ async fn try_again(sh: &S, r: &Run) {
     }
 }
 
+/// Conflict fixes for one run, at most.
+pub const CONFLICT_TRIES: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MrFix {
+    None,
+    Pipeline,
+    Conflicts,
+    /// The tries are used: say so once.
+    StopPipeline,
+    StopConflicts,
+}
+
+/// What Autopilot does now with the merge request of a run whose work is
+/// complete. Conflicts come first: the rebase starts a new pipeline.
+pub fn mr_fix(ap: &Autopilot, r: &Run) -> MrFix {
+    if r.live || !r.fixing.is_empty() || !matches!(r.phase, Phase::Passed | Phase::ImplDone) {
+        return MrFix::None;
+    }
+    if !r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty()) {
+        return MrFix::None;
+    }
+    let Some(mr) = r.mr.as_ref().filter(|m| m.state == "opened") else { return MrFix::None };
+    if ap.fix_conflicts && mr.has_conflicts && !mr.sha.is_empty() && mr.sha != r.auto_conflict_sha {
+        return if r.auto_conflict_fixes < CONFLICT_TRIES { MrFix::Conflicts } else { MrFix::StopConflicts };
+    }
+    if ap.fix_pipeline && mr.pipeline_status == "failed" && mr.pipeline_id != 0 && mr.pipeline_id != r.auto_pipeline_id {
+        return if r.auto_pipeline_fixes < ap.pipeline_tries { MrFix::Pipeline } else { MrFix::StopPipeline };
+    }
+    MrFix::None
+}
+
+/// Does `fix` for the run. True when an agent turn started.
+async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
+    let Some(mr) = r.mr.clone() else { return false };
+    let key = r.key.clone();
+    let n = mr.iid;
+    match fix {
+        MrFix::StopPipeline | MrFix::StopConflicts => {
+            let (what, tries) = if fix == MrFix::StopPipeline {
+                ("pipeline", ap.pipeline_tries)
+            } else {
+                ("merge conflicts", CONFLICT_TRIES)
+            };
+            let text = format!("Autopilot stopped fixing the {what} of !{n}");
+            let detail = format!(
+                "It sent {tries} fix{} already. Fix it on the Merge request tab.",
+                if tries == 1 { "" } else { "es" }
+            );
+            sh.update(&key, |x| {
+                if fix == MrFix::StopPipeline {
+                    x.auto_pipeline_id = mr.pipeline_id;
+                } else {
+                    x.auto_conflict_sha = mr.sha.clone();
+                }
+                x.event("autopilot", text.clone()).detail = detail.clone();
+            });
+            log("stop", &key, format!("Stopped fixing the {what} of {key}"), detail);
+            false
+        }
+        MrFix::Pipeline | MrFix::Conflicts => {
+            let pipeline = fix == MrFix::Pipeline;
+            let (i, of) = if pipeline {
+                (r.auto_pipeline_fixes + 1, ap.pipeline_tries)
+            } else {
+                (r.auto_conflict_fixes + 1, CONFLICT_TRIES)
+            };
+            let what = if pipeline { "pipeline" } else { "conflict" };
+            sh.update(&key, |x| {
+                if pipeline {
+                    x.auto_pipeline_fixes = i;
+                    x.auto_pipeline_id = mr.pipeline_id;
+                } else {
+                    x.auto_conflict_fixes = i;
+                    x.auto_conflict_sha = mr.sha.clone();
+                }
+                x.event("autopilot", format!("Autopilot sent the {what} fix ({i} of {of})")).detail =
+                    if pipeline { mr.pipeline_url.clone() } else { mr.web_url.clone() };
+            });
+            match engine::fix_mr(sh, &key, if pipeline { "pipeline" } else { "conflicts" }).await {
+                Ok(()) => {
+                    let detail = if pipeline {
+                        // fix_mr put the failed jobs on its event.
+                        let jobs = sh
+                            .get_run(&key)
+                            .and_then(|x| x.events.iter().rev().find(|e| e.kind == "start").map(|e| e.items.clone()))
+                            .unwrap_or_default();
+                        if jobs.is_empty() {
+                            format!("The pipeline of !{n} failed")
+                        } else {
+                            format!("Failed jobs: {}", jobs.join(", "))
+                        }
+                    } else {
+                        format!("!{n} has conflicts with {}", mr.target_branch)
+                    };
+                    log("fix", &key, format!("Sent the {what} fix to {key} ({i} of {of})"), detail);
+                    true
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    sh.update(&key, |x| {
+                        x.event("error", format!("Autopilot could not send the {what} fix")).detail = msg.clone();
+                    });
+                    log("error", &key, format!("Could not send the {what} fix to {key}"), msg);
+                    false
+                }
+            }
+        }
+        MrFix::None => false,
+    }
+}
+
 /// QA failed its last round. With "Move to a lane", the card goes to that
 /// lane, and the run waits there for the user.
 pub async fn after_qa_stop(sh: &S, key: &str, rounds: u32) {
@@ -656,6 +787,47 @@ mod tests {
         x.priority = "High".into();
         x.issue_type = "Story".into();
         assert_eq!(rule_block(&x, &ap).as_deref(), Some("No type Bug or Task"));
+    }
+
+    #[test]
+    fn merge_request_fixes() {
+        use crate::gitlab::MergeRequest;
+        let ap = Autopilot { fix_pipeline: true, fix_conflicts: true, pipeline_tries: 2, ..Default::default() };
+        let mut r = Run {
+            key: "A-1".into(),
+            phase: Phase::Passed,
+            impl_thread: Some(engine::ThreadRef { id: "t1".into(), ..Default::default() }),
+            mr: Some(MergeRequest {
+                iid: 7,
+                state: "opened".into(),
+                pipeline_status: "failed".into(),
+                pipeline_id: 100,
+                sha: "abc".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(mr_fix(&ap, &r), MrFix::Pipeline);
+        // The same pipeline is sent once.
+        r.auto_pipeline_id = 100;
+        r.auto_pipeline_fixes = 1;
+        assert_eq!(mr_fix(&ap, &r), MrFix::None);
+        // A new pipeline failed: the second fix, then Autopilot stops.
+        r.mr.as_mut().unwrap().pipeline_id = 101;
+        assert_eq!(mr_fix(&ap, &r), MrFix::Pipeline);
+        r.auto_pipeline_fixes = 2;
+        assert_eq!(mr_fix(&ap, &r), MrFix::StopPipeline);
+        // Conflicts come first.
+        r.mr.as_mut().unwrap().has_conflicts = true;
+        assert_eq!(mr_fix(&ap, &r), MrFix::Conflicts);
+        r.auto_conflict_sha = "abc".into();
+        assert_eq!(mr_fix(&ap, &r), MrFix::StopPipeline);
+        // Not while the work goes on, and not when it is off.
+        r.phase = Phase::Qa;
+        assert_eq!(mr_fix(&ap, &r), MrFix::None);
+        r.phase = Phase::Passed;
+        let off = Autopilot::default();
+        assert_eq!(mr_fix(&off, &r), MrFix::None);
     }
 
     fn at(s: &str) -> chrono::NaiveDateTime {
