@@ -14,7 +14,8 @@ use tokio::process::Command;
 
 #[derive(Clone)]
 pub struct T3 {
-    cli: PathBuf,
+    /// The CLI can change while the app runs: the setup checklist installs it.
+    cli: std::sync::Arc<std::sync::RwLock<PathBuf>>,
     home: PathBuf,
 }
 
@@ -374,27 +375,43 @@ impl T3 {
         let home = std::env::var_os("T3CODE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".t3"));
-        // A desktop app does not get the shell's PATH on macOS, so the usual
-        // install folders are tried first. Windows: t3.exe or an npm t3.cmd.
-        let user = dirs::home_dir().unwrap_or_default();
-        let names: &[&str] = if cfg!(windows) { &["t3.exe", "t3.cmd"] } else { &["t3"] };
-        let folders = [
-            home.join("bin"),
-            user.join(".local/bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-            user.join("AppData/Roaming/npm"),
-        ];
-        let cli = std::env::var_os("T3CODE_CLI_PATH")
-            .map(PathBuf::from)
-            .filter(|p| p.exists())
-            .or_else(|| folders.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.exists()))
-            .unwrap_or_else(|| PathBuf::from("t3"));
-        Self { cli, home }
+        let cli = find_cli(&home);
+        Self { cli: std::sync::Arc::new(std::sync::RwLock::new(cli)), home }
     }
 
-    pub fn cli_path(&self) -> &Path {
-        &self.cli
+    /// Looks for the CLI again, for example after an install.
+    pub fn rediscover(&self) -> PathBuf {
+        let cli = find_cli(&self.home);
+        if let Ok(mut w) = self.cli.write() {
+            *w = cli.clone();
+        }
+        cli
+    }
+}
+
+/// The T3 Code CLI path, or the bare name `t3` when no install was found.
+pub fn find_cli(home: &Path) -> PathBuf {
+    // A desktop app does not get the shell's PATH on macOS, so the usual
+    // install folders are tried first. Windows: t3.exe or an npm t3.cmd.
+    let user = dirs::home_dir().unwrap_or_default();
+    let names: &[&str] = if cfg!(windows) { &["t3.exe", "t3.cmd"] } else { &["t3"] };
+    let folders = [
+        home.join("bin"),
+        user.join(".local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        user.join("AppData/Roaming/npm"),
+    ];
+    std::env::var_os("T3CODE_CLI_PATH")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| folders.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.exists()))
+        .unwrap_or_else(|| PathBuf::from("t3"))
+}
+
+impl T3 {
+    pub fn cli_path(&self) -> PathBuf {
+        self.cli.read().map(|c| c.clone()).unwrap_or_else(|_| PathBuf::from("t3"))
     }
 
     pub fn userdata(&self) -> PathBuf {
@@ -410,15 +427,29 @@ impl T3 {
             return false;
         };
         match v["pid"].as_u64() {
-            Some(pid) => {
-                Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux"))
-            }
+            Some(pid) if cfg!(target_os = "linux") => Path::new(&format!("/proc/{pid}")).exists(),
+            // No /proc: the server runs when its port takes a connection.
+            Some(_) => v["port"].as_u64().is_some_and(|port| {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port as u16));
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)).is_ok()
+            }),
             None => false,
         }
     }
 
+    /// True when the T3 Code CLI is a file on this computer.
+    pub fn cli_installed(&self) -> bool {
+        let p = self.cli_path();
+        p.is_absolute() && p.is_file()
+    }
+
+    /// Runs the CLI with these arguments and returns its output.
+    pub async fn cli(&self, args: &[&str]) -> Result<String> {
+        self.run(args).await
+    }
+
     fn command(&self) -> Command {
-        let mut c = Command::new(&self.cli);
+        let mut c = Command::new(self.cli_path());
         c.current_dir(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
         c.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -434,7 +465,7 @@ impl T3 {
             .output()
             .await
             .inspect_err(|e| spawn_failed(args, e))
-            .with_context(|| format!("Cannot run the T3 Code CLI at {}", self.cli.display()))?;
+            .with_context(|| format!("Cannot run the T3 Code CLI at {}", self.cli_path().display()))?;
         trace(args, t0, &out, out.status.success());
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
