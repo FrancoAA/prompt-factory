@@ -510,6 +510,12 @@ pub struct Autopilot {
     /// Tries after a run fails because of T3 Code or its CLI. 0: none.
     pub retries: u32,
     pub retry_wait_min: u32,
+    /// Send a failed pipeline of the run's merge request to the developer agent.
+    pub fix_pipeline: bool,
+    /// Pipeline fixes for one run, at most.
+    pub pipeline_tries: u32,
+    /// Ask the developer agent to fix the merge conflicts of the merge request.
+    pub fix_conflicts: bool,
     /// Agents at the same time, the agents the user starts included.
     pub max_agents: u32,
     /// USD per day for all agents. 0: no budget.
@@ -531,6 +537,9 @@ impl Default for Autopilot {
             qa_fail_lane: String::new(),
             retries: 0,
             retry_wait_min: 5,
+            fix_pipeline: false,
+            pipeline_tries: 2,
+            fix_conflicts: false,
             max_agents: 3,
             daily_budget: 0.0,
             hours: WorkHours::default(),
@@ -544,7 +553,7 @@ impl Autopilot {
         !self.paused && self.any_on()
     }
     pub fn any_on(&self) -> bool {
-        self.pick_up || self.qa_fail == "lane" || self.retries > 0
+        self.pick_up || self.qa_fail == "lane" || self.retries > 0 || self.fix_pipeline || self.fix_conflicts
     }
 }
 

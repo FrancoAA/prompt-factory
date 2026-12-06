@@ -169,6 +169,12 @@ pub struct Run {
     pub retryable: bool,
     /// The times Autopilot tried this run again.
     pub auto_tries: u32,
+    /// Pipeline fixes that Autopilot sent, and the last pipeline it handled.
+    pub auto_pipeline_fixes: u32,
+    pub auto_pipeline_id: u64,
+    /// Conflict fixes that Autopilot sent, and the head commit it sent one for.
+    pub auto_conflict_fixes: u32,
+    pub auto_conflict_sha: String,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
     pub live: bool,
@@ -226,6 +232,10 @@ impl Default for Run {
             autopilot: false,
             retryable: false,
             auto_tries: 0,
+            auto_pipeline_fixes: 0,
+            auto_pipeline_id: 0,
+            auto_conflict_fixes: 0,
+            auto_conflict_sha: String::new(),
             live: false,
         }
     }
