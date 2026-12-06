@@ -273,6 +273,7 @@ const ICONS = {
   columns: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>',
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/>',
   server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
@@ -1609,7 +1610,84 @@ function cardHtml(t) {
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
+    ${holdLineHtml(t)}
   </article>`;
+}
+
+/**
+ * A card that the board holds where Jira's status does not put it: one quiet
+ * line with the Jira status. Also when the status sync is off for the ticket.
+ */
+function holdLineHtml(t) {
+  const h = t.hold;
+  if (!h) return "";
+  const why = h.unsynced ? "Status sync is off for this ticket" : `Jira did not follow the card. ${h.reason}`;
+  return `<div class="card-jira" title="${esc(why)}">${ic(h.unsynced ? "unlink" : "link")}<span>Jira: ${esc(t.status)}${h.unsynced ? " · sync off" : ""}</span></div>`;
+}
+
+/** The panel row for a held card: what Jira says, and the ways to make them agree. */
+function holdRowHtml(t) {
+  const h = t.hold;
+  if (!h) return "";
+  const here = lane(t.column)?.name || t.column;
+  const text = h.unsynced
+    ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`
+    : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
+  const acts = h.unsynced
+    ? [["sync-on", "link", "Sync the status again"], ["hold-status", "", "Set a Jira status…"]]
+    : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
+  return `<div class="hold-row">${ic(h.unsynced ? "unlink" : "link")}<div class="hold-tx"><p>${text}</p>${
+    h.reason ? `<p class="hold-why">${esc(h.reason)}</p>` : ""
+  }<div class="hold-acts">${acts
+    .map(([a, icon, l]) => `<button class="btn ghost xs" data-act="${a}" ${ui.busy.has(`${t.key}:${a}`) ? "disabled" : ""}>${icon ? ic(icon) : ""}${esc(l)}</button>`)
+    .join("")}</div></div></div>`;
+}
+
+/** "Set a Jira status…": the moves Jira allows now. The card stays in its lane. */
+async function openStatusDialog(key) {
+  const t = ticket(key);
+  if (!t) return;
+  const here = lane(t.column)?.name || t.column;
+  const modal = openModal(
+    `<div class="mh sep"><div><h2>Set the Jira status of ${esc(key)}</h2><p>Jira changes the status only. The card stays in ${esc(here)}.</p></div><button class="btn ghost-muted icon-sm" data-js="close" aria-label="Close">${ic("x")}</button></div>
+    <div class="mb" id="js-body"><div class="loading">${spinner()}Reading the moves from Jira…</div></div>`
+  );
+  modal.addEventListener("click", async (e) => {
+    if (e.target.closest('[data-js="close"]')) return closeModal();
+    const b = e.target.closest("[data-tr]");
+    if (!b || b.disabled) return;
+    modal.querySelectorAll("[data-tr]").forEach((x) => (x.disabled = true));
+    b.querySelector(".sm-ic").innerHTML = spinner();
+    try {
+      applySnapshot(await invoke("set_jira_status", { key, transition: b.dataset.tr }));
+      closeModal(true);
+      toast(`${key}: Jira status is ${b.dataset.to}`, "", "good");
+    } catch (err) {
+      closeModal(true);
+      toast(`Could not set the Jira status of ${key}`, err, "error");
+    }
+  });
+  const body = $("#js-body", modal);
+  let moves;
+  try {
+    moves = await invoke("status_moves", { key });
+  } catch (err) {
+    if (body.isConnected) setHtml(body, `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the moves</b>${esc(String(err))}</div></div>`);
+    return;
+  }
+  if (!body.isConnected) return;
+  if (!moves.length) return setHtml(body, `<p class="muted">Jira allows no move from ${esc(t.status)}. Change the status in Jira.</p>`);
+  setHtml(
+    body,
+    `<p class="help">Jira allows these moves from <b>${esc(t.status)}</b>.</p><div class="status-moves" role="list">${moves
+      .map(
+        (m) => `<button class="status-move" role="listitem" data-tr="${esc(m.id)}" data-to="${esc(m.toStatus)}"><span class="sm-ic">${ic(m.lane === t.column ? "check" : "arrowRight")}</span><span class="sm-tx"><b>${esc(m.toStatus)}</b><span>${
+          `A status of ${esc(m.laneName)}${m.lane === t.column ? " · Jira and the board agree" : ""}`
+        }${m.name && m.name !== m.toStatus ? ` · ${esc(m.name)}` : ""}</span></span></button>`
+      )
+      .join("")}</div>`
+  );
+  $("[data-tr]", modal)?.focus();
 }
 
 /** The agent's state on a card: an icon, one line, and a short detail. */
@@ -1924,6 +2002,9 @@ async function onDrop(key, from, to) {
   renderBoard();
   try {
     applySnapshot(await invoke("move_ticket", { key, lane: to }));
+    const h = ticket(key)?.hold;
+    if (h && !h.unsynced && h.lane === to)
+      toast(`Moved ${key} to ${target?.name || to}`, `${h.reason} The card stays where you put it.`, "warn");
     dropFeedback(key, from, target);
   } catch (err) {
     toast(`Could not move ${key}`, err, "error");
@@ -2117,6 +2198,7 @@ function renderDrawer() {
         : ""
     }
     <div class="dh-links">${links.join("")}</div>
+    ${holdRowHtml(t)}
     <div class="state ${card.tone}" role="status">
       ${
         foldable
@@ -2428,6 +2510,11 @@ function menuItems(t, r) {
     items.push({ head: "Task" });
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
+  }
+  if (!t.local && snap.connected) {
+    items.push({ head: "Jira status" });
+    if (t.hold?.unsynced) items.push({ act: "sync-on", icon: "link", label: "Sync the status again", hint: "Jira gets the card's lane when it can." });
+    else items.push({ act: "sync-off", icon: "unlink", label: "Stop syncing the status", hint: "The card stays where you put it. A move changes the board only." });
   }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
   if (t.local && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
@@ -3139,6 +3226,21 @@ $("#drawer-head").addEventListener("click", async (e) => {
     });
     if (!yes) return;
   }
+  if (what === "hold-status") return openStatusDialog(key);
+  if (what === "hold-retry" || what === "sync-on") {
+    const retry = what === "hold-retry";
+    const done = await act(() => invoke(retry ? "retry_hold" : "set_status_sync", retry ? { key } : { key, on: true }), {
+      err: retry ? `Could not move ${key} in Jira` : `Could not turn the status sync on for ${key}`,
+      btn: document.querySelector(`#drawer-head [data-act="${what}"]`),
+    });
+    if (!done) return;
+    const h = ticket(key)?.hold;
+    if (h && !h.unsynced) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
+    else toast(retry ? `${key}: Jira follows the board` : `${key}: status sync on`, "", "good");
+    return;
+  }
+  if (what === "sync-off")
+    return act(() => invoke("set_status_sync", { key, on: false }), { ok: `${key}: status sync off`, err: `Could not turn the status sync off for ${key}` });
   if (what === "tab-mr") return showTab("mr");
   if (what === "edit-task") return openTaskDialog({ edit: key });
   if (what === "to-jira") return openTaskDialog({ toJira: key });
