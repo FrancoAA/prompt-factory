@@ -351,7 +351,34 @@ fn app_info() -> AppInfo {
 
 #[tauri::command]
 async fn move_ticket(sh: State<'_, S>, key: String, lane: String) -> Res<Snapshot> {
+    // When Jira does not follow, the card's `hold` says why.
     engine::enter_lane(&sh, &key, &lane).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// "Try Jira again" for a card that the board holds in a lane.
+#[tauri::command]
+async fn retry_hold(sh: State<'_, S>, key: String) -> Res<Snapshot> {
+    engine::retry_hold(&sh, &key).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// The statuses Jira allows from the ticket's status, for "Set a Jira status…".
+#[tauri::command]
+async fn status_moves(sh: State<'_, S>, key: String) -> Res<Vec<engine::StatusMove>> {
+    engine::status_moves(&sh, &key).await.map_err(err)
+}
+
+#[tauri::command]
+async fn set_jira_status(sh: State<'_, S>, key: String, transition: String) -> Res<Snapshot> {
+    engine::set_jira_status(&sh, &key, &transition).await.map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Turns the Jira status sync of one ticket off or on.
+#[tauri::command]
+async fn set_status_sync(sh: State<'_, S>, key: String, on: bool) -> Res<Snapshot> {
+    engine::set_status_sync(&sh, &key, on).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -989,6 +1016,10 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "dispatch" => out(dispatch(st(), arg(&a, "req")?).await?),
         "answer_agent" => out(answer_agent(st(), key()?, arg(&a, "text")?).await?),
         "move_ticket" => out(move_ticket(st(), key()?, arg(&a, "lane")?).await?),
+        "retry_hold" => out(retry_hold(st(), key()?).await?),
+        "status_moves" => out(status_moves(st(), key()?).await?),
+        "set_jira_status" => out(set_jira_status(st(), key()?, arg(&a, "transition")?).await?),
+        "set_status_sync" => out(set_status_sync(st(), key()?, arg(&a, "on")?).await?),
         "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
         "answer_questions" => out(answer_questions(
             st(),
@@ -1100,6 +1131,10 @@ fn main() {
             dispatch,
             answer_agent,
             move_ticket,
+            retry_hold,
+            status_moves,
+            set_jira_status,
+            set_status_sync,
             run_action,
             answer_questions,
             action_info,

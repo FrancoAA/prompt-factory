@@ -511,6 +511,27 @@ body.resizing .drawer { animation: none; }
 .dh-links .btn { color: var(--text-muted); }
 .dh-links .btn:hover { color: var(--text); }
 .dh-links .btn svg.i { width: 13px; height: 13px; }
+/* A card the board holds where Jira's status does not put it */
+.card-jira { display: flex; align-items: center; gap: 5px; margin-top: 8px; font-size: 12px; color: var(--text-muted); min-width: 0; }
+.card-jira span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-jira svg.i { width: 12px; height: 12px; flex: none; }
+.hold-row { margin-top: 12px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px 6px 14px; border: 1px solid var(--border); border-radius: 12px; font-size: 13px; }
+.hold-row > svg.i { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--text-muted); }
+.hold-tx { flex: 1; min-width: 0; }
+.hold-tx p { margin: 0; }
+.hold-tx .hold-why { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.hold-acts { display: flex; flex-wrap: wrap; gap: 2px; margin: 4px 0 0 -8px; }
+.hold-acts .btn { color: var(--text-muted); }
+.hold-acts .btn:hover { color: var(--text); }
+.status-moves { display: grid; gap: 6px; }
+.status-move { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.status-move:hover:not(:disabled) { background: var(--muted); }
+.status-move:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.status-move:disabled { cursor: default; opacity: .6; }
+.status-move .sm-ic { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--text-muted); display: grid; place-items: center; }
+.status-move .sm-ic svg.i { width: 14px; height: 14px; }
+.status-move .sm-tx { display: grid; gap: 1px; min-width: 0; }
+.status-move .sm-tx > span { color: var(--text-muted); font-size: 12px; }
 
 /* status card: what happens now and the next step */
 .state { margin-top: 12px; border-radius: 12px; padding: 14px 16px; border: 1px solid var(--border); background: var(--muted); display: grid; gap: 5px; }

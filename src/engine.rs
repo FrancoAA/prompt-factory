@@ -156,11 +156,11 @@ pub struct Run {
     /// The Jira status the ticket had each time the pipeline put it in a
     /// lane, by lane id. A later move to that lane tries this status first.
     pub lane_status: BTreeMap<String, String>,
-    /// The lane the board shows while Jira cannot show it: the pipeline put
-    /// the card there, but Jira had no move to a status of that lane (for
-    /// example back from a review status). Only while the Jira status is
-    /// still `hold_status`; a status change in Jira wins.
+    /// Old place of the hold (now `Shared::holds`). Read once to move it;
+    /// never written.
+    #[serde(skip_serializing)]
     pub hold_lane: String,
+    #[serde(skip_serializing)]
     pub hold_status: String,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
@@ -275,6 +275,10 @@ pub struct BoardTicket {
     pub ticket: Ticket,
     /// The lane id.
     pub column: String,
+    /// Set when the board holds the card in `column` and Jira's status puts
+    /// it somewhere else, or when the status sync is off for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -364,6 +368,8 @@ pub struct Shared {
     pub syncing: Mutex<bool>,
     pub starting: Mutex<bool>,
     pub runs: Mutex<BTreeMap<String, Run>>,
+    /// Ticket key → where the board holds the card (see `Hold`).
+    pub holds: Mutex<BTreeMap<String, Hold>>,
     pub live: Mutex<HashSet<String>>,
     /// Runs whose turn ended and whose result Prompt Factory still handles (the
     /// push for a draft merge request, the start of QA). The thread watcher
@@ -390,6 +396,35 @@ pub struct FoundMr {
 
 pub type S = Arc<Shared>;
 
+/// A card that the board shows in a lane where Jira's status does not put it:
+/// the user or the pipeline moved it there, and Jira did not follow (no move
+/// from the status, a refusal, or no connection). It lasts while the Jira
+/// status is still `status`: a status change in Jira wins, and the card
+/// follows Jira again. With `unsynced` the user turned the status sync off for
+/// the ticket: the card stays in `lane` whatever Jira says, and a move changes
+/// the board only.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hold {
+    pub lane: String,
+    /// The Jira status when the hold started.
+    pub status: String,
+    /// Why Jira did not follow, in one sentence. Empty for `unsynced`.
+    pub reason: String,
+    pub unsynced: bool,
+}
+
+impl Hold {
+    /// True when the hold still puts the card in its lane.
+    fn applies(&self, t: &Ticket, cfg: &Config) -> bool {
+        cfg.lane(&self.lane).is_some() && (self.unsynced || self.status.eq_ignore_ascii_case(&t.status))
+    }
+}
+
+fn holds_path() -> std::path::PathBuf {
+    app_data_dir().join("holds.json")
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
@@ -404,6 +439,29 @@ impl Shared {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let mut holds: BTreeMap<String, Hold> = std::fs::read_to_string(holds_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        // Holds from before they had their own file.
+        let old = holds.len();
+        for (k, r) in &runs {
+            if !r.hold_lane.is_empty() && !holds.contains_key(k) {
+                holds.insert(
+                    k.clone(),
+                    Hold { lane: r.hold_lane.clone(), status: r.hold_status.clone(), ..Default::default() },
+                );
+            }
+        }
+        if holds.len() != old {
+            // Both files at once: the runs drop the old fields, so the holds
+            // cannot come back from them after a restart.
+            for (path, text) in [(holds_path(), serde_json::to_string_pretty(&holds)), (runs_path(), serde_json::to_string_pretty(&runs))] {
+                if let Ok(text) = text {
+                    let _ = write_atomic(&path, text.as_bytes());
+                }
+            }
+        }
         // A push that was in progress when the app stopped has no waiter now.
         for r in runs.values_mut() {
             if r.mr_step == "pushing" {
@@ -429,6 +487,7 @@ impl Shared {
             syncing: Mutex::new(false),
             starting: Mutex::new(true),
             runs: Mutex::new(runs),
+            holds: Mutex::new(holds),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
@@ -458,6 +517,7 @@ impl Shared {
         let cfg = self.config();
         let live = self.live.lock().unwrap().clone();
         let mut runs = self.runs.lock().unwrap().clone();
+        let holds = self.holds.lock().unwrap().clone();
         let local: Vec<Ticket> = self.tasks.lock().unwrap().tasks.iter().map(|t| crate::tasks::ticket_of(t, &cfg)).collect();
         let tickets: Vec<BoardTicket> = self
             .tickets
@@ -465,9 +525,12 @@ impl Shared {
             .unwrap()
             .iter()
             .chain(local.iter())
-            .map(|t| BoardTicket {
-                column: board_lane(t, runs.get(&t.key), &cfg),
-                ticket: t.clone(),
+            .map(|t| {
+                let hold = holds.get(&t.key);
+                let column = board_lane(t, hold, &cfg);
+                // Shown only when it changes something, or the sync is off.
+                let hold = hold.filter(|h| !t.local && h.applies(t, &cfg) && (h.unsynced || lane_for(t, &cfg) != column)).cloned();
+                BoardTicket { column, hold, ticket: t.clone() }
             })
             .collect();
         for (k, r) in runs.iter_mut() {
@@ -525,6 +588,25 @@ impl Shared {
         let snap = self.snapshot();
         crate::web::publish(&snap);
         let _ = self.app.emit("snapshot", snap);
+    }
+
+    pub fn hold(&self, key: &str) -> Option<Hold> {
+        self.holds.lock().unwrap().get(key).cloned()
+    }
+
+    /// Sets or removes the hold of a ticket and saves all holds.
+    pub fn set_hold(&self, key: &str, hold: Option<Hold>) {
+        let mut holds = self.holds.lock().unwrap();
+        let changed = match hold {
+            Some(h) => holds.insert(key.to_string(), h.clone()) != Some(h),
+            None => holds.remove(key).is_some(),
+        };
+        if changed {
+            let _ = std::fs::create_dir_all(app_data_dir());
+            if let Ok(text) = serde_json::to_string_pretty(&*holds) {
+                let _ = write_atomic(&holds_path(), text.as_bytes());
+            }
+        }
     }
 
     pub fn save_runs(&self) {
@@ -690,19 +772,11 @@ fn lane_name(cfg: &Config, id: &str) -> String {
     cfg.lane(id).map_or_else(|| id.to_string(), |l| l.name.clone())
 }
 
-/// The lane where the board shows a ticket: the run's held lane while Jira
-/// still has the status it had when the hold started, else `lane_for`.
-pub fn board_lane(t: &Ticket, run: Option<&Run>, cfg: &Config) -> String {
-    match run {
-        Some(r)
-            if !t.local
-                && !r.hold_lane.is_empty()
-                && t.status_category != "done"
-                && r.hold_status.eq_ignore_ascii_case(&t.status)
-                && cfg.lane(&r.hold_lane).is_some() =>
-        {
-            r.hold_lane.clone()
-        }
+/// The lane where the board shows a ticket: the held lane while the hold
+/// applies (see `Hold`), else `lane_for`.
+pub fn board_lane(t: &Ticket, hold: Option<&Hold>, cfg: &Config) -> String {
+    match hold {
+        Some(h) if !t.local && h.applies(t, cfg) => h.lane.clone(),
         _ => lane_for(t, cfg),
     }
 }
@@ -710,8 +784,32 @@ pub fn board_lane(t: &Ticket, run: Option<&Run>, cfg: &Config) -> String {
 /// The lane where the board shows the ticket now. Empty when the ticket is not on the board.
 pub fn ticket_lane(sh: &S, key: &str) -> String {
     sh.ticket(key)
-        .map(|t| board_lane(&t, sh.get_run(key).as_ref(), &sh.config()))
+        .map(|t| board_lane(&t, sh.hold(key).as_ref(), &sh.config()))
         .unwrap_or_default()
+}
+
+/// Removes the holds that end: Jira changed the status (Jira wins), or the
+/// ticket is gone from the board. A run gets an event when Jira moved its card.
+fn prune_holds(sh: &S) {
+    let cfg = sh.config();
+    let tickets = sh.tickets.lock().unwrap().clone();
+    let holds = sh.holds.lock().unwrap().clone();
+    for (key, h) in holds {
+        match tickets.iter().find(|t| t.key == key) {
+            Some(t) if h.applies(t, &cfg) => {}
+            Some(t) => {
+                sh.set_hold(&key, None);
+                let lane = lane_name(&cfg, &lane_for(t, &cfg));
+                sh.update(&key, |r| {
+                    r.event("jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
+                });
+            }
+            // Gone from the board. "Sync off" is the user's choice: it stays,
+            // also when Jira did not answer for the ticket this time.
+            None if !h.unsynced && !sh.is_local(&key) => sh.set_hold(&key, None),
+            None => {}
+        }
+    }
 }
 
 /// A status that parks a ticket (blocked, on hold, waiting for someone) or
@@ -935,14 +1033,12 @@ pub async fn sync(sh: &S) -> Result<()> {
         Ok(mut tickets) => {
             // Keep tickets that have a run even when the JQL no longer returns them.
             let keys: HashSet<String> = tickets.iter().map(|t| t.key.clone()).collect();
-            let missing: Vec<String> = sh
-                .runs
-                .lock()
-                .unwrap()
-                .keys()
-                .filter(|k| !keys.contains(*k) && !sh.is_local(k))
-                .cloned()
-                .collect();
+            // The same for a held card: it is on the board where the user put it.
+            let mut wanted: Vec<String> = sh.runs.lock().unwrap().keys().cloned().collect();
+            wanted.extend(sh.holds.lock().unwrap().keys().cloned());
+            wanted.sort();
+            wanted.dedup();
+            let missing: Vec<String> = wanted.into_iter().filter(|k| !keys.contains(k) && !sh.is_local(k)).collect();
             for k in missing {
                 if let Ok(t) = jira.issue(&k).await {
                     tickets.push(t);
@@ -952,6 +1048,7 @@ pub async fn sync(sh: &S) -> Result<()> {
             *sh.tickets.lock().unwrap() = tickets;
             *sh.last_sync.lock().unwrap() = Some(now());
             *sh.sync_error.lock().unwrap() = None;
+            prune_holds(sh);
             sh.emit();
             Ok(())
         }
@@ -977,37 +1074,70 @@ async fn refresh_ticket(sh: &S, key: &str) {
             None => list.push(t),
         }
     }
+    prune_holds(sh);
     sh.emit();
 }
 
-/// Moves a Jira ticket to the given lane. Returns a short description of what
-/// changed in Jira. It runs no lane action (see `enter_lane`).
-pub async fn move_to(sh: &S, key: &str, target: &str) -> Result<String> {
-    let m = move_jira(sh, key, target, false).await?;
-    Ok(m.text)
+/// What a move did in Jira. `problem` is set when Jira did not follow the
+/// card: the board then holds the card in the lane (see `place`).
+pub struct Moved {
+    pub text: String,
+    pub problem: Option<String>,
 }
 
-/// What a move did in Jira. `problem` is set only for a pipeline move that
-/// could not change the status: the labels are right, but the status is not.
-struct Moved {
-    text: String,
-    problem: Option<String>,
+/// Puts the card in the lane and moves the ticket in Jira when Jira can
+/// follow. When Jira cannot (no move from the status, a refusal, an error),
+/// the board holds the card in the lane and `problem` says why. A ticket with
+/// the status sync off moves on the board only. It runs no lane action (see
+/// `enter_lane`).
+pub async fn place(sh: &S, key: &str, target: &str) -> Result<Moved> {
+    let cfg = sh.config();
+    if cfg.lane(target).is_none() {
+        bail!("The board has no lane \"{target}\".");
+    }
+    if sh.is_local(key) {
+        // A local task has no status: its lane is where it is.
+        crate::tasks::set_lane(sh, key, target)?;
+        return Ok(Moved { text: String::new(), problem: None });
+    }
+    if let Some(h) = sh.hold(key).filter(|h| h.unsynced) {
+        sh.set_hold(key, Some(Hold { lane: target.to_string(), ..h }));
+        sh.emit();
+        return Ok(Moved { text: String::new(), problem: None });
+    }
+    let moved = match move_jira(sh, key, target).await {
+        Ok(m) => m,
+        Err(e) => Moved { text: String::new(), problem: Some(e.to_string()) },
+    };
+    match sh.ticket(key) {
+        Some(t) if lane_for(&t, &cfg) == target => {
+            sh.set_hold(key, None);
+            sh.update(key, |r| {
+                r.lane_status.insert(target.to_string(), t.status.clone());
+            });
+        }
+        Some(t) => {
+            let reason = moved
+                .problem
+                .clone()
+                .unwrap_or_else(|| format!("Jira has no status for {} after the move.", lane_name(&cfg, target)));
+            sh.set_hold(key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false }));
+        }
+        None => {}
+    }
+    sh.emit();
+    Ok(moved)
 }
 
-/// Moves the ticket in Jira. A move by the user (`pipeline` false) fails when
-/// Jira has no move to the lane. A pipeline move goes on: it still fixes the
-/// lane labels, and the caller holds the card in the lane on the board.
-async fn move_jira(sh: &S, key: &str, target: &str, pipeline: bool) -> Result<Moved> {
+/// Moves the ticket in Jira. Jira with no move to the lane or a refused move
+/// is a `problem`, not an error: the lane labels are still set, and `place`
+/// holds the card in the lane on the board.
+async fn move_jira(sh: &S, key: &str, target: &str) -> Result<Moved> {
     let cfg = sh.config();
     let lane = cfg
         .lane(target)
         .cloned()
         .ok_or_else(|| anyhow!("The board has no lane \"{target}\"."))?;
-    if sh.is_local(key) {
-        // A local task has no status: its lane is where it is.
-        crate::tasks::set_lane(sh, key, &lane.id)?;
-        return Ok(Moved { text: String::new(), problem: None });
-    }
     let jira = sh.jira()?;
     let ticket = match sh.ticket(key) {
         Some(t) => t,
@@ -1036,25 +1166,14 @@ async fn move_jira(sh: &S, key: &str, target: &str, pipeline: bool) -> Result<Mo
         match pick {
             Some(t) => match jira.do_transition(key, &t.id).await {
                 Ok(()) => done.push(format!("{} → {}", ticket.status, t.to_status)),
-                Err(e) if pipeline => {
-                    problem = Some(format!("Jira refused the move {} → {}: {e}", ticket.status, t.to_status));
+                Err(e) => {
+                    problem = Some(format!("Jira refused the move from {} to {}: {e}", ticket.status, t.to_status));
                 }
-                Err(e) => return Err(e),
             },
             // No status for this lane: the lane label marks it (below).
             None if !lane.label.is_empty() => {}
             None => {
-                let names: Vec<_> = transitions.iter().map(|t| t.to_status.clone()).collect();
-                let why = format!(
-                    "Jira has no transition from \"{}\" to a status of the {} lane. Allowed: {}. Add the status to the lane in Settings → Board.",
-                    ticket.status,
-                    lane.name,
-                    if names.is_empty() { "none".into() } else { names.join(", ") }
-                );
-                if !pipeline {
-                    bail!(why);
-                }
-                problem = Some(why);
+                problem = Some(format!("Jira has no move from {} to a status of {}.", ticket.status, lane.name));
             }
         }
     }
@@ -1087,47 +1206,27 @@ async fn move_jira(sh: &S, key: &str, target: &str, pipeline: bool) -> Result<Mo
     Ok(Moved { text, problem })
 }
 
-/// `move_jira` for the agent pipeline. Records the result as run events and
+/// `place` for the agent pipeline. Records the result as run events and
 /// returns the lane the card came from, for `after_steps`.
 ///
-/// When Jira cannot show the lane (no move from the current status, or Jira
-/// refused it), the board holds the card in the lane while the Jira status
-/// stays as it is: the card shows where the agent works.
+/// When Jira cannot show the lane, the board holds the card in the lane while
+/// the Jira status stays as it is: the card shows where the agent works.
 async fn arrive(sh: &S, key: &str, target: &str) -> String {
     let from = ticket_lane(sh, key);
-    let res = move_jira(sh, key, target, true).await;
-    let cfg = sh.config();
-    let name = lane_name(&cfg, target);
-    let ticket = sh.ticket(key);
-    let reached = ticket.as_ref().is_some_and(|t| lane_for(t, &cfg) == target);
-    sh.update(key, |r| {
-        match &res {
-            Ok(m) => {
-                if !m.text.is_empty() {
-                    r.event("jira", format!("Jira: {}", m.text));
-                }
-                if let Some(p) = &m.problem {
-                    let status = ticket.as_ref().map_or("", |t| t.status.as_str());
-                    r.event("jira", format!("Jira stays in {status}; the board shows the card in {name}"))
-                        .detail = p.clone();
-                }
+    let res = place(sh, key, target).await;
+    let name = lane_name(&sh.config(), target);
+    let status = sh.ticket(key).map(|t| t.status).unwrap_or_default();
+    sh.update(key, |r| match &res {
+        Ok(m) => {
+            if !m.text.is_empty() {
+                r.event("jira", format!("Jira: {}", m.text));
             }
-            Err(e) => {
-                r.event("error", format!("Could not move the ticket to {name} in Jira"))
-                    .detail = e.to_string();
+            if let Some(p) = &m.problem {
+                r.event("jira", format!("Jira stays in {status}; the board shows the card in {name}")).detail = p.clone();
             }
         }
-        match &ticket {
-            Some(t) if reached => {
-                r.lane_status.insert(target.to_string(), t.status.clone());
-                r.hold_lane.clear();
-                r.hold_status.clear();
-            }
-            Some(t) => {
-                r.hold_lane = target.to_string();
-                r.hold_status = t.status.clone();
-            }
-            None => {}
+        Err(e) => {
+            r.event("error", format!("Could not move the ticket to {name}")).detail = e.to_string();
         }
     });
     from
@@ -1146,7 +1245,10 @@ fn lane_starts(cfg: &Config, lane: &str, from: &str, what: &str) -> bool {
 /// Jira, then run the lane's steps for a card from its lane. The start dialog
 /// for "Start agent" is the page's job; here that step only sends waiting QA
 /// findings back.
-pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<()> {
+///
+/// Returns why Jira did not follow, when it did not: the card stays in the
+/// lane on the board all the same.
+pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<Option<String>> {
     let cfg = sh.config();
     if cfg.lane(lane_id).is_none() {
         bail!("The board has no lane \"{lane_id}\".");
@@ -1160,7 +1262,8 @@ pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<()> {
             r.impl_thread.as_ref().is_some_and(|t| !t.id.is_empty()) && r.phase != Phase::Passed
         })
     {
-        return start_qa_in(sh, key, lane_id).await;
+        start_qa_in(sh, key, lane_id).await?;
+        return Ok(None);
     }
     if idle
         && lane_starts(&cfg, lane_id, &from, step::START_AGENT)
@@ -1169,15 +1272,11 @@ pub async fn enter_lane(sh: &S, key: &str, lane_id: &str) -> Result<()> {
             .is_some_and(|r| !r.findings.is_empty() && r.phase == Phase::NeedsYou)
     {
         send_back_in(sh, key, lane_id).await;
-        return Ok(());
+        return Ok(None);
     }
-    move_to(sh, key, lane_id).await?;
-    sh.update(key, |r| {
-        r.hold_lane.clear();
-        r.hold_status.clear();
-    });
+    let moved = place(sh, key, lane_id).await?;
     after_steps(sh, key, lane_id, &from);
-    Ok(())
+    Ok(moved.problem)
 }
 
 /// Runs the lane's other steps (merge request, comment, custom actions) for a
@@ -3543,12 +3642,15 @@ pub async fn create_jira_issue(sh: &S, new: &crate::jira::NewIssue) -> Result<Ma
     }
     refresh_ticket(sh, &key).await;
     // The new issue starts in Jira's first status. Put it in the lane the user chose.
-    if !new.lane.is_empty()
-        && sh.config().lane(&new.lane).is_some()
-        && ticket_lane(sh, &key) != new.lane
-        && let Err(e) = move_to(sh, &key, &new.lane).await
-    {
-        problems.push(format!("It stays in {}: {e}", lane_name(&sh.config(), &ticket_lane(sh, &key))));
+    if !new.lane.is_empty() && sh.config().lane(&new.lane).is_some() && ticket_lane(sh, &key) != new.lane {
+        match place(sh, &key, &new.lane).await {
+            Ok(Moved { problem: Some(p), .. }) => {
+                let status = sh.ticket(&key).map(|t| t.status).unwrap_or_default();
+                problems.push(format!("{p} Jira stays in {status}; the card is in {}.", lane_name(&sh.config(), &new.lane)));
+            }
+            Ok(_) => {}
+            Err(e) => problems.push(e.to_string()),
+        }
     }
     let problem = (!problems.is_empty()).then(|| problems.join(" "));
     Ok(Made { key, problem })
@@ -3605,6 +3707,95 @@ pub async fn task_to_jira(sh: &S, key: &str, new: &crate::jira::NewIssue) -> Res
     sh.found_mrs.lock().unwrap().remove(key);
     sh.emit();
     Ok(Made { key: new_key, problem })
+}
+
+// ---------- free moves ----------
+
+/// "Try Jira again": moves the ticket in Jira to the lane where the board
+/// holds the card. The card stays there when Jira still cannot follow.
+pub async fn retry_hold(sh: &S, key: &str) -> Result<()> {
+    let h = sh.hold(key).ok_or_else(|| anyhow!("Jira already shows {key} in its lane."))?;
+    place(sh, key, &h.lane).await?;
+    Ok(())
+}
+
+/// A status that Jira allows from the ticket's status, with the lane it puts the card in.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusMove {
+    pub id: String,
+    pub name: String,
+    pub to_status: String,
+    pub lane: String,
+    pub lane_name: String,
+}
+
+pub async fn status_moves(sh: &S, key: &str) -> Result<Vec<StatusMove>> {
+    let cfg = sh.config();
+    let list = sh.jira()?.transitions(key).await?;
+    Ok(list
+        .into_iter()
+        .map(|t| {
+            let lane = status_lane(&t.to_status, &t.to_category, &cfg);
+            StatusMove { lane_name: lane_name(&cfg, &lane), lane, id: t.id, name: t.name, to_status: t.to_status }
+        })
+        .collect())
+}
+
+/// "Set a Jira status…": changes the status in Jira only. The card stays in
+/// its lane on the board; when the new status is not a status of that lane,
+/// the board holds it there.
+pub async fn set_jira_status(sh: &S, key: &str, transition: &str) -> Result<()> {
+    let cfg = sh.config();
+    let here = ticket_lane(sh, key);
+    let before = sh.ticket(key).map(|t| t.status).unwrap_or_default();
+    let unsynced = sh.hold(key).is_some_and(|h| h.unsynced);
+    sh.jira()?.do_transition(key, transition).await?;
+    refresh_ticket(sh, key).await;
+    let Some(t) = sh.ticket(key) else { return Ok(()) };
+    sh.update(key, |r| {
+        r.event("jira", format!("Jira: {before} → {} (set by hand)", t.status));
+    });
+    if unsynced {
+        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced }));
+    } else if lane_for(&t, &cfg) == here || here.is_empty() {
+        sh.set_hold(key, None);
+    } else {
+        let reason = format!("{} is not a status of {}.", t.status, lane_name(&cfg, &here));
+        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason, unsynced }));
+    }
+    sh.emit();
+    Ok(())
+}
+
+/// Turns the status sync of a ticket off or on. Off: the card stays in its
+/// lane whatever Jira says, and moves change the board only. On: Jira gets
+/// the card's lane again when it can.
+pub async fn set_status_sync(sh: &S, key: &str, on: bool) -> Result<()> {
+    if sh.is_local(key) {
+        bail!("A local task has no Jira status.");
+    }
+    let t = sh.ticket(key).ok_or_else(|| anyhow!("{key} is not on the board."))?;
+    let here = ticket_lane(sh, key);
+    if !on {
+        sh.set_hold(key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced: true }));
+        sh.update(key, |r| {
+            r.event("jira", "Status sync off: the card stays where you put it".to_string());
+        });
+        sh.emit();
+        return Ok(());
+    }
+    let Some(h) = sh.hold(key) else { return Ok(()) };
+    sh.set_hold(key, None);
+    sh.update(key, |r| {
+        r.event("jira", "Status sync on".to_string());
+    });
+    if lane_for(&t, &sh.config()) == h.lane {
+        sh.emit();
+        return Ok(());
+    }
+    place(sh, key, &h.lane).await?;
+    Ok(())
 }
 
 /// Deletes a local task and its agent run.
@@ -3732,13 +3923,23 @@ mod tests {
     fn a_held_card_shows_in_its_lane_until_jira_changes() {
         let cfg = Config::default();
         let review = t("Eng Review", "indeterminate", &[]);
-        let mut run = Run { hold_lane: "inProgress".into(), hold_status: "Eng Review".into(), ..Default::default() };
-        assert_eq!(board_lane(&review, Some(&run), &cfg), "inProgress");
+        let hold = Hold { lane: "inProgress".into(), status: "Eng Review".into(), ..Default::default() };
+        assert_eq!(board_lane(&review, Some(&hold), &cfg), "inProgress");
         assert_eq!(board_lane(&review, None, &cfg), "qa");
         // Someone changed the status in Jira: Jira wins.
-        assert_eq!(board_lane(&t("In Testing", "indeterminate", &[]), Some(&run), &cfg), "qa");
-        assert_eq!(board_lane(&t("Eng Review", "done", &[]), Some(&run), &cfg), "done");
-        run.hold_lane.clear();
-        assert_eq!(board_lane(&review, Some(&run), &cfg), "qa");
+        assert_eq!(board_lane(&t("In Testing", "indeterminate", &[]), Some(&hold), &cfg), "qa");
+        assert_eq!(board_lane(&t("Done", "done", &[]), Some(&hold), &cfg), "done");
+        // A card held in Done stays there while Jira keeps the status.
+        let held_done = Hold { lane: "done".into(), ..hold.clone() };
+        assert_eq!(board_lane(&review, Some(&held_done), &cfg), "done");
+        // A lane that is gone ends the hold.
+        let gone = Hold { lane: "nowhere".into(), ..hold.clone() };
+        assert_eq!(board_lane(&review, Some(&gone), &cfg), "qa");
+        // Sync off: the card stays whatever Jira says.
+        let off = Hold { unsynced: true, ..hold };
+        assert_eq!(board_lane(&t("Done", "done", &[]), Some(&off), &cfg), "inProgress");
+        // A local task has no hold.
+        let local = Ticket { local: true, lane: "todo".into(), ..review };
+        assert_eq!(board_lane(&local, Some(&off), &cfg), "todo");
     }
 }
