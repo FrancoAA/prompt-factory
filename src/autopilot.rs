@@ -5,6 +5,9 @@
 //! - It moves a card to a lane when QA failed the last round.
 //! - It sends a failed pipeline or merge conflicts of the run's merge request
 //!   to the developer agent.
+//! - A stand-in agent answers an agent's question when it is sure.
+//! - Optional, off by default: it merges a merge request that the reviewers
+//!   approved and whose pipeline passed. It never approves.
 //!
 //! Limits: agents at the same time, a daily budget and working hours stop new
 //! starts and tries. A pause in the top bar stops everything. Each step goes on
@@ -321,7 +324,7 @@ async fn count_spent(sh: &S) {
 #[serde(rename_all = "camelCase", default)]
 pub struct LogEntry {
     pub at: String,
-    /// start | retry | move | fix | stop | error | pause
+    /// start | retry | move | fix | stop | answer | ask | merge | error | pause
     pub kind: String,
     pub key: String,
     pub text: String,
@@ -397,6 +400,31 @@ pub async fn tick(sh: &S) {
                 continue;
             }
             try_again(sh, r).await;
+        }
+    }
+
+    // Questions: a stand-in answers. Like a try, the run keeps its slot.
+    if ap.questions == "standin" && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
+        for r in snap.runs.values().filter(|r| wants_standin(r)) {
+            if STANDIN_BUSY.lock().unwrap().get_or_insert_with(Default::default).insert(r.key.clone()) {
+                let (sh2, key) = (sh.clone(), r.key.clone());
+                tauri::async_runtime::spawn(async move {
+                    standin(&sh2, &key).await;
+                    STANDIN_BUSY.lock().unwrap().get_or_insert_with(Default::default).remove(&key);
+                });
+            }
+        }
+    }
+
+    // Merges: no agent, so only the hours stop them.
+    if ap.merge_after_approval && in_hours(&ap.hours, now) {
+        // Two tickets can share one merge request: merge it once.
+        let mut done = std::collections::HashSet::new();
+        for r in snap.runs.values().filter(|r| can_merge(r)) {
+            let id = r.mr.as_ref().map(|m| (m.project_id, m.project_path.clone(), m.iid));
+            if done.insert(id) {
+                merge(sh, r).await;
+            }
         }
     }
 
@@ -671,6 +699,155 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
     }
 }
 
+/// Stand-in answers for one run, at most. Then the questions wait for the user.
+pub const STANDIN_MAX: u32 = 3;
+
+/// The runs whose question a stand-in works on now.
+static STANDIN_BUSY: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+/// An agent waits for an answer that the stand-in did not take yet.
+pub fn wants_standin(r: &Run) -> bool {
+    r.phase == Phase::NeedsInput
+        && !r.live
+        && r.pending_requests == 0
+        && !r.question.trim().is_empty()
+        && r.question != r.standin_question
+        && r.standin_answers < STANDIN_MAX
+        && r.thread(r.waiting_on).is_some_and(|t| !t.id.is_empty())
+}
+
+/// A short agent turn in "No project" with the ticket, the question and the
+/// agent's checkout. It answers only when it is sure; else the question waits.
+async fn standin(sh: &S, key: &str) {
+    let Some(r) = sh.get_run(key).filter(wants_standin) else { return };
+    let cfg = sh.config();
+    let question = r.question.clone();
+    // Taken: whatever happens, the stand-in does not take this question again.
+    sh.update(key, |x| x.standin_question = question.clone());
+    let fail = |why: String| {
+        sh.update(key, |x| {
+            x.event("error", "The stand-in could not answer, so the question waits for you").detail = why.clone();
+        });
+        log("error", key, format!("The stand-in could not answer {key}"), why);
+    };
+    let ticket = match sh.ticket(key) {
+        Some(t) => t,
+        None => match sh.jira() {
+            Ok(j) => match j.issue(key).await {
+                Ok(t) => t,
+                Err(e) => return fail(e.to_string()),
+            },
+            Err(e) => return fail(e.to_string()),
+        },
+    };
+    let project_id = match sh.t3.no_project_id() {
+        Ok(id) => id,
+        Err(e) => return fail(e.to_string()),
+    };
+    let asker = if r.waiting_on == engine::Agent::Qa { "QA agent" } else { "developer agent" };
+    let thread = r.impl_thread.clone().unwrap_or_default();
+    let worktree = thread.worktree_path.clone();
+    let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
+    let msg = crate::prompts::standin_message(&ticket, asker, &question, &worktree, &branch, &r.impl_summary);
+    let target = crate::t3::TurnTarget::Start {
+        project_id,
+        title: format!("{key} · stand-in answer"),
+        harness: cfg.agents.qa.clone(),
+        worktree_base: String::new(),
+        branch: String::new(),
+    };
+    let label = sh.t3.harness_label(&cfg.agents.qa, "");
+    sh.update(key, |x| {
+        x.event("autopilot", format!("A stand-in reads the question · {label}"));
+    });
+    let res = match sh.t3.run_turn(&target, &msg, &crate::prompts::standin_schema()).await {
+        Ok(res) => res,
+        Err(e) => return fail(e.to_string()),
+    };
+    let Some(out) = res.output else {
+        return fail([res.error.trim(), res.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("No answer").to_string());
+    };
+    let sure = out["sure"].as_bool().unwrap_or(false);
+    let answer = out["answer"].as_str().unwrap_or_default().trim().to_string();
+    let reason = out["reason"].as_str().unwrap_or_default().trim().to_string();
+    // The user may have answered in the meantime.
+    if !sh.get_run(key).is_some_and(|x| x.phase == Phase::NeedsInput && x.question == question) {
+        return;
+    }
+    if !sure || answer.is_empty() {
+        sh.update(key, |x| {
+            x.event("autopilot", "The stand-in was not sure, so the question waits for you").detail = reason.clone();
+        });
+        log("ask", key, format!("Left the question of {key} to you"), reason);
+        return;
+    }
+    let detail = format!("Question: {}\n\nAnswer: {answer}\n\nWhy: {reason}", question.trim());
+    sh.update(key, |x| x.standin_answers += 1);
+    match engine::send_answer(sh, key, &answer, "The stand-in answered for you", &detail).await {
+        Ok(()) => log("answer", key, format!("Answered the question of {key}"), clip(&answer, 160)),
+        Err(e) => fail(e.to_string()),
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>().trim_end())
+    }
+}
+
+/// The merge request can merge: the work passed QA, at least one reviewer
+/// approved (and all that GitLab requires), the pipeline passed, and GitLab
+/// says it is mergeable. Autopilot never approves.
+pub fn can_merge(r: &Run) -> bool {
+    let Some(m) = r.mr.as_ref() else { return false };
+    r.phase == Phase::Passed
+        && !r.live
+        && r.fixing.is_empty()
+        && m.state == "opened"
+        && !m.draft
+        && !m.has_conflicts
+        && m.can_merge
+        && !m.auto_merge
+        && m.train_status.is_empty()
+        && m.pipeline_status == "success"
+        && m.approved_by >= m.approvals_required.max(1)
+        && m.merge_status == "mergeable"
+        && !m.sha.is_empty()
+        && m.sha != r.auto_merge_sha
+}
+
+async fn merge(sh: &S, r: &Run) {
+    let Some(m) = r.mr.clone() else { return };
+    let key = r.key.clone();
+    let n = m.iid;
+    let train = m.merge_trains;
+    let why = format!(
+        "{} approval{} · the pipeline passed",
+        m.approved_by,
+        if m.approved_by == 1 { "" } else { "s" }
+    );
+    sh.update(&key, |x| {
+        x.auto_merge_sha = m.sha.clone();
+        let text = if train { format!("Autopilot adds !{n} to the merge train") } else { format!("Autopilot merges !{n}") };
+        x.event("autopilot", text).detail = why.clone();
+    });
+    match engine::mr_action_by(sh, &key, if train { "train" } else { "merge" }, "Autopilot").await {
+        Ok(()) => {
+            let text = if train { format!("Added {key} to the merge train (!{n})") } else { format!("Merged {key} (!{n})") };
+            log("merge", &key, text, why);
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            sh.update(&key, |x| {
+                x.event("error", format!("Autopilot could not merge !{n}")).detail = msg.clone();
+            });
+            log("error", &key, format!("Could not merge {key} (!{n})"), msg);
+        }
+    }
+}
+
 /// QA failed its last round. With "Move to a lane", the card goes to that
 /// lane, and the run waits there for the user.
 pub async fn after_qa_stop(sh: &S, key: &str, rounds: u32) {
@@ -828,6 +1005,64 @@ mod tests {
         r.phase = Phase::Passed;
         let off = Autopilot::default();
         assert_eq!(mr_fix(&off, &r), MrFix::None);
+    }
+
+    #[test]
+    fn merge_needs_an_approval_and_a_green_pipeline() {
+        use crate::gitlab::MergeRequest;
+        let mut r = Run {
+            key: "A-1".into(),
+            phase: Phase::Passed,
+            mr: Some(MergeRequest {
+                iid: 7,
+                state: "opened".into(),
+                pipeline_status: "success".into(),
+                merge_status: "mergeable".into(),
+                approved_by: 1,
+                can_merge: true,
+                sha: "abc".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(can_merge(&r));
+        let mr = r.mr.as_mut().unwrap();
+        mr.approved_by = 0; // No approval rules and no approval: no merge.
+        assert!(!can_merge(&r));
+        let mr = r.mr.as_mut().unwrap();
+        mr.approved_by = 1;
+        mr.approvals_required = 2;
+        assert!(!can_merge(&r));
+        let mr = r.mr.as_mut().unwrap();
+        mr.approved_by = 2;
+        mr.pipeline_status = "running".into();
+        assert!(!can_merge(&r));
+        r.mr.as_mut().unwrap().pipeline_status = "success".into();
+        assert!(can_merge(&r));
+        // One try for each head commit.
+        r.auto_merge_sha = "abc".into();
+        assert!(!can_merge(&r));
+        r.auto_merge_sha.clear();
+        r.phase = Phase::NeedsYou;
+        assert!(!can_merge(&r));
+    }
+
+    #[test]
+    fn standin_takes_each_question_once() {
+        let mut r = Run {
+            key: "A-1".into(),
+            phase: Phase::NeedsInput,
+            question: "Per key or per account?".into(),
+            impl_thread: Some(engine::ThreadRef { id: "t1".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        assert!(wants_standin(&r));
+        r.standin_question = r.question.clone();
+        assert!(!wants_standin(&r));
+        r.question = "Another question".into();
+        assert!(wants_standin(&r));
+        r.standin_answers = STANDIN_MAX;
+        assert!(!wants_standin(&r));
     }
 
     fn at(s: &str) -> chrono::NaiveDateTime {

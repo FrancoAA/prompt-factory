@@ -45,6 +45,7 @@ Autopilot does steps that otherwise wait for you. It is off until you turn it on
 
 - **Assist** (the default): you start each ticket. Nothing changes.
 - **Supervised**: Autopilot starts tickets, tries a failed run again 2 times, moves a card to a lane such as **Blocked** when QA fails its last round, and sends failed pipelines and merge conflicts to the developer agent. You answer the questions and merge.
+- **Full**: Supervised, and a stand-in agent answers the agents' questions when it is sure. You merge.
 
 What Autopilot can do:
 
@@ -52,6 +53,7 @@ What Autopilot can do:
 - **Try a failed run again.** Only when T3 Code or its CLI failed (for example, T3 Code stopped), not when the agent's work failed. Set the number of tries (0 to 5) and the wait between them. The card keeps its whole timeline.
 - **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
 - **Fix a failed pipeline.** When the work is done (QA passed, or the agent finished with QA off) and the pipeline of its merge request fails, Autopilot does what **Fix the pipeline** does: it sends the failed jobs and the end of their logs to the developer agent. It sends each failed pipeline once, and at most the number of times you set (default 2) for a ticket. Then it stops and says so on the card and in the log. Needs GitLab (Settings → GitLab).
+- **Answer questions (stand-in).** When an agent asks a question, a stand-in agent (the QA agent of Settings → Agents, in a T3 Code thread with no project) reads the ticket, the work so far, the code in the agent's checkout (read only) and the question. It answers only when the ticket or the code gives the answer. A product decision, more work outside the ticket, a change to data, accounts, secrets or a deployment, or an approval stays with you. The answer and its reason go on the timeline ("The stand-in answered for you"); when it is not sure, the timeline says why and the question waits for you. It takes each question once, and at most 3 questions for a ticket.
 - **Fix merge conflicts.** Autopilot does what **Fix the conflicts** does: the developer agent rebases onto the target branch and fixes the conflicts. At most 2 times for a ticket. When a merge request has conflicts and a failed pipeline, the conflicts come first, because the rebase starts a new pipeline.
 
 Limits stop new starts, tries and fixes. Agents that work continue:
@@ -63,7 +65,7 @@ Limits stop new starts, tries and fixes. Agents that work continue:
 
 When Autopilot is on, the top bar has an **Autopilot** button. It shows the state: the number of agents at work, *paused*, the next start of the working hours, *budget used*, or *T3 Code is not running*. A click opens a panel with the next tickets in the lane, the tickets it skips and why, the last steps it did, **Pause** (or the switch), **Full log** and **Settings**. Each step also goes on the card's timeline, and a card that Autopilot started has an **Auto** tag. The log (`autopilot-log.json` in the app data folder) keeps the last 300 steps.
 
-Autopilot never merges and never approves. Merge requests need your approval.
+**Merge after approval** is off by default, and no preset turns it on. When you turn it on (Prompt Factory asks first), Autopilot merges a merge request, or adds it to the merge train, when all of these are true: the work passed QA, at least one reviewer approved (and every approval that GitLab requires), the pipeline passed, it has no conflicts and is no draft, and GitLab says it can merge. It tries each head commit once. The working hours and the pause stop it. Autopilot never approves a merge request.
 
 ## Keyboard
 

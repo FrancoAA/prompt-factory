@@ -516,6 +516,12 @@ pub struct Autopilot {
     pub pipeline_tries: u32,
     /// Ask the developer agent to fix the merge conflicts of the merge request.
     pub fix_conflicts: bool,
+    /// When an agent asks a question: wait (for the user) | standin (a
+    /// stand-in agent answers when it is sure).
+    pub questions: String,
+    /// Merge when the reviewers approved and the pipeline passed. Off by
+    /// default; no preset turns it on. Autopilot never approves.
+    pub merge_after_approval: bool,
     /// Agents at the same time, the agents the user starts included.
     pub max_agents: u32,
     /// USD per day for all agents. 0: no budget.
@@ -540,6 +546,8 @@ impl Default for Autopilot {
             fix_pipeline: false,
             pipeline_tries: 2,
             fix_conflicts: false,
+            questions: "wait".into(),
+            merge_after_approval: false,
             max_agents: 3,
             daily_budget: 0.0,
             hours: WorkHours::default(),
@@ -553,7 +561,10 @@ impl Autopilot {
         !self.paused && self.any_on()
     }
     pub fn any_on(&self) -> bool {
-        self.pick_up || self.qa_fail == "lane" || self.retries > 0 || self.fix_pipeline || self.fix_conflicts
+        self.pick_up || self.qa_fail == "lane" || self.retries > 0 || self.fix_pipeline
+            || self.fix_conflicts
+            || self.questions == "standin"
+            || self.merge_after_approval
     }
 }
 

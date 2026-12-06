@@ -175,6 +175,11 @@ pub struct Run {
     /// Conflict fixes that Autopilot sent, and the head commit it sent one for.
     pub auto_conflict_fixes: u32,
     pub auto_conflict_sha: String,
+    /// Answers of the stand-in agent, and the last question it took.
+    pub standin_answers: u32,
+    pub standin_question: String,
+    /// The head commit that Autopilot tried to merge.
+    pub auto_merge_sha: String,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
     pub live: bool,
@@ -236,6 +241,9 @@ impl Default for Run {
             auto_pipeline_id: 0,
             auto_conflict_fixes: 0,
             auto_conflict_sha: String::new(),
+            standin_answers: 0,
+            standin_question: String::new(),
+            auto_merge_sha: String::new(),
             live: false,
         }
     }
@@ -264,7 +272,7 @@ impl Run {
         });
         self.events.last_mut().unwrap()
     }
-    fn thread(&self, a: Agent) -> Option<&ThreadRef> {
+    pub(crate) fn thread(&self, a: Agent) -> Option<&ThreadRef> {
         match a {
             Agent::Implement => self.impl_thread.as_ref(),
             Agent::Qa => self.qa_thread.as_ref(),
@@ -3243,6 +3251,11 @@ pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
 /// What the user does with a ticket's merge request: `merge`, `auto` (merge
 /// when the pipeline passes), `train`, `rebase`, `cancel` (auto-merge) or `ready`.
 pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
+    mr_action_by(sh, key, action, "You").await
+}
+
+/// `mr_action` for `who` ("You" or "Autopilot"): the name on the timeline.
+pub async fn mr_action_by(sh: &S, key: &str, action: &str, who: &str) -> Result<()> {
     let gl = sh.gitlab()?;
     let old = ticket_mr(sh, key).ok_or_else(|| anyhow!("{key} has no merge request."))?;
     // Read it again: the merge calls send the head commit that GitLab has now.
@@ -3310,7 +3323,7 @@ pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
     }
     let text = if action == "merge" {
         if new.state == "merged" {
-            format!("You merged merge request !{n} into {target}")
+            format!("{who} merged merge request !{n} into {target}")
         } else {
             format!("GitLab merges merge request !{n} into {target}")
         }
@@ -3326,6 +3339,12 @@ pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
 }
 
 pub async fn answer(sh: &S, key: &str, text: &str) -> Result<()> {
+    send_answer(sh, key, text, "You answered", text).await
+}
+
+/// Sends an answer to the agent that waits. `what` and `detail` go on the
+/// timeline (the user's answer, or the stand-in's).
+pub async fn send_answer(sh: &S, key: &str, text: &str, what: &str, detail: &str) -> Result<()> {
     let text = text.trim();
     if text.is_empty() {
         bail!("Write a message first.");
@@ -3348,7 +3367,7 @@ pub async fn answer(sh: &S, key: &str, text: &str) -> Result<()> {
     let thread_id = thread.id.clone();
     sh.update(key, |r| {
         r.question.clear();
-        r.event("answer", "You answered").detail = text.to_string();
+        r.event("answer", what).detail = detail.to_string();
     });
     spawn_turn(
         sh.clone(),
