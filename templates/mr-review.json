@@ -1,0 +1,53 @@
+{
+  "promptFactory": "board",
+  "version": 1,
+  "board": {
+    "name": "Merge request review",
+    "icon": "gitMerge",
+    "jql": "",
+    "sources": [
+      { "id": "review-requests", "who": "reviewer", "projects": [], "labels": [], "drafts": false, "lane": "todo", "runSteps": false, "doneLane": "done" }
+    ],
+    "lanes": [
+      { "id": "todo", "name": "To review", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
+      { "id": "review", "name": "Agent review", "statuses": [], "dropStatus": "", "label": "", "actions": [{ "action": "stage:review", "from": [], "comment": "" }] },
+      { "id": "ready", "name": "Ready for you", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
+      { "id": "done", "name": "Done", "statuses": [], "dropStatus": "", "label": "", "actions": [] }
+    ],
+    "automation": { "afterAgent": "", "afterPass": "", "afterFail": "", "maxRounds": 2, "reviewFindings": true },
+    "stages": [
+      {
+        "id": "review",
+        "name": "Review",
+        "harness": { "provider": "", "model": "", "options": [] },
+        "workspace": "mergeRequest",
+        "projectId": "",
+        "prompt": "Review the merge request {{mr_url}}: {{summary}}. It goes from {{mr_branch}} into {{mr_target}}.\n\nRead its description and the ticket that it names, if there is one. Read the diff against the target branch, and the code around each change. When you can do it quickly, run the tests that cover the changed code.\n\nReport only real problems: bugs, missing cases, security holes, data loss, broken contracts, and tests that do not test the change. Do not report style, names or taste. Give each finding its file and line in the new code, a severity, and the evidence: the input, the code path or the test that shows it.\n\nDo not change, commit or push code. Do not post comments: Prompt Factory posts the findings that the user chooses.",
+        "fields": [
+          { "name": "risk", "kind": "choice", "help": "The risk of merging the change as it is.", "choices": ["low", "medium", "high"], "items": [] },
+          {
+            "name": "findings",
+            "kind": "list",
+            "help": "Each real problem. Empty when you found none.",
+            "choices": [],
+            "items": [
+              { "name": "file", "kind": "text", "help": "The path of the file in the new code.", "choices": [], "items": [] },
+              { "name": "line", "kind": "number", "help": "The line in the new code.", "choices": [], "items": [] },
+              { "name": "severity", "kind": "choice", "help": "blocker: fix it before the merge. major: fix it soon. minor: a small risk.", "choices": ["blocker", "major", "minor"], "items": [] },
+              { "name": "text", "kind": "text", "help": "The problem, in one or two sentences.", "choices": [], "items": [] },
+              { "name": "evidence", "kind": "text", "help": "What shows the problem: the input, the code path or the test.", "choices": [], "items": [] }
+            ]
+          }
+        ],
+        "outcomes": [
+          { "name": "clean", "when": "You found no real problem.", "lane": "ready", "wait": false },
+          { "name": "changes", "when": "You found at least one real problem.", "lane": "ready", "wait": true }
+        ],
+        "effects": [
+          { "id": "post-findings", "when": "changes", "kind": "mrComments", "list": "findings", "ask": true, "fileField": "file", "lineField": "line", "project": "", "issueType": "Bug", "titleField": "" }
+        ]
+      }
+    ]
+  },
+  "actions": []
+}

@@ -159,8 +159,15 @@ In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete
 
 The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
 
-- **New board** in the sidebar starts a board as an **Empty board** (the four lanes, nothing runs, no query), as **Development**, or as a **copy** of one of your boards.
-- Settings has a **This board** group with a board selector: **Board** (name, icon, delete), **Sources**, **Lanes**, **Stages** and **Autopilot**.
+- **New board** in the sidebar starts a board from one of these:
+  - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
+  - **Merge request review**: the merge requests that wait for your review. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself until you set the source to put new cards in Agent review and run its steps.
+  - **Exploratory testing**: no source (add a Jira query, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
+  - **Empty board** (the four lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
+  - A template and a file show a preview first: the sources, lanes, stages, effects and actions that you get.
+- Settings has a **This board** group with a board selector: **Board** (name, icon, delete), **Sources**, **Lanes**, **Stages**, **Autopilot** and **Export**.
+- **Export** saves the board as a board file (`merge-request-review.pfboard.json`), or copies its text. The file has the board's sources, lanes, pipeline, stages and effects, and the custom actions that its lanes use. It has no cards, runs, tokens, filters or Autopilot settings, and no T3 Code project ids (they are of this computer). The file has the saved board: save your changes first.
+- **New board → From a file** reads a board file (choose it, or paste its text). Nothing runs by itself on an imported board: Autopilot is off, and each effect asks first. The preview shows each shell command in full and each webhook address that the file adds, in a warning. An action that is the same as one of yours is used again; a different action with the same id gets a new id. A stage that works in a T3 Code project needs its project again (the preview says so). A file from a newer Prompt Factory is refused.
 - A new local task goes to the board you look at. When you delete a board, its local tasks and agent runs go to the first board. Jira does not change.
 - **Needs you** and **Agents at work** show the runs of all boards; with more than one board, each row names its board. A click opens the board and the ticket.
 - A ticket has one agent run at a time. When a ticket is on two boards, the other board shows where the run is, with **Open it on …**.
@@ -470,6 +477,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
 | `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
+| `src/boardfile.rs` | Board files: export, import (with the safety rules and the preview notes), and the built-in templates in `templates/` |
 | `src/effects.rs` | Stage effects: the items of a result list as merge request comments or Jira issues, after the user's click |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |

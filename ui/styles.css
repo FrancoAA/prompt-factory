@@ -1041,6 +1041,37 @@ body.resizing .drawer { animation: none; }
 .nb-tpl b svg.i { width: 15px; height: 15px; color: var(--text-muted); }
 .nb-tpl span { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
 @media (max-width: 640px) { .nb-tpl { grid-template-columns: minmax(0, 1fr); } }
+/* New board: the file chooser, and what a template or file gives. */
+.nb-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.nb-pick .help { margin: 0; }
+.nb-paste { margin-top: 8px; font-size: 12.5px; }
+.nb-paste summary { cursor: pointer; color: var(--text-muted); }
+.nb-paste textarea { margin-top: 6px; width: 100%; box-sizing: border-box; }
+.nb-prev-wrap { display: grid; gap: 10px; }
+.nb-prev-wrap:empty { display: none; }
+.nb-prev { display: grid; gap: 0; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.nb-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; padding: 10px 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.nb-row + .nb-row { border-top: 1px solid var(--border); }
+.nb-k { font-size: 12px; font-weight: 600; color: var(--text-muted); padding-top: 1px; }
+.nb-row ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+.nb-row .muted { color: var(--text-muted); }
+.nb-lanes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.nb-lane { display: inline-grid; gap: 1px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-weight: 500; }
+.nb-lane small { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.nb-lane small svg.i { width: 11px; height: 11px; }
+.nb-arrow { display: inline-flex; color: var(--text-muted); }
+.nb-arrow svg.i { width: 12px; height: 12px; }
+.nb-code { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono, monospace); color: var(--text); background: var(--canvas); border: 1px solid var(--border); border-radius: 6px; user-select: text; }
+.nb-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
+/* Settings → Export. */
+.exp-box { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.exp-col { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
+.exp-col > b { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.exp-col > b svg.i { width: 14px; height: 14px; color: var(--text-muted); }
+.exp-col ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; line-height: 1.5; color: var(--text-muted); }
+.exp-col li b { color: var(--text); font-weight: 500; }
+.exp-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 720px) { .exp-box { grid-template-columns: minmax(0, 1fr); } .nb-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .icon-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .icon-pick { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--control-radius); border: 1px solid var(--border); background: none; color: var(--text-muted); cursor: pointer; }
 .icon-pick:hover { color: var(--text); background: var(--accent-surface); }

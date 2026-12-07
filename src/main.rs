@@ -3,6 +3,7 @@
 
 mod actions;
 mod autopilot;
+mod boardfile;
 mod config;
 mod debug;
 mod engine;
@@ -429,6 +430,63 @@ fn run_stage(sh: State<'_, S>, key: String, stage: String, board: Option<String>
 fn stage_done(sh: State<'_, S>, id: String) -> Res<Snapshot> {
     stages::done(&sh, &id).map_err(err)?;
     Ok(sh.snapshot())
+}
+
+/// The board as a board file (JSON).
+#[tauri::command]
+fn board_export(sh: State<'_, S>, id: String) -> Res<String> {
+    boardfile::export(&sh.config(), &id).map_err(err)
+}
+
+/// Saves the board file where the user chooses. None: the user closed the dialog.
+#[tauri::command]
+async fn board_export_save(app: tauri::AppHandle, sh: State<'_, S>, id: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let cfg = sh.config();
+    let text = boardfile::export(&cfg, &id).map_err(err)?;
+    let name = boardfile::file_name(&cfg.board(&id).name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file().set_title("Export the board").set_file_name(&name).add_filter("Board file", &["json"]);
+    if let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) {
+        d = d.set_directory(dir);
+    }
+    d.save_file(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()));
+    });
+    let Some(path) = rx.await.map_err(err)? else { return Ok(None) };
+    std::fs::write(&path, text).map_err(err)?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// The text of a board file that the user chooses. None: the user closed the dialog.
+#[tauri::command]
+async fn board_file_pick(app: tauri::AppHandle) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut d = app.dialog().file().set_title("Import a board").add_filter("Board file", &["json"]);
+    if let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) {
+        d = d.set_directory(dir);
+    }
+    d.pick_file(move |f| {
+        let _ = tx.send(f.and_then(|f| f.into_path().ok()));
+    });
+    let Some(path) = rx.await.map_err(err)? else { return Ok(None) };
+    if std::fs::metadata(&path).map_err(err)?.len() > boardfile::MAX_BYTES as u64 {
+        return Err("The file is too large for a board file.".into());
+    }
+    Ok(Some(std::fs::read_to_string(&path).map_err(|_| "Could not read the file as text.".to_string())?))
+}
+
+/// A board from a board file, made to fit these settings, with notes for the preview. Nothing is saved.
+#[tauri::command]
+fn board_import(sh: State<'_, S>, text: String) -> Res<boardfile::Imported> {
+    boardfile::import(&sh.config(), &text).map_err(err)
+}
+
+/// A built-in template, as `board_import` gives it.
+#[tauri::command]
+fn board_template(sh: State<'_, S>, id: String) -> Res<boardfile::Imported> {
+    boardfile::template(&sh.config(), &id).map_err(err)
 }
 
 /// Sends the chosen items of a stage result's effect: merge request comments
@@ -1179,6 +1237,9 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
         "run_stage" => out(run_stage(st(), key()?, arg(&a, "stage")?, arg(&a, "board")?)?),
         "stage_done" => out(stage_done(st(), arg(&a, "id")?)?),
+        "board_export" => out(board_export(st(), arg(&a, "id")?)?),
+        "board_import" => out(board_import(st(), arg(&a, "text")?)?),
+        "board_template" => out(board_template(st(), arg(&a, "id")?)?),
         "stage_effect_send" => out(stage_effect_send(st(), arg(&a, "id")?, arg(&a, "effect")?, arg(&a, "items")?).await?),
         "answer_questions" => out(answer_questions(
             st(),
@@ -1304,6 +1365,11 @@ fn main() {
             run_stage,
             stage_done,
             stage_effect_send,
+            board_export,
+            board_export_save,
+            board_file_pick,
+            board_import,
+            board_template,
             answer_questions,
             action_info,
             set_action_secret,

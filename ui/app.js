@@ -4354,42 +4354,148 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
 
 // ------------------------------------------------------------ new board
 
+/** "Merge requests that wait for your review", for a GitLab source. */
+function sourceLine(s) {
+  const where = (s.projects || []).length ? ` in ${s.projects.join(", ")}` : "";
+  const who = { reviewer: "that wait for your review", assignee: "assigned to you", author: "that you made", anyone: "" }[s.who] ?? "";
+  return s.who === "anyone" ? `All open merge requests${where || " (add a project)"}` : `Merge requests ${who}${where}`;
+}
+
+/** What a board file or template gives: its sources, lanes, stages and effects, and the notes. */
+function boardPreviewHtml(imp) {
+  const b = imp.board;
+  const laneName = (id) => b.lanes.find((l) => l.id === id)?.name || "";
+  const stageName = (a) => b.stages.find((s) => `stage:${s.id}` === a)?.name;
+  const srcs = [b.jql ? `Jira: <code>${esc(clip(b.jql, 90))}</code>` : "", ...(b.sources || []).map((s) => `GitLab: ${esc(sourceLine(s))}`)].filter(Boolean);
+  const lanes = b.lanes
+    .map((l) => {
+      const steps = l.actions.map((s) => stageName(s.action)).filter(Boolean);
+      return `<span class="nb-lane">${esc(l.name)}${steps.length ? `<small>${ic("bot")}${esc(steps.join(", "))}</small>` : ""}</span>`;
+    })
+    .join(`<span class="nb-arrow" aria-hidden="true">${ic("chevronRight")}</span>`);
+  const stages = b.stages.map(
+    (st) => `<li><b>${esc(st.name)}</b> <span class="muted">· ${esc(WORKSPACES[st.workspace]?.short || "")}</span><br><span class="muted">${esc(outcomesLine(st, b))}</span></li>`
+  );
+  const effects = b.stages.flatMap((st) =>
+    (st.effects || []).map((e) => {
+      const what = e.kind === "jiraIssues" ? `creates a Jira ${e.issueType || "Bug"} from each item of ${e.list}` : `posts the ${e.list} as merge request comments`;
+      return `<li><b>${esc(st.name)}</b> ${esc(what)}${e.when ? ` after the outcome ${esc(e.when)}` : ""}. ${e.ask ? "It asks you first." : "<b>It sends without asking.</b>"}</li>`;
+    })
+  );
+  const actions = (imp.actions || []).map((a) => `<li><b>${esc(a.name)}</b> · ${esc(KINDS[a.kind]?.name || a.kind)}</li>`);
+  const row = (k, v) => `<div class="nb-row"><span class="nb-k">${k}</span><div>${v}</div></div>`;
+  const warns = imp.notes.filter((n) => n.warn);
+  const infos = imp.notes.filter((n) => !n.warn);
+  return `<div class="nb-prev">
+      ${row("Sources", srcs.length ? srcs.join("<br>") : `<span class="muted">None. Add one in Settings → Sources, or make local tasks.</span>`)}
+      ${row("Lanes", `<div class="nb-lanes">${lanes}</div>`)}
+      ${row("Stages", stages.length ? `<ul>${stages.join("")}</ul>` : `<span class="muted">None</span>`)}
+      ${effects.length ? row("Effects", `<ul>${effects.join("")}</ul>`) : ""}
+      ${actions.length ? row("Actions", `<ul>${actions.join("")}</ul>`) : ""}
+    </div>
+    ${warns.map((n) => `<div class="alert warning">${ic("alert")}<div class="alert-body">${esc(n.text)}${n.code ? `<pre class="nb-code">${esc(n.code)}</pre>` : ""}</div></div>`).join("")}
+    ${infos.length ? `<ul class="nb-notes">${infos.map((n) => `<li>${esc(n.text)}${n.code ? `<pre class="nb-code">${esc(n.code)}</pre>` : ""}</li>`).join("")}</ul>` : ""}`;
+}
+
 /**
- * The New board dialog. A board starts empty, as the Development board, or as
- * a copy of a board. Settings → Board, Lanes and Autopilot change it later.
+ * The New board dialog. A board starts empty, as the Development board, from
+ * a template (merge request review, exploratory testing), as a copy of a
+ * board, or from a board file. Settings changes it later.
  */
 function openNewBoard() {
   const list = boards();
-  const st = { from: "dev", copy: curBoard().id, name: "" };
+  const st = { from: "dev", copy: curBoard().id, imp: null, file: "", seq: 0 };
   const TPL = {
-    empty: { icon: "plus", name: "Empty board", text: "The four lanes, and nothing runs. No Jira query: add one, or make local tasks." },
-    dev: { icon: "kanban", name: "Development", text: "Your tickets → implementation agent → QA → merge request." },
-    copy: { icon: "copy", name: "Copy a board", text: "The same query, lanes, pipeline and Autopilot as one of your boards." },
+    dev: { icon: "kanban", name: "Development", text: "Your Jira tickets → implementation agent → QA → merge request." },
+    mrReview: { icon: "gitMerge", name: "Merge request review", text: "Merge requests that wait for your review → an agent reviews → you post the findings." },
+    exploratory: { icon: "compass", name: "Exploratory testing", text: "Tickets or test charters → a test plan → an agent tests in the browser → you file the bugs." },
+    empty: { icon: "plus", name: "Empty board", text: "The four lanes, and nothing runs. No source: add one, or make local tasks." },
+    copy: { icon: "copy", name: "Copy a board", text: "The same sources, lanes, stages and Autopilot as one of your boards." },
+    file: { icon: "upload", name: "From a file", text: "A board that someone exported from Prompt Factory." },
   };
   const modal = openModal(
-    `<div class="mh sep"><div><h2>New board</h2><p>A board has its own Jira query, lanes, agent pipeline and Autopilot. Start from one of these and change it in Settings.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic("x")}</button></div>
+    `<div class="mh sep"><div><h2>New board</h2><p>A board has its own sources, lanes, stages and Autopilot. Start from one of these and change it in Settings.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic("x")}</button></div>
     <div class="mb nb">
-      <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="For example: Merge request review" style="max-width:360px"></div>
+      <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="Development" style="max-width:360px"></div>
       <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)
-        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "empty" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}</b><span>${t.text}</span></button>`)
+        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "empty" || k === "file" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}</b><span>${t.text}</span></button>`)
         .join("")}</div></div>
       <div class="field nb-copy hidden"><label for="nb-copy">Board to copy</label><select class="input" id="nb-copy" style="max-width:360px">${list
         .map((b) => `<option value="${esc(b.id)}" ${b.id === st.copy ? "selected" : ""}>${esc(b.name)}</option>`)
         .join("")}</select></div>
+      <div class="field nb-file hidden"><label>Board file</label>
+        <div class="nb-pick"><button type="button" class="btn outline sm" id="nb-pick">${ic("folder")}Choose a file…</button><span class="help" id="nb-fname">A <code>.pfboard.json</code> file.</span>
+          <input type="file" id="nb-input" accept=".json,application/json" hidden></div>
+        <details class="nb-paste"><summary>Paste the text of the file</summary><textarea class="input mono" id="nb-text" rows="5" spellcheck="false" placeholder='{"promptFactory": "board", …}'></textarea></details></div>
+      <div id="nb-prev" class="nb-prev-wrap" aria-live="polite"></div>
       <div id="nb-err" class="alert error hidden" role="alert"></div>
     </div>
     <div class="mf"><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nb-ok">${ic("plus")}Make the board</button></div>`,
-    { wide: true, guard: () => ($("#nb-name").value.trim() ? "Discard the new board?" : null) }
+    { wide: true, guard: () => ($("#nb-name").value.trim() || st.file ? "Discard the new board?" : null) }
   );
+  const prev = $("#nb-prev", modal);
+  const errBox = $("#nb-err", modal);
+  const okBtn = $("#nb-ok", modal);
+  const showErr = (title, err) => {
+    errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>${esc(title)}</b>${esc(err)}</div>`;
+    errBox.classList.remove("hidden");
+  };
+  const fallbackName = () =>
+    ({ empty: "New board", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` })[st.from] || st.imp?.board.name || TPL[st.from]?.name || "Board";
+  /** Reads the template or the file, and shows what it gives. */
+  const load = async () => {
+    const n = ++st.seq;
+    st.imp = null;
+    errBox.classList.add("hidden");
+    prev.innerHTML = "";
+    const tpl = st.from === "mrReview" || st.from === "exploratory";
+    if (!tpl && !(st.from === "file" && st.file.trim())) return syncOk();
+    prev.innerHTML = `<div class="loading">${spinner()}Reading…</div>`;
+    try {
+      const imp = tpl ? await invoke("board_template", { id: st.from }) : await invoke("board_import", { text: st.file });
+      if (n !== st.seq) return;
+      st.imp = imp;
+      prev.innerHTML = boardPreviewHtml(imp);
+    } catch (err) {
+      if (n !== st.seq) return;
+      prev.innerHTML = "";
+      showErr(st.from === "file" ? "Could not read the board file" : "Could not read the template", err);
+    }
+    syncOk();
+  };
+  const syncOk = () => {
+    okBtn.disabled = (st.from === "file" || st.from === "mrReview" || st.from === "exploratory") && !st.imp;
+    $("#nb-name", modal).placeholder = fallbackName();
+  };
   const sync = () => {
     modal.querySelectorAll("[data-from]").forEach((b) => {
       b.classList.toggle("on", b.dataset.from === st.from);
       b.setAttribute("aria-checked", String(b.dataset.from === st.from));
     });
     $(".nb-copy", modal).classList.toggle("hidden", st.from !== "copy");
+    $(".nb-file", modal).classList.toggle("hidden", st.from !== "file");
+    load();
+  };
+  const setFile = (text, name) => {
+    st.file = text;
+    $("#nb-fname", modal).textContent = name || "Pasted text";
+    load();
   };
   sync();
   $("#nb-name", modal).focus();
+  $("#nb-copy", modal).addEventListener("change", syncOk);
+  $("#nb-input", modal).addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 1024 * 1024) return showErr("Could not read the board file", "The file is too large for a board file.");
+    setFile(await f.text(), f.name);
+  });
+  let pasteTimer;
+  $("#nb-text", modal).addEventListener("input", (e) => {
+    clearTimeout(pasteTimer);
+    pasteTimer = setTimeout(() => setFile(e.target.value, ""), 300);
+  });
   modal.addEventListener("click", async (e) => {
     if (e.target.closest("[data-close]")) return closeModal();
     const f = e.target.closest("[data-from]");
@@ -4397,12 +4503,25 @@ function openNewBoard() {
       st.from = f.dataset.from;
       return sync();
     }
-    if (!e.target.closest("#nb-ok")) return;
-    const fallback = { empty: "New board", dev: "Development", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` }[st.from];
-    const name = $("#nb-name", modal).value.trim() || fallback;
+    if (e.target.closest("#nb-pick")) {
+      if (WEB) return $("#nb-input", modal).click();
+      try {
+        const text = await invoke("board_file_pick");
+        if (text != null) setFile(text, "The chosen file");
+      } catch (err) {
+        showErr("Could not read the board file", err);
+      }
+      return;
+    }
+    if (!e.target.closest("#nb-ok") || okBtn.disabled) return;
+    const name = $("#nb-name", modal).value.trim() || fallbackName();
     // id "": Prompt Factory makes one from the name. Missing fields take the Development defaults.
     let board;
-    if (st.from === "copy") board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
+    let actions = [];
+    if (st.imp) {
+      board = { ...structuredClone(st.imp.board), name };
+      actions = structuredClone(st.imp.actions || []);
+    } else if (st.from === "copy") board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
     else if (st.from === "dev") board = { id: "", name, icon: "kanban" };
     else
       board = {
@@ -4414,12 +4533,12 @@ function openNewBoard() {
         automation: { afterAgent: "", afterPass: "", afterFail: "", maxRounds: 2, reviewFindings: true },
       };
     const before = new Set(list.map((b) => b.id));
-    const btn = $("#nb-ok", modal);
-    btn.disabled = true;
-    btn.innerHTML = `${spinner()}Making…`;
+    okBtn.disabled = true;
+    okBtn.innerHTML = `${spinner()}Making…`;
     try {
       const config = structuredClone(snap.config);
       config.boards.push(board);
+      config.actions = [...(config.actions || []), ...actions];
       applySnapshot(await invoke("save_settings", { config }));
       const made = boards().find((b) => !before.has(b.id));
       closeModal(true);
@@ -4427,18 +4546,17 @@ function openNewBoard() {
         setBoard(made.id);
         if (ui.view === "stats") closeStats();
         else render();
-        toast(`${made.name} is ready`, made.jql ? "Its tickets load now." : "Add a Jira query in Settings → Board, or make local tasks.", "good");
+        const src = made.jql || (made.sources || []).length;
+        toast(`${made.name} is ready`, src ? "Its cards load now." : "Add a source in Settings → Sources, or make local tasks.", "good");
       }
     } catch (err) {
-      const box = $("#nb-err", modal);
-      box.innerHTML = `${ic("alert")}<div class="alert-body"><b>Could not make the board</b>${esc(err)}</div>`;
-      box.classList.remove("hidden");
-      btn.disabled = false;
-      btn.innerHTML = `${ic("plus")}Make the board`;
+      showErr("Could not make the board", err);
+      okBtn.disabled = false;
+      okBtn.innerHTML = `${ic("plus")}Make the board`;
     }
   });
   $("#nb-name", modal).addEventListener("keydown", (e) => {
-    if (e.key === "Enter") $("#nb-ok", modal).click();
+    if (e.key === "Enter") okBtn.click();
   });
 }
 
@@ -4472,7 +4590,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <div class="side-h">This board</div>
         <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
-        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="sources">${ic("download")}Sources</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button>
+        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="sources">${ic("download")}Sources</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button><button data-tab="export">${ic("upload")}Export</button>
         <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
@@ -4815,6 +4933,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       await showBoard();
     } else if (name === "stages") {
       await showStages();
+    } else if (name === "export") {
+      collect();
+      showExport();
     } else if (name === "autopilot") {
       collect();
       showAutopilotPage(main, cfg, bd, () => (touched = true));
@@ -5158,6 +5279,77 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         pickers.stage = null;
         pickers.stageOf = null;
         draw();
+      }
+    };
+  }
+
+  /**
+   * Settings → Export: the board as a board file. The file has the saved
+   * board, so changes in this dialog must be saved first.
+   */
+  function showExport() {
+    const saved = snap.config.boards.find((b) => b.id === bd.id);
+    const changed = !saved || JSON.stringify(saved) !== JSON.stringify(bd);
+    const used = [...new Set(bd.lanes.flatMap((l) => l.actions.map((s) => s.action)))].map((id) => cfg.actions?.find((a) => a.id === id)).filter(Boolean);
+    const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+    const effects = (bd.stages || []).reduce((k, st) => k + (st.effects || []).length, 0);
+    main.innerHTML = `<div><h3>Export</h3><p class="d">Save ${esc(bd.name)} as a board file. Someone imports it with <b>New board → From a file</b>, and gets the same flow on their own board.</p></div>
+      <div class="exp-box">
+        <div class="exp-col"><b>${ic("check")}In the file</b><ul>
+          ${bd.jql ? "<li>The Jira query</li>" : ""}
+          ${(bd.sources || []).length ? `<li>${n(bd.sources.length, "GitLab source")}</li>` : ""}
+          <li>${n(bd.lanes.length, "lane")} with their steps, and the agent pipeline</li>
+          ${(bd.stages || []).length ? `<li>${n(bd.stages.length, "stage")} with prompts, outcomes and result fields</li>` : ""}
+          ${effects ? `<li>${n(effects, "effect")}</li>` : ""}
+          ${used.length ? `<li>The actions that the lanes use: ${used.map((a) => `<b>${esc(a.name)}</b> (${esc(KINDS[a.kind]?.name || a.kind)})`).join(", ")}</li>` : ""}
+        </ul></div>
+        <div class="exp-col"><b>${ic("x")}Not in the file</b><ul>
+          <li>Cards, agent runs and stage results</li>
+          <li>Tokens and passwords (a webhook keeps only the name of its secret header)</li>
+          <li>Your filters and Autopilot settings</li>
+          <li>The T3 Code projects of the stages, because they are of this computer</li>
+        </ul></div>
+      </div>
+      ${
+        changed
+          ? `<div class="alert warning">${ic("alert")}<div class="alert-body">${saved ? "This board has changes that are not saved. The file has the saved board. Save first to export the changes." : "Save the new board first. Then you can export it."}</div></div>`
+          : ""
+      }
+      ${
+        used.some((a) => a.kind !== "agent")
+          ? `<p class="help">The file has the commands and addresses of the shell and webhook actions. Share it only with people who may see them.</p>`
+          : ""
+      }
+      <div class="exp-acts"><button type="button" class="btn primary sm" id="exp-save" ${saved ? "" : "disabled"}>${ic("download")}Save to a file…</button><button type="button" class="btn outline sm" id="exp-copy" ${saved ? "" : "disabled"}>${ic("copy")}Copy the text</button></div>`;
+    const fileName = () => `${(saved.name || "board").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "board"}.pfboard.json`;
+    $("#exp-save", main).onclick = async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try {
+        if (WEB) {
+          const text = await invoke("board_export", { id: saved.id });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+          a.download = fileName();
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+          toast("The board file is ready", `Your browser saves it as ${fileName()}.`, "good");
+        } else {
+          const path = await invoke("board_export_save", { id: saved.id });
+          if (path) toast("Board exported", path, "good");
+        }
+      } catch (err) {
+        toast("Could not export the board", String(err), "warn");
+      }
+      b.disabled = false;
+    };
+    $("#exp-copy", main).onclick = async () => {
+      try {
+        copyText(await invoke("board_export", { id: saved.id }), "Board file copied");
+      } catch (err) {
+        toast("Could not export the board", String(err), "warn");
       }
     };
   }
@@ -6104,7 +6296,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     collect();
     pickers = {};
     bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
-    if (["boardinfo", "sources", "board", "stages", "autopilot"].includes(tab)) show(tab);
+    if (["boardinfo", "sources", "board", "stages", "autopilot", "export"].includes(tab)) show(tab);
   });
   $("#s-side", modal).addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
