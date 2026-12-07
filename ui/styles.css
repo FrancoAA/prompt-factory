@@ -545,9 +545,8 @@ body.drawer-docked.has-drawer .lane-add { display: none; }
 body.drawer-docked.has-drawer .board { grid-template-columns: repeat(var(--lanes, 4), minmax(150px, 1fr)); gap: 10px; padding-left: 12px; padding-right: 12px; }
 body.drawer-docked.has-drawer .card { padding: 10px 11px 11px; }
 body.drawer-docked.has-drawer .card .title { font-size: 13.5px; }
-body.drawer-docked.has-drawer .col-h { font-size: 13px; }
 /* Narrow lanes: the hidden lane button must not take the lane name's space. It floats over the head's end and gets a background when it shows. */
-body.drawer-docked.has-drawer .col-h { position: relative; }
+body.drawer-docked.has-drawer .col-h { font-size: 13px; position: relative; }
 body.drawer-docked.has-drawer .col-tools { position: absolute; right: 0; top: 4px; }
 body.drawer-docked.has-drawer .col-h .lane-btn { background-color: var(--canvas); }
 body.drawer-docked.has-drawer .col-h .lane-btn:hover, body.drawer-docked.has-drawer .col-h .lane-btn[aria-expanded="true"] { background: linear-gradient(var(--accent-surface), var(--accent-surface)) var(--canvas); }
@@ -694,10 +693,9 @@ body.resizing .drawer { animation: none; }
 
 /* segmented tabs (T3 Code's ToggleGroup) */
 .tabs { display: flex; gap: 2px; margin: 0 16px 0 20px; padding: 2px; border-radius: 9px; background: var(--muted); align-self: flex-start; box-shadow: inset 0 0 0 1px var(--border); }
-.tabs button { height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--text-muted); font-size: 13px; font-weight: 500; cursor: pointer; }
+.tabs button { height: 26px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--text-muted); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 .tabs button:hover { color: var(--text); }
 .tabs button.on { background: var(--surface-overlay); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 22%), inset 0 0 0 1px var(--border); font-weight: 600; }
-.tabs button { display: inline-flex; align-items: center; gap: 6px; }
 .tab-count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--muted); color: var(--text-muted); font-size: 10.5px; font-weight: 600; display: inline-grid; place-items: center; font-variant-numeric: tabular-nums; }
 .tab-count:empty { display: none; }
 .tabs button.on .tab-count { background: var(--accent-surface); color: var(--text); }
@@ -1173,17 +1171,13 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .board { grid-template-columns: repeat(var(--lanes, 4), 85%) 30px; }
   .board-scroll { scroll-snap-type: x mandatory; scroll-padding-left: 12px; }
   .col { scroll-snap-align: start; }
-  .drawer { width: 100%; border-left: 0; }
   .drawer-resize, .sb-toggle { display: none; }
   .modal .row2, .modal .row3 { grid-template-columns: minmax(0, 1fr); }
   .settings { grid-template-columns: minmax(0, 1fr); height: auto; }
   .side { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
-  .side-h { display: none; }
   .tb-info { overflow: hidden; }
-}
-/* Phones and narrow windows: dialogs and the ticket panel fill the screen, and their
-   content stacks in one column, so nothing scrolls sideways. A confirmation stays a small card. */
-@media (max-width: 720px) {
+  /* Phones and narrow windows: dialogs and the ticket panel fill the screen, and their
+     content stacks in one column, so nothing scrolls sideways. A confirmation stays a small card. */
   .drawer, body.drawer-docked .drawer {
     position: fixed; inset: 0; width: 100%; max-width: none; z-index: 25;
     border: 0; box-shadow: none; animation-name: sheet-in;
@@ -1548,9 +1542,8 @@ body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work { dis
 .sx-x span { white-space: nowrap; overflow: visible; }
 .sx-tip { position: absolute; bottom: calc(100% + 6px); transform: translateX(-50%); z-index: 2; display: grid; gap: 1px; padding: 7px 10px; border-radius: 8px; background: var(--surface-overlay); border: 1px solid var(--border); box-shadow: var(--shadow-pop); font-size: 12px; white-space: nowrap; pointer-events: none; }
 .sx-tip b { font-weight: 600; }
-.sx-tip .v { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.sx-tip .v { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); }
 .sx-tip span { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.sx-tip .v { color: var(--text); }
 
 /* Per task table */
 .sx-tablewrap { overflow-x: auto; margin: 0 -16px -16px; container-type: inline-size; }
@@ -1745,16 +1738,12 @@ body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work { dis
   .op-cost { margin-left: 29px; }
   .op-sug-h { align-items: flex-start; }
   .op-ch { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 720px) {
   .sx { padding: 14px 12px 28px; gap: 12px; }
   .sx-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .sx-tv { font-size: 20px; }
   /* Label, value, then the trend and its sparkline on one row. */
   .sx-tile { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "l l" "v v" "t k" "s s"; padding: 10px 12px; }
   .sx-tl { grid-area: l; }
-  .sx-tv { grid-area: v; white-space: nowrap; }
+  .sx-tv { grid-area: v; white-space: nowrap; font-size: 20px; }
   .sx-tile .sx-trend { grid-area: t; justify-self: start; }
   .sx-spark { grid-area: k; width: 100%; height: 22px; }
   .sx-tile .sx-ts { grid-area: s; }
