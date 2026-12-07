@@ -1304,7 +1304,7 @@ function renderShell() {
   // The narrow window has no sidebar: the top bar picks the board.
   const pick = $("#tb-boards");
   pick.classList.toggle("hidden", boards().length < 2 || stats);
-  setHtml(pick, boards().map((b) => `<option value="${esc(b.id)}" ${b.id === curBoard().id ? "selected" : ""}>${esc(b.name)}</option>`).join(""));
+  setHtml(pick, optionsHtml(boards().map((b) => [b.id, esc(b.name)]), curBoard().id));
   pick.value = curBoard().id;
   // The narrow top bar has one button that switches between the board and Stats.
   const sw = $("#btn-view-compact");
@@ -4847,7 +4847,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   const saved = JSON.stringify(snap.config);
   // The board that the "This board" pages change. It starts as the open board.
   let bd = cfg.boards.find((b) => b.id === curBoard().id) || cfg.boards[0];
-  const boardOpts = () => cfg.boards.map((b) => `<option value="${esc(b.id)}" ${b === bd ? "selected" : ""}>${esc(b.name || "Board")}</option>`).join("");
+  const boardOpts = () => optionsHtml(cfg.boards.map((b) => [b.id, esc(b.name || "Board")]), bd.id);
   let pickers = {};
   // The agent roles on Settings → Agents, and the box of each picker.
   const ROLE_BOX = { implement: "#s-impl", qa: "#s-qa", coordinator: "#s-coord", reviewer: "#s-reviewer" };
@@ -5036,7 +5036,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   /** Connects the buttons of the path rows. `why` gives the text of the warning when a folder does not open. */
   const pathButtons = (why) => {
     main.querySelectorAll("[data-copy-path]").forEach((b) => (b.onclick = () => copyText(b.dataset.copyPath, "Path copied")));
-    main.querySelectorAll("[data-open-path]").forEach((b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch((e) => toast("Could not open the folder", why(e), "warn"))));
+    main.querySelectorAll("[data-open-path]").forEach(
+      (b) => (b.onclick = () => invoke("open_path", { path: b.dataset.openPath }).catch((e) => toast("Could not open the folder", why(e), "warn")))
+    );
   };
 
   /** Settings → Debug (debug mode only): the files, a report to copy, and the live log. */
@@ -5551,16 +5553,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const saved = snap.config.boards.find((b) => b.id === bd.id);
     const changed = !saved || stableJson(saved) !== stableJson(bd);
     const used = [...new Set(bd.lanes.flatMap((l) => l.actions.map((s) => s.action)))].map((id) => cfg.actions?.find((a) => a.id === id)).filter(Boolean);
-    const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
     const effects = (bd.stages || []).reduce((k, st) => k + (st.effects || []).length, 0);
     main.innerHTML = `<div><h3>Export</h3><p class="d">Save ${esc(bd.name)} as a board file. Someone imports it with <b>New board → From a file</b>, and gets the same flow on their own board.</p></div>
       <div class="exp-box">
         <div class="exp-col"><b>${ic("check")}In the file</b><ul>
           ${bd.jql ? "<li>The Jira query</li>" : ""}
-          ${(bd.sources || []).length ? `<li>${n(bd.sources.length, "GitLab source")}</li>` : ""}
-          <li>${n(bd.lanes.length, "lane")} with their steps, and the agent pipeline</li>
-          ${(bd.stages || []).length ? `<li>${n(bd.stages.length, "stage")} with prompts, outcomes and result fields</li>` : ""}
-          ${effects ? `<li>${n(effects, "effect")}</li>` : ""}
+          ${(bd.sources || []).length ? `<li>${plural(bd.sources.length, "GitLab source")}</li>` : ""}
+          <li>${plural(bd.lanes.length, "lane")} with their steps, and the agent pipeline</li>
+          ${(bd.stages || []).length ? `<li>${plural(bd.stages.length, "stage")} with prompts, outcomes and result fields</li>` : ""}
+          ${effects ? `<li>${plural(effects, "effect")}</li>` : ""}
           ${used.length ? `<li>The actions that the lanes use: ${used.map((a) => `<b>${esc(a.name)}</b> (${esc(KINDS[a.kind]?.name || a.kind)})`).join(", ")}</li>` : ""}
         </ul></div>
         <div class="exp-col"><b>${ic("x")}Not in the file</b><ul>
