@@ -298,26 +298,50 @@ pub fn remote_implement(
     branch: &str,
     message: &str,
 ) -> String {
-    let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
-    let match_on = match_on(project_key, project_name);
+    let step1 = format!(
+        "Find the repository there: call `t3_project_list` with the environmentId. Match the projects against {}\
+the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.",
+        match_on(project_key, project_name)
+    );
+    let workspace = format!(
+        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"branch\": \"{branch}\", \"baseRef\": <the default branch, as origin/<name> when the repository has a remote>, \"startFromOrigin\": true}}`. \
+If the branch exists, add -2, -3 and so on, and use the new name in the message too.\n"
+    );
+    coordinator_message(r, Coordinated::Developer, &step1, "the project", &workspace, &implement_schema(), message)
+}
+
+/// The agent that a coordinator starts in a linked environment.
+enum Coordinated {
+    Developer,
+    Qa,
+    Action,
+}
+
+/// The first message for a coordinator: the agent works in a linked environment.
+/// `step1` finds the project, `project` is the `projectId` text, and
+/// `workspace` is the `workspaceStrategy` line (or empty).
+fn coordinator_message(r: &Remote, kind: Coordinated, step1: &str, project: &str, workspace: &str, schema: &Value, message: &str) -> String {
+    let (env, label, title) = (r.env_id, r.env_label, r.title);
+    let (task, agent) = match kind {
+        Coordinated::Developer => (format!("The work on ticket {} happens", r.key), "developer agent"),
+        Coordinated::Qa => (format!("QA for ticket {} happens", r.key), "QA agent"),
+        Coordinated::Action => (format!("A task for ticket {} runs", r.key), "agent"),
+    };
     format!(
-        "You are a coordinator. The work on ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
+        "You are a coordinator. {task} on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
 Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
 ## Steps\n\
-1. Find the repository there: call `t3_project_list` with the environmentId. Match the projects against {match_on}\
-the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.\n\
-2. Start the developer agent there with `t3_thread_launch`:\n\
-   - `environmentId`: \"{env}\", `projectId`: the project, `title`: \"{title}\"\n\
+1. {step1}\n\
+2. Start the {agent} there with `t3_thread_launch`:\n\
+   - `environmentId`: \"{env}\", `projectId`: {project}, `title`: \"{title}\"\n\
    - `modelSelection`: {model}.\n\
    - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
-   - `workspaceStrategy`: `{{\"type\": \"worktree\", \"branch\": \"{branch}\", \"baseRef\": <the default branch, as origin/<name> when the repository has a remote>, \"startFromOrigin\": true}}`. \
-If the branch exists, add -2, -3 and so on, and use the new name in the message too.\n\
-   - `outputSchema`: the schema below. `message`: the text between the lines below.\n\
+{workspace}- `outputSchema`: the schema below. `message`: the text between the lines below.\n\
 {COORDINATOR_WAIT}\n\
-## Output schema for the developer agent\n```json\n{schema}\n```\n\n\
-## Message for the developer agent\n-----\n{message}\n-----\n",
+## Output schema for the {agent}\n```json\n{schema}\n```\n\n\
+## Message for the {agent}\n-----\n{message}\n-----\n",
         model = model_selection(r.harness),
-        schema = serde_json::to_string_pretty(&implement_schema()).unwrap_or_default(),
+        schema = serde_json::to_string_pretty(schema).unwrap_or_default(),
         message = message.trim(),
     )
 }
@@ -330,25 +354,11 @@ pub fn remote_qa(
     qa_branch: &str,
     message: &str,
 ) -> String {
-    let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
-    format!(
-        "You are a coordinator. QA for ticket {key} happens on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
-Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
-## Steps\n\
-1. The repository there is the T3 project `{project_id}`.\n\
-2. Start the QA agent there with `t3_thread_launch`:\n\
-   - `environmentId`: \"{env}\", `projectId`: \"{project_id}\", `title`: \"{title}\"\n\
-   - `modelSelection`: {model}.\n\
-   - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
-   - `workspaceStrategy`: `{{\"type\": \"worktree\", \"baseRef\": \"{impl_branch}\", \"branch\": \"{qa_branch}\", \"startFromOrigin\": false}}`\n\
-   - `outputSchema`: the schema below. `message`: the text between the lines below.\n\
-{COORDINATOR_WAIT}\n\
-## Output schema for the QA agent\n```json\n{schema}\n```\n\n\
-## Message for the QA agent\n-----\n{message}\n-----\n",
-        model = model_selection(r.harness),
-        schema = serde_json::to_string_pretty(&qa_schema()).unwrap_or_default(),
-        message = message.trim(),
-    )
+    let step1 = format!("The repository there is the T3 project `{project_id}`.");
+    let workspace = format!(
+        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"baseRef\": \"{impl_branch}\", \"branch\": \"{qa_branch}\", \"startFromOrigin\": false}}`\n"
+    );
+    coordinator_message(r, Coordinated::Qa, &step1, &format!("\"{project_id}\""), &workspace, &qa_schema(), message)
 }
 
 /// What an agent of a custom action returns.
@@ -408,31 +418,14 @@ pub fn earlier_findings(list: &[(String, String, String)]) -> String {
 
 /// First message for a coordinator that runs a custom action's agent in a linked environment.
 pub fn remote_action(r: &Remote, project_id: &str, message: &str, schema: &Value) -> String {
-    let (env, label, key, title) = (r.env_id, r.env_label, r.key, r.title);
-    let project = if project_id.is_empty() {
+    let step1 = if project_id.is_empty() {
         "Find the repository there: call `t3_project_list` with the environmentId and match it against the ticket in the message below. \
 If no project is a clear match, use the first one and say so in `summary`."
             .to_string()
     } else {
         format!("The repository there is the T3 project `{project_id}`.")
     };
-    format!(
-        "You are a coordinator. A task for ticket {key} runs on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
-Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
-## Steps\n\
-1. {project}\n\
-2. Start the agent there with `t3_thread_launch`:\n\
-   - `environmentId`: \"{env}\", `projectId`: the project, `title`: \"{title}\"\n\
-   - `modelSelection`: {model}.\n\
-   - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
-   - `outputSchema`: the schema below. `message`: the text between the lines below.\n\
-{COORDINATOR_WAIT}\n\
-## Output schema for the agent\n```json\n{schema}\n```\n\n\
-## Message for the agent\n-----\n{message}\n-----\n",
-        model = model_selection(r.harness),
-        schema = serde_json::to_string_pretty(schema).unwrap_or_default(),
-        message = message.trim(),
-    )
+    coordinator_message(r, Coordinated::Action, &step1, "the project", "", schema, message)
 }
 
 /// Asks the implementation agent to push its branch so the app can open the MR.
