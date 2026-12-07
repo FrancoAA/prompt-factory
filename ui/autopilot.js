@@ -210,9 +210,7 @@ window.addEventListener("resize", () => apUi.open && apDrawPanel());
 
 async function openAutopilotLog() {
   const modal = openModal(
-    `<div class="mh sep"><div><h2>Autopilot log</h2><p>Each step Autopilot did, newest first. Prompt Factory keeps the last 300.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic(
-      "x"
-    )}</button></div><div class="mb" id="ap-log-body"><div class="su-live">${spinner()}Loading…</div></div>`,
+    `${modalHead("Autopilot log", "Each step Autopilot did, newest first. Prompt Factory keeps the last 300.")}<div class="mb" id="ap-log-body"><div class="su-live">${spinner()}Loading…</div></div>`,
     { wide: true }
   );
   $("[data-close]", modal).onclick = () => closeModal();
@@ -282,9 +280,10 @@ function showAutopilotPage(main, cfg, b, changed) {
       .map(([v, l]) => `<button type="button" role="radio" data-apseg="${key}" data-v="${v}" class="${value === v ? "on" : ""}" aria-checked="${value === v}">${l}</button>`)
       .join("")}</div>`;
   const laneSel = (key, value, label) =>
-    `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:170px">${b.lanes
-      .map((l) => `<option value="${esc(l.id)}" ${l.id === value ? "selected" : ""}>${esc(l.name)}</option>`)
-      .join("")}</select>`;
+    `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:170px">${optionsHtml(
+      b.lanes.map((l) => [l.id, esc(l.name)]),
+      value
+    )}</select>`;
   const num = (key, v, min, max, label, step = 1) =>
     `<input type="number" class="input" data-apk="${key}" value="${v}" min="${min}" max="${max}" step="${step}" aria-label="${esc(label)}">`;
   const times = () => {
@@ -308,9 +307,7 @@ function showAutopilotPage(main, cfg, b, changed) {
       .join("");
     const f = adding[kind];
     const add = f
-      ? `<span class="ap-rule-form"><select class="input" data-rule-field="${kind}" aria-label="Field">${AP_FIELDS.map(([v, l]) => `<option value="${v}" ${v === f ? "selected" : ""}>${l}</option>`).join(
-          ""
-        )}</select><input class="input" data-rule-value="${kind}" list="ap-vals-${kind}" placeholder="Value" aria-label="Value" spellcheck="false"><datalist id="ap-vals-${kind}">${apKnownValues(f)
+      ? `<span class="ap-rule-form"><select class="input" data-rule-field="${kind}" aria-label="Field">${optionsHtml(AP_FIELDS, f)}</select><input class="input" data-rule-value="${kind}" list="ap-vals-${kind}" placeholder="Value" aria-label="Value" spellcheck="false"><datalist id="ap-vals-${kind}">${apKnownValues(f)
           .map((v) => `<option value="${esc(v)}">`)
           .join("")}</datalist><button type="button" class="btn outline xs" data-rule-ok="${kind}">Add</button><button type="button" class="btn ghost-muted xs" data-rule-cancel="${kind}" aria-label="Cancel">${ic("x")}</button></span>`
       : `<button type="button" class="ap-chip add" data-rule-add="${kind}">${ic("plus")}Add a rule</button>`;

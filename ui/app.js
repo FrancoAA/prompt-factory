@@ -1973,7 +1973,7 @@ async function openStatusDialog(key) {
   if (!t) return;
   const here = lane(t.column)?.name || t.column;
   const modal = openModal(
-    `<div class="mh sep"><div><h2>Set the Jira status of ${esc(key)}</h2><p>Jira changes the status only. The card stays in ${esc(here)}.</p></div><button class="btn ghost-muted icon-sm" data-js="close" aria-label="Close">${ic("x")}</button></div>
+    `${modalHead(`Set the Jira status of ${esc(key)}`, `Jira changes the status only. The card stays in ${esc(here)}.`, 'data-js="close"')}
     <div class="mb" id="js-body"><div class="loading">${spinner()}Reading the moves from Jira…</div></div>`
   );
   modal.addEventListener("click", async (e) => {
@@ -3953,6 +3953,12 @@ $("#drawer").addEventListener("keydown", (e) => {
 // ------------------------------------------------------------ modals
 
 /**
+ * The head of a dialog: the title, a short text and the close button. Title
+ * and text are HTML. `close` is the attribute that the close button gets.
+ */
+const modalHead = (title, lead, close = "data-close") =>
+  `<div class="mh sep"><div><h2>${title}</h2><p>${lead}</p></div><button class="btn ghost-muted icon-sm" ${close} aria-label="Close">${ic("x")}</button></div>`;
+/**
  * Opens a dialog. `guard`: a function that returns a question when closing
  * would lose the user's edits; the user then confirms first.
  */
@@ -4183,7 +4189,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   let dirty = () => null;
   const modal = openModal(
     `
-    <div class="mh sep"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div><button class="btn ghost-muted icon-sm" id="d-close" aria-label="Close">${ic("x")}</button></div>
+    ${modalHead(`Start an agent on ${esc(key)}`, esc(t.summary), 'id="d-close"')}
     <div class="mb" id="d-body"><div class="loading">${spinner()}Reading the ticket and T3 Code…</div></div>
     <div id="d-error" class="alert error mf-alert hidden" role="alert"></div>
     <div class="mf"><span class="note" id="d-note">${esc(startNote())}</span><span class="spacer"></span>
@@ -4544,7 +4550,7 @@ function openNewBoard() {
     file: { icon: "upload", name: "From a file", text: "A board that someone exported from Prompt Factory." },
   };
   const modal = openModal(
-    `<div class="mh sep"><div><h2>New board</h2><p>A board has its own sources, lanes, stages and Autopilot. Start from one of these and change it in Settings.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic("x")}</button></div>
+    `${modalHead("New board", "A board has its own sources, lanes, stages and Autopilot. Start from one of these and change it in Settings.")}
     <div class="mb nb">
       <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="Development" style="max-width:360px"></div>
       <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)

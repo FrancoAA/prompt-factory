@@ -46,7 +46,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
       ? "Jira gets the title, the description and the comments. The agent run, its threads and its branch stay with the task."
       : "Add a task to the board.";
   const modal = openModal(
-    `<div class="mh sep"><div><h2>${esc(title)}</h2><p>${esc(lead)}</p></div><button class="btn ghost-muted icon-sm" data-nt="close" aria-label="Close">${ic("x")}</button></div>
+    `${modalHead(esc(title), esc(lead), 'data-nt="close"')}
     <div class="mb" id="nt-body"></div>
     <div id="nt-error" class="alert error mf-alert hidden" role="alert"></div>
     <div class="mf" id="nt-foot"></div>`,
@@ -55,7 +55,8 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
   const body = $("#nt-body", modal);
   const foot = $("#nt-foot", modal);
 
-  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  // The options of a select: each value with its own text as the label.
+  const opts = (list, cur) => optionsHtml(list.map((v) => [v, esc(v)]), cur);
   const screen = () => st.screens[`${st.project}|${st.type}`];
   const onScreen = (id) => !screen() || screen().onScreen.includes(id);
 
@@ -66,7 +67,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
     if (f.kind === "unsupported")
       return `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>Jira needs "${esc(f.name)}"</b>Prompt Factory cannot fill this kind of field. Create the task in Prompt Factory only, or make it in Jira.</div></div>`;
     if (f.kind === "select")
-      return `<div class="field">${label}<select class="input" id="${esc(id)}" data-jf="${esc(f.id)}"><option value="">Choose…</option>${f.options.map((o) => opt(o.id, o.name, cur || "")).join("")}</select></div>`;
+      return `<div class="field">${label}<select class="input" id="${esc(id)}" data-jf="${esc(f.id)}"><option value="">Choose…</option>${optionsHtml(f.options.map((o) => [o.id, esc(o.name)]), cur || "")}</select></div>`;
     if (f.kind === "multiselect")
       return `<div class="field"><span class="field-l">${esc(f.name)} <span class="hint">Jira needs it</span></span><div class="nt-checks" role="group" aria-label="${esc(f.name)}">${f.options
         .map((o) => `<label class="check"><input type="checkbox" data-jfm="${esc(f.id)}" value="${esc(o.id)}" ${(cur || []).includes(o.id) ? "checked" : ""}><span>${esc(o.name)}</span></label>`)
@@ -95,11 +96,12 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
       if (!st.projects) jiraTop = `<div class="loading">${spinner()}Reading the Jira projects…</div>`;
       else {
         const types = st.types[st.project];
-        jiraTop = `<div class="row2"><div class="field"><label for="nt-project">Jira project</label><select class="input" id="nt-project">${st.projects
-          .map((p) => opt(p.key, `${p.key} · ${p.name}`, st.project))
-          .join("")}</select></div><div class="field"><label for="nt-type">Issue type</label>${
+        jiraTop = `<div class="row2"><div class="field"><label for="nt-project">Jira project</label><select class="input" id="nt-project">${optionsHtml(
+          st.projects.map((p) => [p.key, esc(`${p.key} · ${p.name}`)]),
+          st.project
+        )}</select></div><div class="field"><label for="nt-type">Issue type</label>${
           types
-            ? `<select class="input" id="nt-type">${types.map((t) => opt(t.id, t.name, st.type)).join("")}</select>`
+            ? `<select class="input" id="nt-type">${optionsHtml(types.map((t) => [t.id, esc(t.name)]), st.type)}</select>`
             : `<div class="loading sm">${spinner()}Reading…</div>`
         }</div></div>`;
         const sc = screen();
@@ -114,13 +116,13 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
     const row = (a, b) => (a && b ? `<div class="row2">${a}${b}</div>` : a || b || "");
     const typeField = jira
       ? ""
-      : `<div class="field"><label for="nt-itype">Type</label><select class="input" id="nt-itype">${TASK_TYPES.map((t) => opt(t, t, val.issueType)).join("")}</select></div>`;
+      : `<div class="field"><label for="nt-itype">Type</label><select class="input" id="nt-itype">${opts(TASK_TYPES, val.issueType)}</select></div>`;
     const prioField = showPrio
-      ? `<div class="field"><label for="nt-prio">Priority</label><select class="input" id="nt-prio">${prios.map((p) => opt(p, p, prios.includes(val.priority) ? val.priority : prios.includes("Medium") ? "Medium" : prios[0])).join("")}</select></div>`
+      ? `<div class="field"><label for="nt-prio">Priority</label><select class="input" id="nt-prio">${opts(prios, prios.includes(val.priority) ? val.priority : prios.includes("Medium") ? "Medium" : prios[0])}</select></div>`
       : "";
     const laneField =
       !edit && !toJira
-        ? `<div class="field"><label for="nt-lane">Lane</label><select class="input" id="nt-lane">${lanes().map((l) => opt(l.id, l.name, val.lane)).join("")}</select></div>`
+        ? `<div class="field"><label for="nt-lane">Lane</label><select class="input" id="nt-lane">${optionsHtml(lanes().map((l) => [l.id, esc(l.name)]), val.lane)}</select></div>`
         : "";
     const labelField = showLabels
       ? `<div class="field"><label for="nt-labels">Labels</label><input class="input" id="nt-labels" value="${esc(val.labels)}" placeholder="frontend, settings" spellcheck="false"></div>`
