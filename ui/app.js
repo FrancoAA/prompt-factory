@@ -5351,7 +5351,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.innerHTML = `<div><h3>Stages</h3><p class="d">The agent steps of this board. A lane step starts a stage when a card enters the lane, and the ticket panel can run one. The outcome that the agent chooses moves the card, or makes it wait for you.</p></div>
         <div class="stg">
           <div class="stg-list">${bd.stages.map(item).join("")}
-            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Their lanes are in the Agent pipeline on the Lanes page.</span></span></button>
+            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Add them as steps of a lane on the Lanes page; each step says where the card goes next.</span></span></button>
             <button type="button" class="btn ghost sm stg-add" data-stg-add>${ic("plus")}Add a stage</button></div>
           ${st ? editor(st) : `<div class="stg-ed stg-none"><p class="help">No stage yet. A stage can review a merge request, plan the tests for a ticket, explore a web page for bugs, or anything that you can write as a prompt.</p><div><button type="button" class="btn primary sm" data-stg-add>${ic("plus")}Add a stage</button></div></div>`}
         </div>`;
