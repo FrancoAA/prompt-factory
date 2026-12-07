@@ -92,8 +92,10 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     let jql_changed;
     let sources_changed;
     let first;
+    let old_lanes;
     {
         let mut cur = sh.config.lock().unwrap();
+        old_lanes = cur.boards.iter().map(|b| (b.id.clone(), b.lanes.iter().map(|l| l.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
         // A new board, a board that is gone, or a changed JQL: read Jira again.
         let jqls = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.jql.trim().to_string())).collect::<Vec<_>>();
         jql_changed = jqls(&cur) != jqls(&config);
@@ -137,6 +139,7 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     for key in moved {
         sh.update(&key, |r| r.board = first.clone());
     }
+    tasks::fit_lanes(sh.inner(), &old_lanes);
     if sources_changed {
         let sh2 = sh.inner().clone();
         tauri::async_runtime::spawn(async move { sources::sync(&sh2).await });

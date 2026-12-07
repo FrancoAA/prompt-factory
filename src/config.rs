@@ -394,8 +394,10 @@ impl LaneStep {
     }
 }
 
-/// A board lane. The four built-in lanes (`todo`, `inProgress`, `qa`, `done`)
-/// can change but not go away; the user can add more.
+/// A board lane. New boards start with four lanes (To Do, In Progress, QA,
+/// Done); a board can change, add and remove lanes, but keeps at least one.
+/// No lane id has a meaning of its own: a lane's role comes from its place
+/// and its steps (see `Board::done_lane`, `agent_lane`, `qa_lane`, `work_lane`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Lane {
@@ -469,15 +471,12 @@ pub enum ActionKind {
     Webhook,
 }
 
-pub const BUILTIN_LANES: [(&str, &str); 4] =
+/// The lanes of a new board. Only a start: the ids have no meaning of their own.
+const DEFAULT_LANES: [(&str, &str); 4] =
     [("todo", "To Do"), ("inProgress", "In Progress"), ("qa", "QA"), ("done", "Done")];
 
-pub fn is_builtin_lane(id: &str) -> bool {
-    BUILTIN_LANES.iter().any(|(b, _)| *b == id)
-}
-
-fn builtin_lane(id: &str) -> Lane {
-    let name = BUILTIN_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
+fn default_lane(id: &str) -> Lane {
+    let name = DEFAULT_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
     let first = match id {
         "inProgress" => Some(step::START_AGENT),
         "qa" => Some(step::START_QA),
@@ -508,7 +507,7 @@ fn legacy_steps(a: LaneAction, comment: &str) -> Vec<LaneStep> {
 }
 
 pub fn default_lanes() -> Vec<Lane> {
-    BUILTIN_LANES.iter().map(|(id, _)| builtin_lane(id)).collect()
+    DEFAULT_LANES.iter().map(|(id, _)| default_lane(id)).collect()
 }
 
 /// Settings → Web access: serve the board to browsers on the network.
@@ -758,21 +757,39 @@ impl Board {
     }
 
     /// The lane that starts QA: the pipeline's lane after the agent when it
-    /// starts QA, else the first lane that does.
+    /// starts QA, else the first lane that does. Empty: no lane starts QA.
     pub fn qa_lane(&self) -> String {
-        self.lane_with(&self.automation.after_agent, step::START_QA, "qa")
+        self.lane_with(&self.automation.after_agent, step::START_QA)
     }
 
-    /// The lane where the implementation agent works.
+    /// The lane where the implementation agent works: the pipeline's lane
+    /// after a failed QA when it starts the agent, else the first lane that
+    /// does. Empty: no lane starts the agent.
     pub fn agent_lane(&self) -> String {
-        self.lane_with(&self.automation.after_fail, step::START_AGENT, "inProgress")
+        self.lane_with(&self.automation.after_fail, step::START_AGENT)
     }
 
-    fn lane_with(&self, first: &str, action: &str, fallback: &str) -> String {
+    /// The lane for finished work: the pipeline's lane after a QA pass, else the last lane.
+    pub fn done_lane(&self) -> String {
+        self.lane(&self.automation.after_pass).or(self.lanes.last()).map(|l| l.id.clone()).unwrap_or_default()
+    }
+
+    /// The lane for work in progress: the agent's lane, else the second of
+    /// three or more lanes, else the first.
+    pub fn work_lane(&self) -> String {
+        let agent = self.agent_lane();
+        if !agent.is_empty() {
+            return agent;
+        }
+        self.lanes.get(if self.lanes.len() > 2 { 1 } else { 0 }).map(|l| l.id.clone()).unwrap_or_default()
+    }
+
+    /// Empty when no lane fits: the card stays where it is.
+    fn lane_with(&self, first: &str, action: &str) -> String {
         self.lane(first)
             .filter(|l| l.has(action))
             .or_else(|| self.lanes.iter().find(|l| l.has(action)))
-            .map_or(fallback.to_string(), |l| l.id.clone())
+            .map_or(String::new(), |l| l.id.clone())
     }
 
     /// The first lane, where new cards go.
@@ -780,7 +797,7 @@ impl Board {
         self.lanes.first().map(|l| l.id.clone()).unwrap_or_default()
     }
 
-    /// Makes the lanes valid: the built-in lanes exist, ids are unique, each
+    /// Makes the lanes valid: at least one lane, ids are unique, each
     /// status is in one lane only, steps name known actions (`actions`: the
     /// custom action ids), and the pipeline points at real lanes.
     pub(crate) fn normalize(&mut self, actions: &std::collections::HashSet<String>) {
@@ -811,7 +828,8 @@ impl Board {
             seen_ids.insert(l.id.clone());
             l.name = l.name.trim().to_string();
             if l.name.is_empty() {
-                l.name = if is_builtin_lane(&l.id) { builtin_lane(&l.id).name } else { "New lane".into() };
+                // The first lanes version saved the four first lanes with no name.
+                l.name = DEFAULT_LANES.iter().find(|(id, _)| *id == l.id).map_or("New lane", |(_, n)| *n).into();
             }
             l.statuses = l
                 .statuses
@@ -830,16 +848,9 @@ impl Board {
             l.comment = None;
             lanes.push(l);
         }
-        // A built-in lane that is missing comes back at its default place.
-        for (i, (id, _)) in BUILTIN_LANES.iter().enumerate() {
-            if !lanes.iter().any(|l| l.id == *id) {
-                let at = BUILTIN_LANES[..i]
-                    .iter()
-                    .filter_map(|(b, _)| lanes.iter().position(|l| l.id == *b))
-                    .max()
-                    .map_or(0, |p| p + 1);
-                lanes.insert(at, builtin_lane(id));
-            }
+        // A board with no lanes gets the four first lanes.
+        if lanes.is_empty() {
+            lanes = default_lanes();
         }
         // Steps: known actions only, and "from" names real lanes.
         let lane_ids: Vec<String> = lanes.iter().map(|l| l.id.clone()).collect();
@@ -900,7 +911,7 @@ impl Board {
                 src.lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
             }
             if !has(&src.done_lane) {
-                src.done_lane = if has("done") { "done".into() } else { lanes.last().map(|l| l.id.clone()).unwrap_or_default() };
+                src.done_lane = if has(&self.automation.after_pass) { self.automation.after_pass.clone() } else { lanes.last().map(|l| l.id.clone()).unwrap_or_default() };
             }
         }
     }
@@ -1448,13 +1459,19 @@ mod tests {
         cfg.normalize();
         let b = &cfg.boards[0];
         let ids: Vec<_> = b.lanes.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, ["todo", "lane-1", "inProgress", "qa", "done"]);
+        // A removed QA lane stays removed.
+        assert_eq!(ids, ["todo", "lane-1", "inProgress", "done"]);
         // A status belongs to the first lane that lists it.
         assert_eq!(b.lane("lane-1").unwrap().statuses, ["blocked", "done"]);
         assert!(b.lane("done").unwrap().statuses.is_empty());
         assert_eq!(b.automation.after_pass, "");
-        assert_eq!(b.qa_lane(), "qa");
+        // No lane starts QA: QA moves no card.
+        assert_eq!(b.qa_lane(), "");
         assert_eq!(b.agent_lane(), "inProgress");
+        // A board keeps at least one lane.
+        cfg.boards[0].lanes.clear();
+        cfg.normalize();
+        assert_eq!(cfg.boards[0].lanes.len(), 4);
     }
 
     #[test]
@@ -1469,6 +1486,8 @@ mod tests {
         let blocked = cfg.boards[0].lane("lane-1").unwrap();
         assert_eq!(blocked.actions, [LaneStep { action: "comment".into(), from: vec![], comment: "Blocked.".into() }]);
         assert!(cfg.boards[0].lane("qa").unwrap().has(step::START_QA));
+        // Lanes of that version had no name.
+        assert_eq!(cfg.boards[0].lane("todo").unwrap().name, "To Do");
         // Steps with an unknown action go; "from" keeps real lanes only.
         let done = cfg.boards[0].lanes.iter_mut().find(|l| l.id == "done").unwrap();
         done.actions = vec![

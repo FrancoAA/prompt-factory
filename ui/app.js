@@ -140,15 +140,14 @@ function webBridge() {
   };
 }
 
-// Board lanes come from Settings → Lanes. The four built-in lanes always exist;
-// this list is only the fallback before the first snapshot.
+// Board lanes come from Settings → Lanes. New boards start with these four;
+// a board can remove any of them. This list is also the fallback before the first snapshot.
 const DEFAULT_LANES = [
   { id: "todo", name: "To Do", actions: [], statuses: [] },
   { id: "inProgress", name: "In Progress", actions: [{ action: "startAgent", from: [], comment: "" }], statuses: [] },
   { id: "qa", name: "QA", actions: [{ action: "startQa", from: [], comment: "" }], statuses: [] },
   { id: "done", name: "Done", actions: [], statuses: [] },
 ];
-const BUILTIN_LANES = new Set(DEFAULT_LANES.map((l) => l.id));
 /** All boards, in sidebar order. */
 const boards = () => snap?.config?.boards || [];
 /** The board this viewer looks at (each window and browser has its own). */
@@ -170,6 +169,34 @@ function setBoard(id) {
 }
 const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : DEFAULT_LANES);
 const lane = (id) => lanes().find((l) => l.id === id);
+// Lane roles. No lane id has a meaning of its own: a role comes from the
+// lane's place, its steps and the agent pipeline. Same rules as config.rs.
+const laneHas = (l, action) => (l?.actions || []).some((s) => s.action === action);
+function laneWith(b, first, action) {
+  const L = b.lanes || [];
+  const f = L.find((l) => l.id === first);
+  return (f && laneHas(f, action) ? f : L.find((l) => laneHas(l, action)))?.id || "";
+}
+/** The lane that starts QA ("" = none). */
+const qaLaneOf = (b) => laneWith(b, b.automation?.afterAgent, "startQa");
+/** The lane where the implementation agent works ("" = none). */
+const agentLaneOf = (b) => laneWith(b, b.automation?.afterFail, "startAgent");
+/** The lane for finished work: after a QA pass, else the last lane. */
+const doneLaneOf = (b) => {
+  const L = b.lanes || [];
+  return (L.find((l) => l.id === b.automation?.afterPass) || L[L.length - 1])?.id || "";
+};
+/** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
+const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
+/** new | work | qa | done | "" — for the lane's icon and colour. */
+function laneRole(l, b = curBoard()) {
+  const L = b.lanes || [];
+  if (L[0]?.id === l.id) return "new";
+  if (L.length > 1 && doneLaneOf(b) === l.id) return "done";
+  if (qaLaneOf(b) === l.id) return "qa";
+  if (agentLaneOf(b) === l.id) return "work";
+  return "";
+}
 // What a lane can run when a card enters it: the built-in steps, and the
 // user's own actions (Settings → Actions) by id.
 const BUILTIN_STEPS = {
@@ -1645,8 +1672,8 @@ function visibleTickets() {
   });
 }
 
-const COLUMN_ICON = { todo: "circleDashed", inProgress: "circleHalf", qa: "shield", done: "checkCircle" };
-const laneIcon = (l, list) => COLUMN_ICON[l.id] || (l.actions?.length ? stepInfo(l.actions[0].action, list).icon : "circle");
+const ROLE_ICON = { new: "circleDashed", work: "circleHalf", qa: "shield", done: "checkCircle" };
+const laneIcon = (l, list, b = curBoard()) => ROLE_ICON[laneRole(l, b)] || (l.actions?.length ? stepInfo(l.actions[0].action, list).icon : "circle");
 
 /** What a drop on the lane does for a card from `from`, shown in the lane head during a drag. */
 function dropHint(l, from) {
@@ -1681,7 +1708,7 @@ function renderBoard() {
       const [icon, text] =
         c.id === lanes()[0]?.id && !boardTickets().length && !snap.connected
           ? ["plus", "No tasks yet. Click New task, or press N."]
-          : c.id === "todo" && !boardTickets().length
+          : c.id === all[0]?.id && !boardTickets().length
           ? ["search", "No tickets match the board query"]
           : hasStep(c, "startAgent")
             ? ["play", "Drag a ticket here to start an agent"]
@@ -1696,9 +1723,9 @@ function renderBoard() {
     const menu = open
       ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}<div class="sep"></div>${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
-        }${BUILTIN_LANES.has(c.id) ? "" : `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}`}</div>`
+        }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
-    return `<section class="col" data-col="${esc(c.id)}" aria-label="${esc(c.name)}">
+    return `<section class="col" data-col="${esc(c.id)}" data-role="${laneRole(c)}" aria-label="${esc(c.name)}">
       <div class="col-h" data-drop="${esc(dropHint(c))}">${ic(laneIcon(c))}<span class="col-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="count">${list.length}</span>
         <span class="col-tools"><button class="btn ghost-muted icon-xs lane-btn" data-lane-menu="${esc(c.id)}" aria-label="${esc(c.name)} lane actions" title="Lane actions" aria-haspopup="menu" aria-expanded="${open}">${ic("more")}</button>${menu}</span></div>
       <div class="col-list">${cards}${empty}</div>
@@ -1725,11 +1752,13 @@ function readiness(key) {
   }
   return null;
 }
-/** The lane where finished work goes: the lane after a QA pass, else Done. */
+/** The lane where finished work goes: the lane after a QA pass, else Done, else the last lane. */
 function doneLane() {
   const list = lanes();
-  return list.find((l) => l.id === (curBoard().automation?.afterPass || "done")) || list.find((l) => l.id === "done") || { id: "done", name: "Done" };
+  return list.find((l) => l.id === doneLaneOf(curBoard())) || list[list.length - 1];
 }
+/** What happens to the cards of a deleted lane. */
+const LANE_DEL_TEXT = "Its Jira tickets go to the lane of their Jira status, and its other cards go to the lane before it. Jira does not change.";
 function needsLine(v) {
   const n = v.missing.length;
   const answered = n - openQuestions(v).length;
@@ -1966,7 +1995,7 @@ async function laneAction(act, id) {
     const used = [a.afterAgent, a.afterPass, a.afterFail].includes(id);
     const ok = await confirmDialog({
       title: `Delete the ${list[i].name} lane?`,
-      text: `Its tickets go to the lane of their Jira status. Jira does not change.${used ? " The agent pipeline stops moving tickets to it." : ""}`,
+      text: `${LANE_DEL_TEXT}${used ? " The agent pipeline stops moving tickets to it." : ""}`,
       ok: "Delete lane",
       danger: true,
     });
@@ -2896,7 +2925,7 @@ function agentTab(t, r) {
   }
   if (!r) {
     return `<div class="empty-note">The agent's steps show here after it starts.${
-      t.column === "todo" ? " You can also drag the card to In Progress, or press S on the card." : ""
+      t.column === lanes()[0]?.id && lane(agentLaneOf(curBoard())) ? ` You can also drag the card to ${esc(lane(agentLaneOf(curBoard())).name)}, or press S on the card.` : ""
     }</div>${acts}`;
   }
   const last = r.events.length - 1;
@@ -5006,7 +5035,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <label class="field"><span class="field-l">Labels</span><input class="input" data-sf="labels" value="${esc((src.labels || []).join(", "))}" placeholder="Any label"></label>
           <label class="check src-drafts"><input type="checkbox" data-sf="drafts" ${src.drafts ? "checked" : ""}><span>Also draft merge requests</span></label>
           <label class="field"><span class="field-l">New cards go to</span><select class="input" data-sf="lane">${laneOpts(src.lane || lanes[0]?.id)}</select></label>
-          <label class="field"><span class="field-l">Merged or closed go to</span><select class="input" data-sf="doneLane">${laneOpts(src.doneLane || (lanes.some((l) => l.id === "done") ? "done" : lanes[lanes.length - 1]?.id))}</select></label>
+          <label class="field"><span class="field-l">Merged or closed go to</span><select class="input" data-sf="doneLane">${laneOpts(src.doneLane || doneLaneOf(bd))}</select></label>
         </div>
         <label class="check"><input type="checkbox" data-sf="runSteps" ${src.runSteps ? "checked" : ""}><span>Run the steps of that lane when a card arrives<span class="help">For example, a review stage starts for each new merge request. It does not start the implementation agent.</span></span></label>
       </div>`;
@@ -5054,7 +5083,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         touched = true;
         if (add.dataset.srcAdd === "jira") jiraShown = true;
         else
-          bd.sources.push({ id: `gitlab-${Date.now().toString(36)}`, who: "reviewer", projects: [], labels: [], drafts: false, lane: lanes[0]?.id || "", runSteps: false, doneLane: lanes.some((l) => l.id === "done") ? "done" : lanes[lanes.length - 1]?.id || "" });
+          bd.sources.push({ id: `gitlab-${Date.now().toString(36)}`, who: "reviewer", projects: [], labels: [], drafts: false, lane: lanes[0]?.id || "", runSteps: false, doneLane: doneLaneOf(bd) });
         showSources();
         if (add.dataset.srcAdd === "jira") $("#s-jql", main)?.focus();
         return;
@@ -5092,7 +5121,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     if (addLane) {
       addLane = false;
       const id = `lane-${Date.now().toString(36)}`;
-      const at = bd.lanes.length && bd.lanes[bd.lanes.length - 1].id === "done" ? bd.lanes.length - 1 : bd.lanes.length;
+      // Before the done lane when it is the last one.
+      const at = bd.lanes.length > 1 && bd.lanes[bd.lanes.length - 1].id === doneLaneOf(bd) ? bd.lanes.length - 1 : bd.lanes.length;
       bd.lanes.splice(at, 0, { id, name: "New lane", statuses: [], dropStatus: "", label: "", actions: [] });
       focusLane = id;
       touched = true;
@@ -5107,8 +5137,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       statuses = [];
     }
     if (tab !== "board") return;
+    // Same rule as engine::auto_lane: by the Jira category and the lanes' roles.
     const autoLane = (st) =>
-      st.category === "done" ? "done" : st.category === "new" ? "todo" : /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(st.name) ? "qa" : "inProgress";
+      st.category === "new"
+        ? bd.lanes[0]?.id || ""
+        : st.category === "done"
+          ? doneLaneOf(bd)
+          : qaLaneOf(bd) && /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(st.name)
+            ? qaLaneOf(bd)
+            : workLaneOf(bd);
     const owner = (name) => bd.lanes.find((l) => l.statuses.includes(name.toLowerCase()));
     const laneOf = (st) => owner(st.name)?.id || autoLane(st);
     const nameOf = (id) => bd.lanes.find((l) => l.id === id)?.name || id;
@@ -5193,14 +5230,11 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         : "";
       const drops = mine.map((st) => `<option value="${esc(st.name)}" ${st.name.toLowerCase() === (l.dropStatus || "").toLowerCase() ? "selected" : ""}>${esc(st.name)}</option>`).join("");
       const missingDrop = l.dropStatus && !mine.some((st) => st.name.toLowerCase() === l.dropStatus.toLowerCase());
-      const builtin = BUILTIN_LANES.has(l.id);
-      return `<section class="lane-ed ${focusLane === l.id ? "focus" : ""}" data-lane="${esc(l.id)}" aria-label="${esc(l.name)} lane">
-        <div class="lane-ed-h">${ic(laneIcon(l, cfg.actions))}<input class="input lane-name" data-f="name" value="${esc(l.name)}" aria-label="Lane name" spellcheck="false">${
-          builtin ? `<span class="badge" title="Built-in lanes can change, but not go away">Built-in</span>` : ""
-        }<span class="spacer"></span>
+      return `<section class="lane-ed ${focusLane === l.id ? "focus" : ""}" data-lane="${esc(l.id)}" data-role="${laneRole(l, bd)}" aria-label="${esc(l.name)} lane">
+        <div class="lane-ed-h">${ic(laneIcon(l, cfg.actions, bd))}<input class="input lane-name" data-f="name" value="${esc(l.name)}" aria-label="Lane name" spellcheck="false"><span class="spacer"></span>
           <button type="button" class="btn ghost-muted icon-xs" data-mv="-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(l.name)} up" title="Move up">${ic("chevronUp")}</button>
           <button type="button" class="btn ghost-muted icon-xs" data-mv="1" ${i === bd.lanes.length - 1 ? "disabled" : ""} aria-label="Move ${esc(l.name)} down" title="Move down">${ic("chevronDown")}</button>
-          ${builtin ? "" : `<button type="button" class="btn ghost-muted icon-xs" data-lane-del aria-label="Delete ${esc(l.name)}" title="Delete lane">${ic("trash")}</button>`}</div>
+          <button type="button" class="btn ghost-muted icon-xs" data-lane-del ${bd.lanes.length < 2 ? 'disabled title="A board keeps at least one lane"' : 'title="Delete lane"'} aria-label="Delete ${esc(l.name)}">${ic("trash")}</button></div>
         <div class="field"><label>Jira statuses</label><div class="st-chips">${chips}${add}${!chips && !add ? `<span class="hint">No statuses.</span>` : ""}</div>
           ${autoHere.length ? `<p class="help">Also here by the automatic rules: ${autoHere.map((st) => esc(st.name)).join(", ")}.</p>` : ""}</div>
         <div class="row2">
@@ -5227,7 +5261,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const act = document.activeElement;
       const actLane = act?.closest?.("[data-lane]")?.dataset.lane;
       const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
-      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes to a built-in lane by its Jira category. Status changes made in Jira run nothing.</p>
+      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes by its Jira category: new to the first lane, done to the lane after a QA pass (else the last lane), names like QA or Review to the lane that starts QA, and the others to the lane that starts the agent. Status changes made in Jira run nothing.</p>
           ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
         <div class="lanes-ed">${bd.lanes.map(laneHtml).join("")}</div>
         <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
@@ -5350,7 +5384,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         draw();
         main.querySelector(`[data-lane="${CSS.escape(l.id)}"] [data-mv="${b.dataset.mv}"]:not(:disabled)`)?.focus();
       } else if (b.matches("[data-lane-del]")) {
-        if (!(await confirmDialog({ title: `Delete the ${l.name} lane?`, text: "Its tickets go to the lane of their Jira status when you save. Jira does not change.", ok: "Delete lane", danger: true }))) return;
+        if (bd.lanes.length < 2) return;
+        if (!(await confirmDialog({ title: `Delete the ${l.name} lane?`, text: `${LANE_DEL_TEXT} This happens when you save.`, ok: "Delete lane", danger: true }))) return;
         bd.lanes.splice(i, 1);
         for (const f of ["afterAgent", "afterPass", "afterFail"]) if (a[f] === l.id) a[f] = "";
         for (const x of bd.lanes) for (const st of x.actions) st.from = st.from.filter((f) => f !== l.id);

@@ -201,13 +201,13 @@ A stage is an agent step that you make for a board: a code review, an explorator
 
 ## Lanes
 
-The board has four built-in lanes (To Do, In Progress, QA, Done), and you can add more. Each board has its own lanes. Set them up in **Settings → Lanes**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
+A new board starts with four lanes (To Do, In Progress, QA, Done). You can rename, move, add and delete any lane; a board keeps at least one. No lane is special: a lane's role comes from its place and its steps. The first lane is for new work, the lane that starts the agent is for work in progress, the lane that starts QA is for QA, and the lane after a QA pass (else the last lane) is for done work. When you delete a lane, its Jira tickets go to the lane of their Jira status, and its other cards go to the lane before it. Each board has its own lanes. Set them up in **Settings → Lanes**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
 
 Each lane has:
 
 | Setting | What it does |
 |---|---|
-| **Jira statuses** | The statuses the lane shows. A status in no lane goes to a built-in lane by its Jira category; statuses named like *QA*, *Review*, *Testing* or *Verify* go to QA. |
+| **Jira statuses** | The statuses the lane shows. A status in no lane goes by its Jira category: new to the first lane; done to the lane after a QA pass (else the last lane); names like *QA*, *Review*, *Testing* or *Verify* to the lane that starts QA; the others to the lane that starts the implementation agent (else the second lane). |
 | **A drop sets the status** | The Jira status Prompt Factory sets when you drop a card on the lane. *Any status of this lane* uses the first one Jira allows. |
 | **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
 | **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |

@@ -91,9 +91,10 @@ pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
     let lane = b.lane(&t.lane).or_else(|| b.lanes.first());
     let (lane_id, status) = lane.map_or((String::new(), String::new()), |l| (l.id.clone(), l.name.clone()));
     let first = b.lanes.first().is_some_and(|l| l.id == lane_id);
-    let category = if lane_id == "done" {
+    // Done: the board's done lane (after a QA pass, else the last lane).
+    let category = if b.lanes.len() > 1 && lane_id == b.done_lane() {
         "done"
-    } else if first || lane_id == "todo" {
+    } else if first {
         "new"
     } else {
         "indeterminate"
@@ -137,6 +138,40 @@ pub fn board_of(sh: &S, key: &str) -> Option<String> {
 }
 
 /// Changes the store, saves it, and tells the UI.
+/// Cards in a lane that their board no longer has go to the nearest lane
+/// that is left: the one before it in `old` (the board's lane ids before the
+/// change), else the one after it, else the first lane.
+pub(crate) fn fit_lanes(sh: &S, old: &[(String, Vec<String>)]) {
+    let cfg = sh.config();
+    let lost = |t: &Task| {
+        let b = cfg.board(&t.board);
+        b.lane(&t.lane).is_none() && !b.lanes.is_empty()
+    };
+    if !sh.tasks.lock().unwrap().tasks.iter().any(lost) {
+        return;
+    }
+    let res = change(sh, |store| {
+        for t in store.tasks.iter_mut().filter(|t| lost(t)) {
+            let b = cfg.board(&t.board);
+            t.lane = nearest_lane(b, old.iter().find(|(id, _)| *id == b.id).map(|(_, l)| l.as_slice()).unwrap_or_default(), &t.lane);
+        }
+        Ok(())
+    });
+    if let Err(e) = res {
+        crate::debug::error("tasks", &format!("Could not move the cards of a deleted lane: {e:#}"));
+    }
+}
+
+/// The lane left on `b` that is nearest to the deleted lane `gone` in the old order.
+fn nearest_lane(b: &crate::config::Board, old: &[String], gone: &str) -> String {
+    let kept = |id: &&String| b.lane(id).is_some();
+    old.iter()
+        .position(|id| id == gone)
+        .and_then(|i| old[..i].iter().rev().find(kept).or_else(|| old[i + 1..].iter().find(kept)))
+        .cloned()
+        .unwrap_or_else(|| b.first_lane())
+}
+
 pub(crate) fn change<R>(sh: &S, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
     let out = {
         let mut store = sh.tasks.lock().unwrap();
@@ -341,6 +376,31 @@ mod tests {
         assert_eq!((tk.lane.as_str(), tk.status_category.as_str()), (cfg.boards[0].lanes[0].id.as_str(), "new"));
         let t = Task { lane: "inProgress".into(), ..t };
         assert_eq!(ticket_of(&t, &cfg).status_category, "indeterminate");
+    }
+
+    #[test]
+    fn cards_of_a_deleted_lane_go_to_the_nearest_lane() {
+        let mut cfg = Config::default();
+        let old: Vec<String> = cfg.boards[0].lanes.iter().map(|l| l.id.clone()).collect();
+        cfg.boards[0].lanes.retain(|l| l.id != "qa" && l.id != "done");
+        let b = &cfg.boards[0];
+        assert_eq!(nearest_lane(b, &old, "done"), "inProgress");
+        assert_eq!(nearest_lane(b, &old, "qa"), "inProgress");
+        cfg.boards[0].lanes.retain(|l| l.id != "todo");
+        // Nothing before it: the lane after it.
+        assert_eq!(nearest_lane(&cfg.boards[0], &old, "todo"), "inProgress");
+        // Not in the old order: the first lane.
+        assert_eq!(nearest_lane(&cfg.boards[0], &old, "lane-9"), "inProgress");
+    }
+
+    #[test]
+    fn last_lane_is_done_on_a_board_without_done() {
+        let mut cfg = Config::default();
+        cfg.boards[0].lanes.retain(|l| l.id != "done" && l.id != "qa");
+        let t = Task { key: "PF-1".into(), lane: "inProgress".into(), ..Default::default() };
+        assert_eq!(ticket_of(&t, &cfg).status_category, "done");
+        let t = Task { lane: "todo".into(), ..t };
+        assert_eq!(ticket_of(&t, &cfg).status_category, "new");
     }
 
     #[test]

@@ -64,9 +64,7 @@ fn busy(sh: &S, key: &str) -> bool {
 
 /// The lane for a merged or closed merge request of a card.
 fn done_lane(b: &Board, source: &str) -> String {
-    b.source(source).map(|s| s.done_lane.clone()).filter(|l| b.lane(l).is_some()).unwrap_or_else(|| {
-        if b.lane("done").is_some() { "done".into() } else { b.lanes.last().map(|l| l.id.clone()).unwrap_or_default() }
-    })
+    b.source(source).map(|s| s.done_lane.clone()).filter(|l| b.lane(l).is_some()).unwrap_or_else(|| b.done_lane())
 }
 
 /// Shows the MR on the card: the board reads `found_mrs`, and the minute

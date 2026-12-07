@@ -875,13 +875,14 @@ fn is_qa_name(name: &str) -> bool {
         || n.contains("validat")
 }
 
-/// The built-in lane for a status that no lane lists.
-fn auto_lane(status: &str, category: &str) -> &'static str {
+/// The lane for a status that no lane lists, by its Jira category and the
+/// lanes' roles: new → the first lane; done → the done lane; a QA-like name
+/// → the lane that starts QA; other work → the work lane.
+fn auto_lane(status: &str, category: &str, b: &Board) -> String {
     match category {
-        "done" => "done",
-        "new" => "todo",
-        _ if is_qa_name(status) => "qa",
-        _ => "inProgress",
+        "new" => b.first_lane(),
+        "done" => b.done_lane(),
+        _ => Some(b.qa_lane()).filter(|l| !l.is_empty() && is_qa_name(status)).unwrap_or_else(|| b.work_lane()),
     }
 }
 
@@ -890,7 +891,7 @@ pub fn status_lane(status: &str, category: &str, b: &Board) -> String {
     b.lanes
         .iter()
         .find(|l| l.statuses.iter().any(|s| s.eq_ignore_ascii_case(status)))
-        .map_or_else(|| auto_lane(status, category).to_string(), |l| l.id.clone())
+        .map_or_else(|| auto_lane(status, category, b), |l| l.id.clone())
 }
 
 /// The lane of a ticket. A lane label wins over the status, but not for a
@@ -1011,7 +1012,7 @@ fn pick_transition<'a>(
             let named = |t: &&Transition| {
                 t.to_status.eq_ignore_ascii_case(&lane.name) || is_work_name(&t.to_status)
             };
-            let in_progress = lane.id == "inProgress";
+            let in_progress = lane.id == b.agent_lane();
             transitions
                 .iter()
                 .filter(auto)
@@ -1357,10 +1358,11 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
     if current != target {
         let transitions = jira.transitions(key).await?;
         let pick = pick_transition(&transitions, &lane, &remembered(target), b).or_else(|| {
-            // QA with no QA status: reach In Progress first, then the label marks QA.
-            if target == "qa" && !lane.label.is_empty() && current != "inProgress" {
-                let ip = b.lane("inProgress")?;
-                pick_transition(&transitions, ip, &remembered("inProgress"), b)
+            // QA with no QA status: reach the agent's lane first, then the label marks QA.
+            let agent = b.agent_lane();
+            if target == b.qa_lane() && !lane.label.is_empty() && current != agent {
+                let ip = b.lane(&agent)?;
+                pick_transition(&transitions, ip, &remembered(&agent), b)
             } else {
                 None
             }
@@ -1416,6 +1418,10 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
 async fn arrive(sh: &S, key: &str, target: &str) -> String {
     let board = sh.board_of(key);
     let from = ticket_lane(sh, &board, key);
+    // No lane for this step on the board (for example, a board without QA): the card stays.
+    if target.is_empty() {
+        return from;
+    }
     let res = place(sh, &board, key, target).await;
     let name = lane_name(&sh.board(&board), target);
     let status = sh.ticket(key).map(|t| t.status).unwrap_or_default();
@@ -1548,7 +1554,8 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
 /// steps after the work (for example release notes) are not about the plan.
 fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, String)> {
     let b = sh.board(board);
-    let start = b.lanes.iter().position(|l| l.id == "inProgress").unwrap_or(usize::MAX);
+    let agent = b.agent_lane();
+    let start = b.lanes.iter().position(|l| l.id == agent).unwrap_or(usize::MAX);
     let before = |name: &str| b.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
     let log = sh.action_runs.lock().unwrap();
     let mut seen = std::collections::HashSet::new();
@@ -2784,7 +2791,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     mark_mr_ready(sh, key).await;
     let b = sh.board(&run.board);
     let target = match b.automation.after_pass.as_str() {
-        "" if by_user => b.lanes.iter().find(|l| l.id == "done").cloned(),
+        "" if by_user => b.lane(&b.done_lane()).cloned(),
         id => b.lane(id).cloned(),
     };
     let Some(lane) = target else { return };
@@ -4083,6 +4090,38 @@ mod tests {
             description: String::new(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn statuses_go_to_lanes_by_their_role() {
+        let mut b = Board::default();
+        b.lanes.retain(|l| l.id != "qa");
+        // QA-like statuses go to In Progress when the board has no QA lane.
+        assert_eq!(status_lane("In Review", "indeterminate", &b), "inProgress");
+        // A review board with its own lane ids and no agent steps.
+        b.automation.after_pass.clear();
+        b.lanes = vec![
+            Lane { id: "lane-a".into(), ..Default::default() },
+            Lane { id: "lane-b".into(), ..Default::default() },
+            Lane { id: "lane-c".into(), ..Default::default() },
+        ];
+        assert_eq!(status_lane("To Do", "new", &b), "lane-a");
+        assert_eq!(status_lane("In Progress", "indeterminate", &b), "lane-b");
+        assert_eq!(status_lane("QA", "indeterminate", &b), "lane-b");
+        assert_eq!(status_lane("Closed", "done", &b), "lane-c");
+        // The roles follow the steps and the pipeline, not the ids.
+        b.lanes[2].actions.push(crate::config::LaneStep { action: step::START_QA.into(), ..Default::default() });
+        b.lanes.push(Lane { id: "lane-d".into(), ..Default::default() });
+        b.automation.after_pass = "lane-d".into();
+        assert_eq!(status_lane("In Review", "indeterminate", &b), "lane-c");
+        assert_eq!(status_lane("Released", "done", &b), "lane-d");
+        assert_eq!(b.qa_lane(), "lane-c");
+        assert_eq!(b.agent_lane(), "");
+        // Two lanes: new and work in the first, done in the last.
+        b.automation.after_pass.clear();
+        b.lanes = vec![Lane { id: "a".into(), ..Default::default() }, Lane { id: "b".into(), ..Default::default() }];
+        assert_eq!(status_lane("In Progress", "indeterminate", &b), "a");
+        assert_eq!(status_lane("Done", "done", &b), "b");
     }
 
     #[test]
