@@ -74,13 +74,13 @@ function apPillHtml(st, ap) {
 function renderAutopilot() {
   const slot = $("#ap-slot");
   if (!slot) return;
-  const st = snap.autopilot;
+  const st = snap.autopilot?.[curBoard().id];
   if (!st || st.state === "off") {
     slot.innerHTML = "";
     apClose();
     return;
   }
-  const { cls, html } = apPillHtml(st, snap.config.autopilot);
+  const { cls, html } = apPillHtml(st, curBoard().autopilot || {});
   const btn = `<button type="button" class="ap-pill ${cls}" id="ap-btn" aria-haspopup="dialog" aria-expanded="${apUi.open}" title="Autopilot">${html}</button>`;
   if (slot.dataset.html !== btn) {
     slot.innerHTML = btn;
@@ -96,8 +96,9 @@ function apClose() {
 }
 
 function apDrawPanel() {
-  const st = snap.autopilot;
-  const ap = snap.config.autopilot;
+  const st = snap.autopilot?.[curBoard().id];
+  const ap = curBoard().autopilot || {};
+  if (!st) return apClose();
   let pop = $("#ap-pop");
   if (!pop) {
     pop = document.createElement("div");
@@ -119,7 +120,7 @@ function apDrawPanel() {
   if (st.budget > 0) meta.push(`${ic("wallet")}${st.spent == null ? "Counting the cost…" : `${fmtCost(st.spent)} of ${fmtCost(st.budget)} today`}`);
   if (st.hoursNote) meta.push(`${ic("clock")}${esc(st.hoursNote)}`);
   const pct = st.budget > 0 && st.spent != null ? Math.min(100, (st.spent / st.budget) * 100) : null;
-  const preset = `${AP_PRESETS[ap.preset]?.title || "Assist"}${apChanges(snap.config).length ? " · changed" : ""}`;
+  const preset = `${AP_PRESETS[ap.preset]?.title || "Assist"}${apChanges(curBoard()).length ? " · changed" : ""}`;
 
   const q = (n, x) =>
     `<button type="button" class="ap-qr ${x.reason ? "skip" : ""}" data-ap-open="${esc(x.key)}" title="${esc(x.reason || x.summary)}"><span class="n">${n}</span><span class="k">${esc(x.key)}</span><span class="t">${esc(
@@ -155,12 +156,13 @@ function apDrawPanel() {
   }
 }
 
-const laneName = (id) => (snap.config.lanes.find((l) => l.id === id) || snap.config.lanes[0])?.name || "";
+const laneName = (id) => (lanes().find((l) => l.id === id) || lanes()[0])?.name || "";
 
 async function apSetPaused(paused) {
   try {
     applySnapshot(await invoke("autopilot_pause", { paused }));
-    toast(paused ? "Autopilot paused" : "Autopilot is on", paused ? "Agents that work now continue." : "", paused ? "" : "good");
+    const on = boards().length > 1 ? ` on ${curBoard().name}` : "";
+    toast(paused ? `Autopilot paused${on}` : `Autopilot is on${on}`, paused ? "Agents that work now continue." : "", paused ? "" : "good");
   } catch (err) {
     toast("Could not change Autopilot", err, "error");
   }
@@ -180,7 +182,7 @@ document.addEventListener("click", (e) => {
     if (apUi.open) apClose();
     return;
   }
-  if (e.target.closest("#ap-pause")) return apSetPaused(snap.autopilot.state !== "paused");
+  if (e.target.closest("#ap-pause")) return apSetPaused(snap.autopilot?.[curBoard().id]?.state !== "paused");
   if (e.target.closest("#ap-settings")) {
     apClose();
     return openSettings("autopilot");
@@ -192,7 +194,7 @@ document.addEventListener("click", (e) => {
   const open = e.target.closest("[data-ap-open]");
   if (open) {
     apClose();
-    openDrawer(open.dataset.apOpen);
+    openTicket(open.dataset.apOpen);
   }
 });
 document.addEventListener("change", (e) => {
@@ -225,8 +227,10 @@ async function openAutopilotLog() {
     ? `<div class="ap-log ap-log-full">${list
         .map((e) => {
           const [tone, icon] = AP_LOG_ICON[e.kind] || ["", "info"];
-          const key = e.key ? `<button type="button" class="link-btn mono" data-log-key="${esc(e.key)}">${esc(e.key)}</button> · ` : "";
-          return `<div class="ap-lr"><span class="ic ${tone}">${ic(icon)}</span><div>${esc(e.text)}<div class="sub">${key}${esc(e.detail)}</div></div><span class="when">${day(e.at)}</span></div>`;
+          const key = e.key ? `<button type="button" class="link-btn mono" data-log-key="${esc(e.key)}" data-log-board="${esc(e.board || "")}">${esc(e.key)}</button> · ` : "";
+          const bd = boards().length > 1 && boardById(e.board);
+          const where = bd ? `${esc(bd.name)} · ` : "";
+          return `<div class="ap-lr"><span class="ic ${tone}">${ic(icon)}</span><div>${esc(e.text)}<div class="sub">${where}${key}${esc(e.detail)}</div></div><span class="when">${day(e.at)}</span></div>`;
         })
         .join("")}</div>`
     : `<p class="help">Nothing yet.</p>`;
@@ -234,7 +238,7 @@ async function openAutopilotLog() {
     const k = e.target.closest("[data-log-key]");
     if (!k) return;
     closeModal(true);
-    openDrawer(k.dataset.logKey);
+    openTicket(k.dataset.logKey, k.dataset.logBoard || null);
   });
 }
 
@@ -251,7 +255,7 @@ const AP_FIELDS = [
 /** The values the board's tickets have for a rule field: the suggestions. */
 function apKnownValues(field) {
   const vals = new Set();
-  for (const t of snap.tickets) {
+  for (const t of boardTickets()) {
     if (field === "label") (t.labels || []).forEach((v) => vals.add(v));
     else if (field === "component") (t.components || []).forEach((v) => vals.add(v));
     else if (field === "type") t.issueType && vals.add(t.issueType);
@@ -262,12 +266,13 @@ function apKnownValues(field) {
 }
 
 /**
- * Settings → Autopilot. `cfg` is the settings dialog's copy: Save keeps it.
+ * Settings → Autopilot for board `b`. `cfg` is the settings dialog's copy
+ * and `b` is a board in it: Save keeps them.
  * `changed` tells the dialog that the user changed something.
  */
-function showAutopilotPage(main, cfg, changed) {
-  cfg.autopilot ||= {};
-  const ap = cfg.autopilot;
+function showAutopilotPage(main, cfg, b, changed) {
+  b.autopilot ||= {};
+  const ap = b.autopilot;
   const adding = { only: null, never: null }; // field of the open "Add a rule" form
 
   const sw = (key, on, label) => `<input type="checkbox" class="switch" data-apk="${key}" aria-label="${esc(label)}" ${on ? "checked" : ""}>`;
@@ -277,7 +282,7 @@ function showAutopilotPage(main, cfg, changed) {
       .map(([v, l]) => `<button type="button" role="radio" data-apseg="${key}" data-v="${v}" class="${value === v ? "on" : ""}" aria-checked="${value === v}">${l}</button>`)
       .join("")}</div>`;
   const laneSel = (key, value, label) =>
-    `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:170px">${cfg.lanes
+    `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:170px">${b.lanes
       .map((l) => `<option value="${esc(l.id)}" ${l.id === value ? "selected" : ""}>${esc(l.name)}</option>`)
       .join("")}</select>`;
   const num = (key, v, min, max, label, step = 1) =>
@@ -313,10 +318,10 @@ function showAutopilotPage(main, cfg, changed) {
   };
 
   const draw = () => {
-    const changes = apChanges(cfg);
+    const changes = apChanges(b);
     const presetName = AP_PRESETS[ap.preset]?.title || "Assist";
-    const rounds = cfg.automation.maxRounds || 2;
-    const st = snap.autopilot || {};
+    const rounds = b.automation.maxRounds || 2;
+    const st = snap.autopilot?.[b.id] || {};
     const agent = cfg.agents.implement;
     const agentText = esc(harnessLabel(agent) || "The default agent");
     main.innerHTML = `
@@ -333,7 +338,7 @@ function showAutopilotPage(main, cfg, changed) {
           ${row("Start tickets without me", "When an agent slot is free, Autopilot starts the next ticket. It skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work.", sw("pickUp", ap.pickUp, "Start tickets without me"))}
           ${
             ap.pickUp
-              ? `${row("From lane", "", laneSel("fromLane", ap.fromLane || cfg.lanes[0]?.id, "From lane"), "sub")}
+              ? `${row("From lane", "", laneSel("fromLane", ap.fromLane || b.lanes[0]?.id, "From lane"), "sub")}
                  ${row("Only tickets with", "Rules of one field are alternatives. Rules of different fields must all match.", rules("only"), "sub")}
                  ${row("Never tickets with", "", rules("never"), "sub")}
                  ${row("Order", "", `<select class="input" data-apk="order" aria-label="Order" style="width:190px"><option value="priority" ${ap.order !== "oldest" ? "selected" : ""}>Priority, then oldest</option><option value="oldest" ${ap.order === "oldest" ? "selected" : ""}>Oldest first</option></select>`, "sub")}
@@ -354,7 +359,7 @@ function showAutopilotPage(main, cfg, changed) {
             seg("questions", [["wait", "Wait for me"], ["standin", "Stand-in answers"]], ap.questions || "wait")
           )}
           ${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is on the Board page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
-          ${ap.qaFail === "lane" ? row("Lane", cfg.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Board page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}
+          ${ap.qaFail === "lane" ? row("Lane", b.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Board page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}
           ${row("A run fails", "When T3 Code or its CLI failed, for example T3 Code stopped. A failure of the agent's work is not tried again.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
         </div>
       </div>
@@ -412,7 +417,7 @@ function showAutopilotPage(main, cfg, changed) {
       const k = el.dataset.apk;
       let v = el.type === "checkbox" ? el.checked : el.value;
       if (el.type === "number") v = Math.max(Number(el.min) || 0, Math.min(Number(el.max) || 1e9, Number(el.value) || 0));
-      if (k === "pickUp" && v && !ap.fromLane) ap.fromLane = cfg.lanes[0]?.id || "";
+      if (k === "pickUp" && v && !ap.fromLane) ap.fromLane = b.lanes[0]?.id || "";
       if (k === "mergeAfterApproval" && v) {
         // Merges cannot be undone: ask first.
         el.checked = false;
@@ -447,14 +452,14 @@ function showAutopilotPage(main, cfg, changed) {
   main.onclick = (e) => {
     const p = e.target.closest("[data-preset]");
     if (p) {
-      apApplyPreset(cfg, p.dataset.preset);
+      apApplyPreset(b, p.dataset.preset);
       changed();
       return draw();
     }
     const sg = e.target.closest("[data-apseg]");
     if (sg) {
       set(sg.dataset.apseg, sg.dataset.v);
-      if (sg.dataset.apseg === "qaFail" && sg.dataset.v === "lane" && !cfg.lanes.some((l) => l.id === ap.qaFailLane)) ap.qaFailLane = apGuessLane(cfg) || "";
+      if (sg.dataset.apseg === "qaFail" && sg.dataset.v === "lane" && !b.lanes.some((l) => l.id === ap.qaFailLane)) ap.qaFailLane = apGuessLane(b) || "";
       return draw();
     }
     const add = e.target.closest("[data-rule-add]");

@@ -1,0 +1,324 @@
+//! Board sources: cards that come from outside Jira.
+//!
+//! A GitLab source makes a card for each open merge request that it finds
+//! (review requested from me, assigned to me, made by me, or all of some
+//! projects). The card is a local task (see tasks.rs) with the key
+//! `group/app!12`, the source's id and the merge request, so lanes, moves,
+//! comments, stages and agents work on it as on any local task.
+//!
+//! Each minute the sources are read again:
+//! - A new merge request makes a card in the source's lane. When the source
+//!   says so, the lane's steps run (for example a review stage).
+//! - A card that is found again gets the new title, description and labels.
+//! - A merge request that the source no longer finds is read alone. Merged or
+//!   closed: its card goes to the source's done lane. Still open (for example,
+//!   the review is no longer requested): the card leaves the board, unless
+//!   an agent or a stage works on it or waits for the user.
+//! - A card of a merged or closed merge request leaves the board after 14 days.
+//!
+//! An MR found by two sources is one card, on the first board that finds it.
+
+use crate::config::{Board, MrSource};
+use crate::engine::{FoundMr, S};
+use crate::gitlab::{MergeRequest, SourceMr};
+use crate::tasks::Task;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+
+/// The card key of a merge request: GitLab's own reference, `group/app!12`.
+pub fn key_of(mr: &MergeRequest) -> String {
+    format!("{}!{}", mr.project_path, mr.iid)
+}
+
+/// The last read of a source, for Settings → Sources.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceStatus {
+    /// The merge requests that it found.
+    pub count: usize,
+    /// Why the last read failed. Empty: it worked.
+    pub error: String,
+    pub checked: String,
+}
+
+/// The status key of a source: `board|source`.
+pub fn status_key(board: &str, source: &str) -> String {
+    format!("{board}|{source}")
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// True when an agent or a stage works on the card or waits for the user:
+/// the card stays.
+fn busy(sh: &S, key: &str) -> bool {
+    sh.get_run(key).is_some()
+        || sh
+            .action_runs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.key == key && !r.cleared && matches!(r.state.as_str(), "running" | "waits" | "input"))
+}
+
+/// The lane for a merged or closed merge request of a card.
+fn done_lane(b: &Board, source: &str) -> String {
+    b.source(source).map(|s| s.done_lane.clone()).filter(|l| b.lane(l).is_some()).unwrap_or_else(|| b.done_lane())
+}
+
+/// Shows the MR on the card: the board reads `found_mrs`, and the minute
+/// refresh keeps its pipeline and approvals current there. A newer copy that
+/// is there already stays.
+fn show_mr(sh: &S, key: &str, mr: &MergeRequest) {
+    let mut found = sh.found_mrs.lock().unwrap();
+    let same = found.get(key).and_then(|f| f.mr.as_ref()).is_some_and(|m| m.iid == mr.iid && m.project_path == mr.project_path && m.state == mr.state);
+    if !same {
+        found.insert(key.to_string(), FoundMr { mr: Some(mr.clone()), checked: std::time::Instant::now(), searched: true });
+    }
+}
+
+/// Makes or updates the cards of what the sources found. Returns the new
+/// cards whose lane steps must run: (board, key, lane).
+fn apply_found(sh: &S, found: &[(String, MrSource, Vec<SourceMr>)]) -> Vec<(String, String, String)> {
+    let mut arrivals = Vec::new();
+    // By board: a card is updated by what its own board's sources found.
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let res = crate::tasks::change(sh, |store| {
+        for (board, src, list) in found {
+            for f in list {
+                let key = key_of(&f.mr);
+                if !seen.insert((board.clone(), key.clone())) {
+                    continue;
+                }
+                match store.tasks.iter_mut().find(|t| t.key == key) {
+                    // A card of another board, or a card the user made with this key: leave it.
+                    Some(t) if t.board != *board || t.mr.is_none() => {}
+                    Some(t) => {
+                        let reopened = t.mr.as_ref().is_some_and(|m| m.state != "opened");
+                        let changed = t.summary != f.mr.title || t.description != f.description || t.labels != f.labels || reopened;
+                        t.summary = f.mr.title.clone();
+                        t.description = f.description.clone();
+                        t.labels = f.labels.clone();
+                        if reopened {
+                            t.lane = src.lane.clone();
+                        }
+                        if t.source.is_empty() {
+                            t.source = src.id.clone();
+                        }
+                        t.mr = Some(f.mr.clone());
+                        if changed {
+                            t.updated = now();
+                        }
+                    }
+                    None => {
+                        let at = now();
+                        store.tasks.push(Task {
+                            key: key.clone(),
+                            summary: f.mr.title.clone(),
+                            description: f.description.clone(),
+                            issue_type: "Merge request".into(),
+                            priority: "Medium".into(),
+                            labels: f.labels.clone(),
+                            board: board.clone(),
+                            lane: src.lane.clone(),
+                            created: if f.created.is_empty() { at.clone() } else { f.created.clone() },
+                            updated: at,
+                            comments: vec![],
+                            source: src.id.clone(),
+                            mr: Some(f.mr.clone()),
+                        });
+                        if src.run_steps {
+                            arrivals.push((board.clone(), key.clone(), src.lane.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = res {
+        crate::debug::error("sources", &format!("Could not save the cards of the sources: {e:#}"));
+        return Vec::new();
+    }
+    for (_, _, list) in found {
+        for f in list {
+            show_mr(sh, &key_of(&f.mr), &f.mr);
+        }
+    }
+    arrivals
+}
+
+/// Reads all GitLab sources of all boards and changes their cards.
+pub async fn sync(sh: &S) {
+    let cfg = sh.config();
+    let has_sources = cfg.boards.iter().any(|b| !b.sources.is_empty());
+    let has_cards = sh.tasks.lock().unwrap().tasks.iter().any(|t| t.mr.is_some() && !t.source.is_empty());
+    if !has_sources && !has_cards {
+        return;
+    }
+    let Ok(gl) = sh.gitlab() else {
+        if has_sources {
+            let mut st = sh.source_status.lock().unwrap();
+            for b in &cfg.boards {
+                for s in &b.sources {
+                    st.insert(status_key(&b.id, &s.id), SourceStatus { error: "GitLab is not connected.".into(), checked: now(), ..Default::default() });
+                }
+            }
+        }
+        return;
+    };
+    let me = sh.gitlab_user.lock().unwrap().as_ref().map(|u| u.username.clone()).unwrap_or_default();
+
+    // 1. Read each source.
+    let mut found: Vec<(String, MrSource, Vec<SourceMr>)> = Vec::new();
+    let mut failed: HashSet<String> = HashSet::new();
+    let mut status: BTreeMap<String, SourceStatus> = BTreeMap::new();
+    for b in &cfg.boards {
+        for src in &b.sources {
+            let sk = status_key(&b.id, &src.id);
+            let res = if me.is_empty() && src.who != crate::config::MrWho::Anyone {
+                Err(anyhow::anyhow!("Prompt Factory does not know your GitLab user yet."))
+            } else {
+                gl.source_mrs(src, &me).await
+            };
+            match res {
+                Ok(list) => {
+                    status.insert(sk, SourceStatus { count: list.len(), error: String::new(), checked: now() });
+                    found.push((b.id.clone(), src.clone(), list));
+                }
+                Err(e) => {
+                    crate::debug::error("sources", &format!("Source {sk} failed: {e:#}"));
+                    status.insert(sk.clone(), SourceStatus { count: 0, error: e.to_string(), checked: now() });
+                    failed.insert(sk);
+                }
+            }
+        }
+    }
+    // A source that changed or went while GitLab answered: its result is
+    // from the old settings (it could run steps that are off now). Use none
+    // of it this time, and keep its cards as they are.
+    let now_cfg = sh.config();
+    found.retain(|(b, src, _)| {
+        let same = now_cfg.boards.iter().find(|x| &x.id == b).and_then(|x| x.sources.iter().find(|s| s.id == src.id)).is_some_and(|s| s == src);
+        if !same {
+            failed.insert(status_key(b, &src.id));
+        }
+        same
+    });
+    *sh.source_status.lock().unwrap() = status;
+
+    // 2. New and changed cards.
+    let arrivals = apply_found(sh, &found);
+    let found_keys: HashSet<(String, String)> = found.iter().flat_map(|(b, _, l)| l.iter().map(|f| (b.clone(), key_of(&f.mr)))).collect();
+
+    // 3. The cards that the sources of their board did not find (a source of
+    // another board that finds the merge request does not keep the card). A source that failed keeps its cards.
+    let gone: Vec<Task> = sh
+        .tasks
+        .lock()
+        .unwrap()
+        .tasks
+        .iter()
+        .filter(|t| t.mr.is_some() && !t.source.is_empty())
+        .filter(|t| !found_keys.contains(&(t.board.clone(), t.key.clone())) && !failed.contains(&status_key(&t.board, &t.source)))
+        .cloned()
+        .collect();
+    let mut close: Vec<(String, MergeRequest, String)> = Vec::new();
+    let mut remove: Vec<String> = Vec::new();
+    for t in gone {
+        let old = t.mr.clone().unwrap_or_default();
+        if old.state == "opened" {
+            match gl.refresh(&old).await {
+                Ok(new) if new.state != "opened" => {
+                    let b = cfg.board(&t.board);
+                    close.push((t.key.clone(), new, done_lane(b, &t.source)));
+                }
+                Ok(_) if !busy(sh, &t.key) => remove.push(t.key.clone()),
+                // Busy, or GitLab did not answer: ask again next time.
+                _ => {}
+            }
+        } else {
+            let old_enough = chrono::DateTime::parse_from_rfc3339(&t.updated)
+                .is_ok_and(|d| chrono::Utc::now().signed_duration_since(d) > chrono::Duration::days(14));
+            if old_enough && !busy(sh, &t.key) {
+                remove.push(t.key.clone());
+            }
+        }
+    }
+    if !close.is_empty() || !remove.is_empty() {
+        let res = crate::tasks::change(sh, |store| {
+            for (key, mr, lane) in &close {
+                if let Some(t) = store.tasks.iter_mut().find(|t| &t.key == key) {
+                    t.mr = Some(mr.clone());
+                    if !lane.is_empty() {
+                        t.lane = lane.clone();
+                    }
+                    t.updated = now();
+                }
+            }
+            store.tasks.retain(|t| !remove.contains(&t.key));
+            Ok(())
+        });
+        if let Err(e) = res {
+            crate::debug::error("sources", &format!("Could not save the cards of the sources: {e:#}"));
+        }
+        for (key, mr, _) in &close {
+            show_mr(sh, key, mr);
+        }
+        let mut f = sh.found_mrs.lock().unwrap();
+        for key in &remove {
+            f.remove(key);
+        }
+    }
+    sh.emit();
+
+    // 4. The steps of the lanes where new cards arrived, when the source
+    // still runs them (the settings can change while the cards are saved).
+    let now_cfg = sh.config();
+    for (board, key, lane) in arrivals {
+        let src_id = sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).map(|t| t.source.clone()).unwrap_or_default();
+        let still = now_cfg.boards.iter().find(|b| b.id == board).and_then(|b| b.sources.iter().find(|s| s.id == src_id)).is_some_and(|s| s.run_steps && s.lane == lane);
+        if !still {
+            continue;
+        }
+        crate::engine::after_steps(sh, &board, &key, &lane, "");
+    }
+}
+
+/// The card's merge request, when the card came from a GitLab source.
+pub fn card_mr(sh: &S, key: &str) -> Option<MergeRequest> {
+    sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).and_then(|t| t.mr.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_paths() {
+        let mr = MergeRequest { project_path: "acme/api".into(), iid: 482, ..Default::default() };
+        assert_eq!(key_of(&mr), "acme/api!482");
+        assert_eq!(MrSource::project_path(" acme/api "), "acme/api");
+        assert_eq!(MrSource::project_path("https://git.example.com/acme/sub/api/-/merge_requests/3"), "acme/sub/api");
+        assert_eq!(MrSource::project_path("https://git.example.com/acme/api.git"), "acme/api");
+    }
+
+    #[test]
+    fn sources_stay_valid() {
+        let mut b = Board {
+            sources: vec![
+                MrSource { projects: vec!["a/b, https://h/c/d".into(), "a/b".into()], labels: vec!["x, y".into()], lane: "nope".into(), ..Default::default() },
+                MrSource::default(),
+            ],
+            ..Board::default()
+        };
+        b.normalize(&HashSet::new());
+        let s = &b.sources[0];
+        assert_eq!(s.projects, vec!["a/b", "c/d"]);
+        assert_eq!(s.labels, vec!["x", "y"]);
+        assert_eq!(s.lane, b.lanes[0].id);
+        assert_eq!(s.done_lane, "done");
+        assert_ne!(b.sources[0].id, b.sources[1].id);
+    }
+}

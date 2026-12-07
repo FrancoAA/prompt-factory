@@ -30,6 +30,26 @@ pub struct GlProject {
     pub default_branch: String,
 }
 
+#[cfg(test)]
+#[test]
+fn only_a_clear_answer_is_a_refusal() {
+    assert!(is_refusal(&anyhow!("GitLab error 400 Bad Request: line_code can't be blank")));
+    assert!(is_refusal(&anyhow!("GitLab error 422 Unprocessable Entity: x")));
+    assert!(!is_refusal(&anyhow!("GitLab error 500 Internal Server Error: x")), "GitLab may have made it");
+    assert!(!is_refusal(&anyhow!("Cannot reach GitLab")), "the answer was lost");
+}
+
+const PER_PAGE: usize = 100;
+const MAX_PAGES: usize = 10;
+
+/// True when GitLab answered and refused the request as not valid (400 or
+/// 422). Then it made nothing. A network error or a 5xx can come after GitLab
+/// made the thing, so it is not a refusal.
+pub fn is_refusal(e: &anyhow::Error) -> bool {
+    let m = e.to_string();
+    m.starts_with("GitLab error 400") || m.starts_with("GitLab error 422")
+}
+
 /// What the app keeps and shows about a merge request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -138,6 +158,29 @@ pub fn project_path(remote: &str, base: &str) -> Option<String> {
     (path.contains('/')).then_some(path)
 }
 
+/// The repository path in a remote URL, on any host: `group/repo` from
+/// `git@my-alias:group/repo.git` or `https://host/group/repo`. For remotes
+/// that use an SSH host alias instead of the GitLab host.
+pub fn remote_path(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let path = if let Some((_, rest)) = remote.split_once("://") {
+        rest.split_once('/').map(|(_, p)| p.to_string())?
+    } else {
+        remote.split_once(':').map(|(_, p)| p.to_string())?
+    };
+    let path = path.trim_matches('/').trim_end_matches(".git").trim_matches('/').to_string();
+    path.contains('/').then_some(path)
+}
+
+/// The URL to clone a merge request's repository, from its web URL:
+/// `https://host/group/app/-/merge_requests/12` → `https://host/group/app.git`.
+pub fn clone_url(web_url: &str) -> String {
+    match web_url.split_once("/-/") {
+        Some((repo, _)) => format!("{repo}.git"),
+        None => String::new(),
+    }
+}
+
 fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -173,6 +216,16 @@ impl GitLab {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
+        self.send_with(req, false).await.map(|v| v.unwrap_or(Value::Null))
+    }
+
+    /// Like `send`, but a 404 is an answer, not an error: `Ok(None)`. For
+    /// lookups where "not there" is normal (an MR that is not on the merge train).
+    async fn find(&self, req: reqwest::RequestBuilder) -> Result<Option<Value>> {
+        self.send_with(req, true).await
+    }
+
+    async fn send_with(&self, req: reqwest::RequestBuilder, missing_ok: bool) -> Result<Option<Value>> {
         let req = req
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
@@ -191,6 +244,12 @@ impl GitLab {
         };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        if missing_ok && status == reqwest::StatusCode::NOT_FOUND {
+            if let Some(w) = &what {
+                crate::debug::log("gitlab", &format!("{w} → 404 in {} ms (not there)", crate::debug::ms(t0)));
+            }
+            return Ok(None);
+        }
         crate::debug::http("gitlab", &what, t0, status, &text);
         if !status.is_success() {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -207,9 +266,9 @@ impl GitLab {
             });
         }
         if text.trim().is_empty() {
-            return Ok(Value::Null);
+            return Ok(Some(Value::Null));
         }
-        serde_json::from_str(&text).context("GitLab returned a response that is not JSON. Check the URL.")
+        serde_json::from_str(&text).map(Some).context("GitLab returned a response that is not JSON. Check the URL.")
     }
 
     pub async fn user(&self) -> Result<GlUser> {
@@ -318,6 +377,78 @@ impl GitLab {
                 .iter()
                 .any(|k| names_key(m[*k].as_str().unwrap_or_default(), key))
         }))
+    }
+
+    /// The open merge requests of a board source, the oldest first.
+    /// It reads all pages, up to `MAX_PAGES`; more is an error, so that the
+    /// cards that are not on the first pages do not leave the board.
+    /// `me` is the token user's name. The list call does not give pipelines;
+    /// `refresh` reads them.
+    pub async fn source_mrs(&self, src: &crate::config::MrSource, me: &str) -> Result<Vec<SourceMr>> {
+        use crate::config::MrWho;
+        let mut q: Vec<(&str, String)> = vec![
+            ("state", "opened".into()),
+            ("scope", "all".into()),
+            // The order of creation does not change while the pages are
+            // read (an update would move a merge request to another page).
+            ("order_by", "created_at".into()),
+            ("sort", "asc".into()),
+            ("per_page", PER_PAGE.to_string()),
+        ];
+        match src.who {
+            MrWho::Reviewer => q.push(("reviewer_username", me.into())),
+            MrWho::Assignee => q.push(("assignee_username", me.into())),
+            MrWho::Author => q.push(("author_username", me.into())),
+            MrWho::Anyone if src.projects.is_empty() => bail!("Add the projects. \"All in these projects\" needs them."),
+            MrWho::Anyone => {}
+        }
+        if !src.labels.is_empty() {
+            q.push(("labels", src.labels.join(",")));
+        }
+        if !src.drafts {
+            q.push(("wip", "no".into()));
+        }
+        let urls: Vec<String> = if src.projects.is_empty() {
+            vec![self.api("merge_requests")]
+        } else {
+            src.projects.iter().map(|p| self.api(&format!("projects/{}/merge_requests", enc(p)))).collect()
+        };
+        let mut out: Vec<SourceMr> = Vec::new();
+        // All pages: a merge request that is not in the list leaves the board.
+        let mut rows: Vec<Value> = Vec::new();
+        for url in urls {
+            for page in 1..=MAX_PAGES {
+                let v = self.send(self.http.get(&url).query(&q).query(&[("page", page)])).await?;
+                let list = v.as_array().cloned().unwrap_or_default();
+                let full = list.len() >= PER_PAGE;
+                rows.extend(list);
+                if !full {
+                    break;
+                }
+                if page == MAX_PAGES {
+                    bail!("The source finds more than {} merge requests. Add projects or labels to make it smaller.", PER_PAGE * MAX_PAGES);
+                }
+            }
+        }
+        {
+            for raw in &rows {
+                if !src.drafts && raw["draft"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let Some(mr) = list_mrs(&Value::Array(vec![raw.clone()]), |_| true).pop() else { continue };
+                if mr.iid == 0 || mr.project_path.is_empty() || out.iter().any(|x| x.mr.project_path == mr.project_path && x.mr.iid == mr.iid) {
+                    continue;
+                }
+                let text = |k: &str| raw[k].as_str().unwrap_or_default().to_string();
+                out.push(SourceMr {
+                    mr,
+                    description: text("description"),
+                    created: text("created_at"),
+                    labels: raw["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// The MR's API path. An MR that T3 Code reported has no project id yet: use its path.
@@ -446,6 +577,51 @@ impl GitLab {
         on
     }
 
+    /// The MR's diff versions (base, start, head), for comments on a line.
+    pub async fn diff_refs(&self, mr: &MergeRequest) -> Result<DiffRefs> {
+        let v = self.send(self.http.get(self.mr_api(mr, ""))).await?;
+        let r = &v["diff_refs"];
+        let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+        let refs = DiffRefs { base: s("base_sha"), start: s("start_sha"), head: s("head_sha") };
+        if refs.head.is_empty() {
+            bail!("GitLab gave no diff for merge request !{}.", mr.iid);
+        }
+        Ok(refs)
+    }
+
+    /// Starts a discussion on a line of the MR's new version. Returns the
+    /// comment's web link. GitLab refuses a line that is not in the diff.
+    pub async fn comment_on_line(&self, mr: &MergeRequest, refs: &DiffRefs, path: &str, line: u64, body: &str) -> Result<String> {
+        let v = self
+            .send(self.http.post(self.mr_api(mr, "/discussions")).json(&json!({
+                "body": body,
+                "position": {
+                    "position_type": "text",
+                    "base_sha": refs.base,
+                    "start_sha": refs.start,
+                    "head_sha": refs.head,
+                    "old_path": path,
+                    "new_path": path,
+                    "new_line": line,
+                },
+            })))
+            .await?;
+        Ok(self.note_link(mr, &v["notes"][0]["id"]))
+    }
+
+    /// A comment on the MR, not on a line. Returns its web link.
+    pub async fn comment(&self, mr: &MergeRequest, body: &str) -> Result<String> {
+        let v = self.send(self.http.post(self.mr_api(mr, "/notes")).json(&json!({ "body": body }))).await?;
+        Ok(self.note_link(mr, &v["id"]))
+    }
+
+    fn note_link(&self, mr: &MergeRequest, id: &Value) -> String {
+        match id.as_u64() {
+            Some(n) if !mr.web_url.is_empty() => format!("{}#note_{n}", mr.web_url),
+            _ => mr.web_url.clone(),
+        }
+    }
+
     /// Reads the MR, its head pipeline, its approvals and its merge train car.
     pub async fn refresh(&self, mr: &MergeRequest) -> Result<MergeRequest> {
         let v = self
@@ -459,12 +635,13 @@ impl GitLab {
         out.merge_trains = self.project_trains(project_id).await;
         if out.merge_trains && out.state == "opened" {
             out.train_status = self
-                .send(self.http.get(self.api(&format!(
+                .find(self.http.get(self.api(&format!(
                     "projects/{project_id}/merge_trains/merge_requests/{}",
                     mr.iid
                 ))))
                 .await
                 .ok()
+                .flatten()
                 .and_then(|t| t["status"].as_str().map(String::from))
                 .unwrap_or_default();
         }
@@ -481,6 +658,23 @@ impl GitLab {
         }
         Ok(out)
     }
+}
+
+/// The commits of an MR's diff: GitLab needs them for a comment on a line.
+#[derive(Debug, Clone, Default)]
+pub struct DiffRefs {
+    pub base: String,
+    pub start: String,
+    pub head: String,
+}
+
+/// A merge request that a board source found, with the text for its card.
+#[derive(Debug, Clone)]
+pub struct SourceMr {
+    pub mr: MergeRequest,
+    pub description: String,
+    pub created: String,
+    pub labels: Vec<String>,
 }
 
 /// A job that made a pipeline fail.
@@ -644,6 +838,12 @@ mod tests {
             project_path("https://host.io/gitlab/team/app.git", "https://host.io/gitlab").as_deref(),
             Some("team/app")
         );
+        // Any host: SSH aliases.
+        assert_eq!(remote_path("git@work-gitlab:team/app.git").as_deref(), Some("team/app"));
+        assert_eq!(remote_path("ssh://git@alias:2222/team/sub/app.git").as_deref(), Some("team/sub/app"));
+        assert_eq!(remote_path("/home/me/app"), None);
+        assert_eq!(clone_url("https://git.example.com/team/app/-/merge_requests/3"), "https://git.example.com/team/app.git");
+        assert_eq!(clone_url(""), "");
     }
 
     #[test]

@@ -62,6 +62,9 @@ pub struct Task {
     /// The run was forgotten or started again; its numbers come from the history.
     pub archived: bool,
     pub steps: Vec<Step>,
+    /// The board of the run. Empty: a run from before boards (the first board).
+    #[serde(skip)]
+    pub board: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -468,6 +471,7 @@ fn task_of(r: &Run, archived: bool) -> Task {
         environment: r.environment_label.clone(),
         archived,
         steps: vec![],
+        board: r.board.clone(),
     }
 }
 
@@ -1083,6 +1087,9 @@ pub struct Suggestion {
     pub current: String,
     /// "" | approved | dismissed
     pub status: String,
+    /// rounds and review: the board whose pipeline they change, the board of
+    /// the runs that the agent looked at. Empty: the first board.
+    pub board: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1096,6 +1103,8 @@ pub struct Change {
     pub at: String,
     pub before: Value,
     pub after: Value,
+    /// rounds and review: the board that the change was made on.
+    pub board: String,
 }
 
 fn opt_path() -> PathBuf {
@@ -1189,8 +1198,8 @@ fn current_value(cfg: &Config, g: &Suggestion) -> String {
     match g.kind.as_str() {
         "prompt" => template_of(cfg, &g.target),
         "model" => harness_of(cfg, &g.target).map(|h| h.model.clone()).unwrap_or_default(),
-        "rounds" => cfg.automation.max_rounds.to_string(),
-        "review" => if cfg.automation.review_findings { "on" } else { "off" }.into(),
+        "rounds" => pipeline(cfg, &g.board).automation.max_rounds.to_string(),
+        "review" => if pipeline(cfg, &g.board).automation.review_findings { "on" } else { "off" }.into(),
         _ => String::new(),
     }
 }
@@ -1222,12 +1231,16 @@ pub fn opt_start(sh: &S, scope: String) -> Result<OptStore> {
     let sh2 = sh.clone();
     tauri::async_runtime::spawn(async move {
         let res = opt_run(&sh2, &scope, harness).await;
+        let board = scope_board(&sh2, &scope);
         RUNNING.lock().unwrap().retain(|s| s != &scope);
         opt_update(|s| {
             let r = s.results.entry(scope.clone()).or_default();
             r.finished = chrono::Utc::now().to_rfc3339();
             match res {
-                Ok((summary, findings, suggestions, link)) => {
+                Ok((summary, findings, mut suggestions, link)) => {
+                    for g in &mut suggestions {
+                        g.board = board.clone();
+                    }
                     r.state = "done".into();
                     r.summary = summary;
                     r.findings = findings;
@@ -1335,19 +1348,22 @@ fn opt_schema() -> Value {
 /// The message for the Optimize agent: the digest, the settings, and the log paths.
 fn opt_message(sh: &S, scope: &str) -> Result<(String, String)> {
     let cfg = sh.config();
+    let board = cfg.board(&scope_board(sh, scope)).clone();
     let data = collect(sh);
     let fmt_h = |h: &Harness| {
         let opts: Vec<String> = h.options.iter().map(|o| format!("{}={}", o.id, o.value)).collect();
         format!("{} {} {}", h.provider, h.model, opts.join(" ")).trim().to_string()
     };
     let settings = format!(
-        "- Developer agent: {}\n- QA agent: {}\n- Coordinator (drives agents on a linked machine): {}\n- Finding reviewer: {}\n- QA rounds before Prompt Factory asks the user: {}\n- Finding review: {}",
+        "- Developer agent: {}\n- QA agent: {}\n- Coordinator (drives agents on a linked machine): {}\n- Finding reviewer: {}\n- QA rounds before Prompt Factory asks the user (board {}): {}\n- Finding review (board {}): {}",
         fmt_h(&cfg.agents.implement),
         fmt_h(&cfg.agents.qa),
         fmt_h(&cfg.agents.coordinator),
         fmt_h(&cfg.agents.reviewer),
-        cfg.automation.max_rounds,
-        if cfg.automation.review_findings { "on" } else { "off" },
+        board.name,
+        board.automation.max_rounds,
+        board.name,
+        if board.automation.review_findings { "on" } else { "off" },
     );
     let task_line = |t: &Task| {
         let tok = |s: &Step| s.input + s.cache_write + s.cache_read + s.output;
@@ -1502,6 +1518,7 @@ pub fn opt_decide(sh: &S, scope: &str, id: &str, decision: &str) -> Result<OptSt
                     at: chrono::Utc::now().to_rfc3339(),
                     before,
                     after,
+                    board: g.board.clone(),
                 });
             }))
         }
@@ -1557,13 +1574,13 @@ fn apply(sh: &S, g: &Suggestion) -> Result<(Value, Value)> {
             if g.value == 0 {
                 bail!("The suggestion has no number of rounds.");
             }
-            let before = json!(cfg.automation.max_rounds);
-            cfg.automation.max_rounds = g.value;
+            let before = json!(pipeline_mut(&mut cfg, &g.board)?.automation.max_rounds);
+            pipeline_mut(&mut cfg, &g.board)?.automation.max_rounds = g.value;
             (before, json!(g.value))
         }
         "review" => {
-            let before = json!(cfg.automation.review_findings);
-            cfg.automation.review_findings = g.on;
+            let before = json!(pipeline_mut(&mut cfg, &g.board)?.automation.review_findings);
+            pipeline_mut(&mut cfg, &g.board)?.automation.review_findings = g.on;
             (before, json!(g.on))
         }
         _ => return Ok((Value::Null, Value::Null)),
@@ -1599,20 +1616,55 @@ fn restore(sh: &S, c: &Change) -> Result<()> {
             h.model = c.before.as_str().unwrap_or_default().to_string();
         }
         "rounds" => {
-            if json!(cfg.automation.max_rounds) != c.after {
+            if json!(pipeline_mut(&mut cfg, &c.board)?.automation.max_rounds) != c.after {
                 return Err(changed_since());
             }
-            cfg.automation.max_rounds = c.before.as_u64().unwrap_or(2) as u32;
+            pipeline_mut(&mut cfg, &c.board)?.automation.max_rounds = c.before.as_u64().unwrap_or(2) as u32;
         }
         "review" => {
-            if json!(cfg.automation.review_findings) != c.after {
+            if json!(pipeline_mut(&mut cfg, &c.board)?.automation.review_findings) != c.after {
                 return Err(changed_since());
             }
-            cfg.automation.review_findings = c.before.as_bool().unwrap_or(true);
+            pipeline_mut(&mut cfg, &c.board)?.automation.review_findings = c.before.as_bool().unwrap_or(true);
         }
         _ => return Ok(()),
     }
     save_config(sh, cfg)
+}
+
+/// The board whose agent pipeline a suggestion changes (else the first board).
+fn pipeline<'a>(cfg: &'a Config, board: &str) -> &'a crate::config::Board {
+    cfg.board(board)
+}
+
+/// The board to change. A suggestion for a board that is gone changes nothing.
+fn pipeline_mut<'a>(cfg: &'a mut Config, board: &str) -> Result<&'a mut crate::config::Board> {
+    let id = if board.is_empty() { cfg.first_board() } else { board.to_string() };
+    cfg.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("The board of this suggestion was deleted. Nothing was changed."))
+}
+
+/// The board of the runs that an Optimize scope looks at: the board of the
+/// task's run (also an archived one), or the board with the most runs in the
+/// period. Runs from before boards belong to the first board.
+fn scope_board(sh: &S, scope: &str) -> String {
+    let cfg = sh.config();
+    let data = collect(sh);
+    let board_of = |t: &Task| if t.board.is_empty() { cfg.first_board() } else { t.board.clone() };
+    if let Some(rest) = scope.strip_prefix("task:") {
+        let (key, started) = rest.split_once('@').unwrap_or((rest, ""));
+        return data
+            .tasks
+            .iter()
+            .find(|t| t.key == key && (started.is_empty() || t.started == started))
+            .map_or_else(|| cfg.first_board(), board_of);
+    }
+    let days: i64 = scope.strip_prefix("period:").and_then(|d| d.parse().ok()).unwrap_or(30);
+    let from = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for t in data.tasks.iter().filter(|t| t.steps.iter().any(|s| s.started >= from)) {
+        *count.entry(board_of(t)).or_default() += 1;
+    }
+    count.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| cfg.first_board(), |(b, _)| b)
 }
 
 fn save_config(sh: &S, cfg: Config) -> Result<()> {

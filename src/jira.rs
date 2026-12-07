@@ -48,6 +48,9 @@ pub struct Ticket {
     /// The lane of a local task. Empty for a Jira ticket.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub lane: String,
+    /// The board source that made the card, for example a GitLab source. Empty: Jira or the user.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -578,6 +581,12 @@ impl Jira {
         Ok(key)
     }
 
+    /// Links two issues with Jira's "Relates" link type.
+    pub async fn relate(&self, a: &str, b: &str) -> Result<()> {
+        let body = json!({ "type": { "name": "Relates" }, "inwardIssue": { "key": a }, "outwardIssue": { "key": b } });
+        self.send(self.http.post(self.api("issueLink")).json(&body)).await.map(|_| ())
+    }
+
     /// Assigns the issue to me. For a create screen with no assignee field.
     pub async fn assign(&self, key: &str, me: &Me) -> Result<()> {
         let body = if self.cloud { json!({ "accountId": me.account_id }) } else { json!({ "name": me.account_id }) };
@@ -778,7 +787,12 @@ fn jira_error_text(v: &Value) -> String {
         .collect();
     if let Some(obj) = v["errors"].as_object() {
         for (k, m) in obj {
-            parts.push(format!("{k}: {}", s(m)));
+            // A custom field id says nothing to the user: Jira's text names the field.
+            if k.starts_with("customfield_") {
+                parts.push(s(m));
+            } else {
+                parts.push(format!("{k}: {}", s(m)));
+            }
         }
     }
     if parts.is_empty()
@@ -991,6 +1005,8 @@ pub struct NewIssue {
     /// The board lane to put the new ticket in. Jira does not get it; empty
     /// leaves the ticket where its first status puts it.
     pub lane: String,
+    /// The board that shows the new ticket (its JQL may not return it). Empty: the first board.
+    pub board: String,
 }
 
 /// Fields that the dialog fills by itself, or that Jira fills.
@@ -1087,6 +1103,12 @@ fn adf_from_text(text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_text_names_the_field_not_its_id() {
+        let v = json!({ "errorMessages": [], "errors": { "customfield_11142": "Planned Fix version is required.", "summary": "Too long." } });
+        assert_eq!(jira_error_text(&v), "Planned Fix version is required. summary: Too long.");
+    }
 
     #[test]
     fn create_screen_asks_only_for_required_fields_with_no_default() {

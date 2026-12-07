@@ -170,7 +170,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
     if (!ui.modalOpen) return;
     // Default: the last project, else the project with the most tickets on the board.
     const counts = {};
-    for (const t of snap.tickets) if (!t.local) counts[t.projectKey] = (counts[t.projectKey] || 0) + 1;
+    for (const t of boardTickets()) if (!t.local) counts[t.projectKey] = (counts[t.projectKey] || 0) + 1;
     const fav = store.get("newTask.project") || Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
     st.project = st.projects.find((p) => p.key === fav)?.key || st.projects[0]?.key || "";
     render();
@@ -229,6 +229,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
           assignToMe: val.assign,
           fields: val.fields,
           lane: toJira ? "" : val.lane,
+          board: curBoard().id,
         };
         store.set("newTask.project", st.project);
         store.set("newTask.type", st.types[st.project]?.find((t) => t.id === st.type)?.name || "");
@@ -239,7 +240,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
         if (res.problem) toast(made, res.problem, "warn");
         else toast(made, "", "good");
       } else {
-        const res = await invoke("create_task", { fields: { summary: val.summary, description: val.description, issueType: val.issueType, priority: val.priority, labels, lane: val.lane } });
+        const res = await invoke("create_task", { fields: { summary: val.summary, description: val.description, issueType: val.issueType, priority: val.priority, labels, lane: val.lane, board: curBoard().id } });
         applySnapshot(res.snapshot);
         key = res.key;
         toast(`${key} created`, "", "good");

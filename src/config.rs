@@ -104,7 +104,7 @@ impl Default for Agents {
 
 /// The agent pipeline: the lane a ticket goes to after each step. An empty
 /// lane id means "stay". What happens in a lane is the lane's own action.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Automation {
     /// When the implementation agent finishes. A lane that starts QA runs the QA agent.
@@ -167,6 +167,325 @@ pub mod step {
     /// Add a Jira comment (the step's `comment` text).
     pub const COMMENT: &str = "comment";
     pub const BUILTIN: [&str; 4] = [START_AGENT, START_QA, OPEN_MR, COMMENT];
+    /// A step `stage:<id>` starts the board's stage with that id.
+    pub const STAGE: &str = "stage:";
+
+    /// The stage id of a stage step.
+    pub fn stage_id(action: &str) -> Option<&str> {
+        action.strip_prefix(STAGE)
+    }
+}
+
+/// Where a stage's agent works.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Workspace {
+    /// No repository: the agent reads the card and what the prompt gives.
+    #[default]
+    None,
+    /// The worktree of the card's implementation agent, when there is one.
+    Ticket,
+    /// The stage's T3 Code project, to read only.
+    Repository,
+    /// A new branch and worktree of the stage's T3 Code project.
+    Branch,
+    /// A worktree with the code of the card's merge request, in the T3 Code
+    /// project whose remote is the merge request's project.
+    MergeRequest,
+}
+
+/// Whose merge requests a GitLab source reads.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MrWho {
+    /// Review requested from me.
+    #[default]
+    Reviewer,
+    /// Assigned to me.
+    Assignee,
+    /// Made by me.
+    Author,
+    /// All open merge requests of the source's projects.
+    Anyone,
+}
+
+/// A board source that makes a card for each open merge request that it finds.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MrSource {
+    pub id: String,
+    pub who: MrWho,
+    /// GitLab project paths, for example `group/app`. Empty: all projects
+    /// (not with `Anyone`).
+    pub projects: Vec<String>,
+    /// Labels that a merge request must all have.
+    pub labels: Vec<String>,
+    /// Draft merge requests also make cards.
+    pub drafts: bool,
+    /// The lane of a new card. Empty or gone: the first lane.
+    pub lane: String,
+    /// The steps of `lane` run when a card arrives (for example, a review stage).
+    pub run_steps: bool,
+    /// The lane of a card whose merge request is merged or closed. Empty or gone: Done.
+    pub done_lane: String,
+}
+
+impl MrSource {
+    /// The project path from a path or a project URL: `https://host/group/app/-/merge_requests` → `group/app`.
+    pub fn project_path(raw: &str) -> String {
+        let s = raw.trim().trim_end_matches('/');
+        let s = s.split_once("://").map_or(s, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
+        let s = s.split("/-/").next().unwrap_or_default();
+        s.trim_end_matches(".git").trim_matches('/').to_string()
+    }
+}
+
+/// The type of a result field.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Number,
+    /// One of `choices`.
+    Choice,
+    /// A list. Each item has the `items` fields, or is a text when `items` is empty.
+    List,
+    /// True or false.
+    Flag,
+}
+
+/// A value that a stage's agent must give back. The output schema, the card
+/// and the next stages use it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResultField {
+    /// Lower case letters, digits and `_` (see `field_name`).
+    pub name: String,
+    pub kind: FieldKind,
+    /// What the agent must put in it. It goes into the schema.
+    pub help: String,
+    pub choices: Vec<String>,
+    /// The fields of each list item (one level, no lists in it).
+    pub items: Vec<ResultField>,
+}
+
+/// A way a stage can end, and what then happens to the card.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Outcome {
+    /// Lower case letters, digits and `_`: the agent gives it in `outcome`.
+    pub name: String,
+    /// When the agent must choose it. It goes into the schema.
+    pub when: String,
+    /// The lane the card moves to. Empty: it stays.
+    pub lane: String,
+    /// The card waits for the user (Needs you) after this outcome.
+    pub wait: bool,
+}
+
+/// An agent step of a board: a prompt, where the agent works, the fields it
+/// gives back and its outcomes. A lane step `stage:<id>` starts it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Stage {
+    pub id: String,
+    pub name: String,
+    /// Empty provider: the implementation agent of Settings → Agents.
+    pub harness: Harness,
+    pub workspace: Workspace,
+    /// The T3 Code project for `Repository` and `Branch`.
+    pub project_id: String,
+    /// The prompt template. Ticket placeholders work.
+    pub prompt: String,
+    pub fields: Vec<ResultField>,
+    pub outcomes: Vec<Outcome>,
+    /// What the result does outside Prompt Factory, after an outcome.
+    pub effects: Vec<Effect>,
+}
+
+/// What an effect sends: one thing for each item of a result list.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectKind {
+    /// A comment on the card's merge request, on the item's file and line.
+    #[default]
+    MrComments,
+    /// A Jira issue (for example a bug) for each item.
+    JiraIssues,
+}
+
+/// What a stage result does outside Prompt Factory: for each item of a
+/// result list, a merge request comment or a Jira issue. With `ask`, nothing
+/// goes out until the user chooses the items and clicks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Effect {
+    pub id: String,
+    /// The outcome that sends it. Empty: any outcome.
+    pub when: String,
+    pub kind: EffectKind,
+    /// The result list whose items it sends.
+    pub list: String,
+    /// Ask me first: the user chooses the items and clicks. On by default.
+    pub ask: bool,
+    /// MrComments: the item fields with the file path and the line.
+    pub file_field: String,
+    pub line_field: String,
+    /// JiraIssues: the project key (empty: the card's Jira project), the
+    /// issue type name, and the item field for the issue title.
+    pub project: String,
+    pub issue_type: String,
+    pub title_field: String,
+}
+
+impl Default for Effect {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            when: String::new(),
+            kind: EffectKind::MrComments,
+            list: String::new(),
+            ask: true,
+            file_field: String::new(),
+            line_field: String::new(),
+            project: String::new(),
+            issue_type: String::new(),
+            title_field: String::new(),
+        }
+    }
+}
+
+impl Effect {
+    /// Valid against the stage's fields and outcomes. False: drop it.
+    fn normalize(&mut self, fields: &[ResultField], outcomes: &[Outcome]) -> bool {
+        self.when = field_name(&self.when);
+        if !self.when.is_empty() && !outcomes.iter().any(|o| o.name == self.when) {
+            self.when.clear();
+        }
+        let Some(list) = fields.iter().find(|f| f.name == self.list && f.kind == FieldKind::List) else {
+            // No list (yet): the first list field, if any.
+            let Some(first) = fields.iter().find(|f| f.kind == FieldKind::List) else { return false };
+            self.list = first.name.clone();
+            return self.normalize(fields, outcomes);
+        };
+        // An item field by name, else the first one the test accepts.
+        let pick = |cur: &str, names: &[&str], ok: &dyn Fn(&ResultField) -> bool| -> String {
+            let items = &list.items;
+            if items.iter().any(|f| f.name == cur) {
+                return cur.to_string();
+            }
+            names
+                .iter()
+                .find_map(|n| items.iter().find(|f| f.name == *n))
+                .or_else(|| items.iter().find(|f| ok(f)))
+                .map(|f| f.name.clone())
+                .unwrap_or_default()
+        };
+        self.file_field = pick(&self.file_field, &["file", "path", "file_path"], &|_| false);
+        self.line_field = pick(&self.line_field, &["line", "line_number"], &|f| f.kind == FieldKind::Number);
+        // No title field: the summary is the first line of the item's main text.
+        self.title_field = pick(&self.title_field, &["title", "summary", "name"], &|_| false);
+        self.project = self.project.trim().to_uppercase();
+        self.issue_type = self.issue_type.trim().to_string();
+        if self.issue_type.is_empty() {
+            self.issue_type = "Bug".into();
+        }
+        true
+    }
+
+    /// True when the outcome sends it.
+    pub fn applies(&self, outcome: &str) -> bool {
+        self.when.is_empty() || self.when == outcome
+    }
+}
+
+/// Field and outcome names the result always has.
+const RESERVED_FIELDS: [&str; 2] = ["summary", "outcome"];
+
+/// A name for a field or an outcome: lower case letters, digits and `_`.
+pub fn field_name(raw: &str) -> String {
+    let mut n: String = raw
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    while n.contains("__") {
+        n = n.replace("__", "_");
+    }
+    let n = n.trim_matches('_').chars().take(40).collect::<String>();
+    if n.starts_with(|c: char| c.is_ascii_digit()) { format!("f_{n}") } else { n }
+}
+
+fn normalize_fields(fields: &mut Vec<ResultField>, nested: bool) {
+    let mut seen = std::collections::HashSet::new();
+    fields.retain_mut(|f| {
+        f.name = field_name(&f.name);
+        if f.name.is_empty() || RESERVED_FIELDS.contains(&f.name.as_str()) || !seen.insert(f.name.clone()) {
+            return false;
+        }
+        f.help = f.help.trim().to_string();
+        f.choices = f.choices.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+        f.choices.dedup();
+        if f.kind == FieldKind::Choice && f.choices.is_empty() {
+            f.kind = FieldKind::Text;
+        }
+        if f.kind == FieldKind::List && !nested {
+            normalize_fields(&mut f.items, true);
+        } else {
+            f.items.clear();
+        }
+        // No lists in a list item.
+        if nested && f.kind == FieldKind::List {
+            f.kind = FieldKind::Text;
+        }
+        true
+    });
+}
+
+impl Stage {
+    pub fn outcome(&self, name: &str) -> Option<&Outcome> {
+        self.outcomes.iter().find(|o| o.name == name)
+    }
+
+    /// Valid names, at least one outcome, and lanes of the board.
+    fn normalize(&mut self, lanes: &[Lane]) {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = "Stage".into();
+        }
+        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch) {
+            self.project_id.clear();
+        }
+        normalize_fields(&mut self.fields, false);
+        let mut seen = std::collections::HashSet::new();
+        self.outcomes.retain_mut(|o| {
+            o.name = field_name(&o.name);
+            o.when = o.when.trim().to_string();
+            if !lanes.iter().any(|l| l.id == o.lane) {
+                o.lane.clear();
+            }
+            !o.name.is_empty() && seen.insert(o.name.clone())
+        });
+        if self.outcomes.is_empty() {
+            self.outcomes.push(Outcome { name: "done".into(), when: "You finished the task.".into(), lane: String::new(), wait: true });
+        }
+        let (fields, outcomes) = (&self.fields, &self.outcomes);
+        let mut ids = std::collections::HashSet::new();
+        self.effects.retain_mut(|e| {
+            e.id = board_id(&e.id);
+            if e.id.is_empty() || ids.contains(&e.id) {
+                e.id = (1..).map(|i| format!("effect-{i}")).find(|x| !ids.contains(x)).unwrap();
+            }
+            ids.insert(e.id.clone());
+            e.normalize(fields, outcomes)
+        });
+    }
+
+    pub fn effect(&self, id: &str) -> Option<&Effect> {
+        self.effects.iter().find(|e| e.id == id)
+    }
 }
 
 /// One thing a lane does when a card enters it.
@@ -187,16 +506,23 @@ impl LaneStep {
     }
 }
 
-/// A board lane. The four built-in lanes (`todo`, `inProgress`, `qa`, `done`)
-/// can change but not go away; the user can add more.
+/// A board lane. New boards start with four lanes (To Do, In Progress, QA,
+/// Done); a board can change, add and remove lanes, but keeps at least one.
+/// No lane id has a meaning of its own: a lane's role comes from its place
+/// and its steps (see `Board::done_lane`, `agent_lane`, `qa_lane`, `work_lane`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Lane {
     pub id: String,
     pub name: String,
-    /// Jira statuses (lower case) shown in this lane. Statuses in no lane use
-    /// the automatic rules (status category, and QA-like names).
+    /// Jira statuses (lower case) shown in this lane. A move to the lane sets
+    /// one of them (the drop status first), except the `view_only` ones. A
+    /// status in no lane shows by its Jira category only, and a move never
+    /// sets it: the board asks the user to choose its lane.
     pub statuses: Vec<String>,
+    /// Statuses of this lane (lower case) that a move never sets: the lane
+    /// shows them only. For example a Jira status that closes the ticket.
+    pub view_only: Vec<String>,
     /// The Jira status to set when a card moves here. Empty: any status of the lane.
     pub drop_status: String,
     /// Tickets with this label show here. Prompt Factory adds it when it moves a card
@@ -262,15 +588,12 @@ pub enum ActionKind {
     Webhook,
 }
 
-pub const BUILTIN_LANES: [(&str, &str); 4] =
+/// The lanes of a new board. Only a start: the ids have no meaning of their own.
+const DEFAULT_LANES: [(&str, &str); 4] =
     [("todo", "To Do"), ("inProgress", "In Progress"), ("qa", "QA"), ("done", "Done")];
 
-pub fn is_builtin_lane(id: &str) -> bool {
-    BUILTIN_LANES.iter().any(|(b, _)| *b == id)
-}
-
-fn builtin_lane(id: &str) -> Lane {
-    let name = BUILTIN_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
+fn default_lane(id: &str) -> Lane {
+    let name = DEFAULT_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
     let first = match id {
         "inProgress" => Some(step::START_AGENT),
         "qa" => Some(step::START_QA),
@@ -301,7 +624,7 @@ fn legacy_steps(a: LaneAction, comment: &str) -> Vec<LaneStep> {
 }
 
 pub fn default_lanes() -> Vec<Lane> {
-    BUILTIN_LANES.iter().map(|(id, _)| builtin_lane(id)).collect()
+    DEFAULT_LANES.iter().map(|(id, _)| default_lane(id)).collect()
 }
 
 /// Settings → Web access: serve the board to browsers on the network.
@@ -444,20 +767,30 @@ pub struct BoardFilter {
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub jira: JiraConfig,
-    /// JQL for the board. `currentUser()` is the token owner.
-    pub jql: String,
-    /// The board lanes, in screen order.
+    /// The boards, in the order of the sidebar. Never empty after `normalize`.
+    /// Missing in a file from before boards: empty here, so `migrate` makes it.
     #[serde(default)]
-    pub lanes: Vec<Lane>,
-    /// The user's own actions (Settings → Actions). Lanes run them by id.
+    pub boards: Vec<Board>,
+    /// The user's own actions (Settings → Actions). Lanes of all boards run them by id.
     pub actions: Vec<CustomAction>,
     // Settings from before lanes. Read once to make the lanes, never written.
     #[serde(skip_serializing)]
     pub status_columns: BTreeMap<String, String>,
     #[serde(skip_serializing)]
     pub qa_label: String,
+    // Settings from before boards: the one board's settings. Read once to make
+    // the first board, never written.
+    #[serde(rename = "jql", skip_serializing)]
+    pub old_jql: Option<String>,
+    #[serde(rename = "lanes", skip_serializing)]
+    pub old_lanes: Option<Vec<Lane>>,
+    #[serde(rename = "automation", skip_serializing)]
+    pub old_automation: Option<Automation>,
+    #[serde(rename = "filter", skip_serializing)]
+    pub old_filter: Option<BoardFilter>,
+    #[serde(rename = "autopilot", skip_serializing)]
+    pub old_autopilot: Option<Autopilot>,
     pub agents: Agents,
-    pub automation: Automation,
     /// Last T3 Code project used in the start dialog.
     pub last_project_id: Option<String>,
     /// Last base branch per T3 project id.
@@ -467,7 +800,6 @@ pub struct Config {
     /// Last choice in the start dialog: open a draft merge request when the
     /// agent finishes, before QA.
     pub last_mr_early: bool,
-    pub filter: BoardFilter,
     pub gitlab: GitLabConfig,
     pub git: GitSettings,
     pub web: WebSettings,
@@ -481,8 +813,262 @@ pub struct Config {
     pub tasks: TaskSettings,
     /// The setup checklist.
     pub setup: SetupSettings,
-    /// Settings → Autopilot: the steps Prompt Factory does without the user.
+}
+
+/// The id of the board that a config from before boards becomes.
+pub const FIRST_BOARD: &str = "dev";
+
+/// A board: where its cards come from, its lanes, its agent pipeline, its
+/// filter and its Autopilot. The other settings are for all boards.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Board {
+    /// Letters, digits and dashes (see `normalize`). Runs and holds keep it.
+    pub id: String,
+    pub name: String,
+    /// The name of a UI icon, for example `kanban`.
+    pub icon: String,
+    /// JQL for the board's Jira tickets. `currentUser()` is the token owner.
+    /// Empty: no Jira tickets, only the cards written in Prompt Factory.
+    pub jql: String,
+    /// The lanes, in screen order.
+    pub lanes: Vec<Lane>,
+    /// The agent pipeline: the lane after each agent step.
+    pub automation: Automation,
+    pub filter: BoardFilter,
+    /// The steps Prompt Factory does without the user on this board.
     pub autopilot: Autopilot,
+    /// The board's own agent steps. Lane steps `stage:<id>` start them.
+    pub stages: Vec<Stage>,
+    /// GitLab sources: each open merge request that one finds is a card.
+    pub sources: Vec<MrSource>,
+    /// Jira statuses (lower case) that the user put in no lane: their tickets
+    /// do not show on the board, except a ticket with work on this board.
+    pub no_lane: Vec<String>,
+}
+
+impl Default for Board {
+    /// The Development board: Jira tickets, an implementation agent and QA.
+    fn default() -> Self {
+        Self {
+            id: FIRST_BOARD.into(),
+            name: "Development".into(),
+            icon: "kanban".into(),
+            jql: default_jql(),
+            lanes: default_lanes(),
+            automation: Automation::default(),
+            filter: BoardFilter::default(),
+            autopilot: Autopilot::default(),
+            stages: Vec::new(),
+            sources: Vec::new(),
+            no_lane: Vec::new(),
+        }
+    }
+}
+
+static NO_BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::default);
+
+impl Board {
+    pub fn lane(&self, id: &str) -> Option<&Lane> {
+        self.lanes.iter().find(|l| l.id == id)
+    }
+
+    pub fn stage(&self, id: &str) -> Option<&Stage> {
+        self.stages.iter().find(|s| s.id == id)
+    }
+
+    /// The lane that starts QA: the pipeline's lane after the agent when it
+    /// starts QA, else the first lane that does. Empty: no lane starts QA.
+    pub fn qa_lane(&self) -> String {
+        self.lane_with(&self.automation.after_agent, step::START_QA)
+    }
+
+    /// The lane where the implementation agent works: the pipeline's lane
+    /// after a failed QA when it starts the agent, else the first lane that
+    /// does. Empty: no lane starts the agent.
+    pub fn agent_lane(&self) -> String {
+        self.lane_with(&self.automation.after_fail, step::START_AGENT)
+    }
+
+    /// The lane for finished work: the pipeline's lane after a QA pass, else the last lane.
+    pub fn done_lane(&self) -> String {
+        self.lane(&self.automation.after_pass).or(self.lanes.last()).map(|l| l.id.clone()).unwrap_or_default()
+    }
+
+    /// The lane for work in progress: the agent's lane, else the second of
+    /// three or more lanes, else the first.
+    pub fn work_lane(&self) -> String {
+        let agent = self.agent_lane();
+        if !agent.is_empty() {
+            return agent;
+        }
+        self.lanes.get(if self.lanes.len() > 2 { 1 } else { 0 }).map(|l| l.id.clone()).unwrap_or_default()
+    }
+
+    /// Empty when no lane fits: the card stays where it is.
+    fn lane_with(&self, first: &str, action: &str) -> String {
+        self.lane(first)
+            .filter(|l| l.has(action))
+            .or_else(|| self.lanes.iter().find(|l| l.has(action)))
+            .map_or(String::new(), |l| l.id.clone())
+    }
+
+    /// The first lane, where new cards go.
+    pub fn first_lane(&self) -> String {
+        self.lanes.first().map(|l| l.id.clone()).unwrap_or_default()
+    }
+
+    /// Makes the lanes valid: at least one lane, ids are unique, each
+    /// status is in one lane only, steps name known actions (`actions`: the
+    /// custom action ids), and the pipeline points at real lanes.
+    pub(crate) fn normalize(&mut self, actions: &std::collections::HashSet<String>) {
+        // Stage ids first: the lane steps name them.
+        let mut seen_stages = std::collections::HashSet::new();
+        for (n, st) in self.stages.iter_mut().enumerate() {
+            let mut id = board_id(&st.id);
+            if id.is_empty() {
+                id = board_id(&st.name);
+            }
+            if id.is_empty() || seen_stages.contains(&id) {
+                let base = if id.is_empty() { format!("stage-{n}") } else { id.clone() };
+                id = std::iter::once(base.clone()).chain((2..).map(|i| format!("{base}-{i}"))).find(|x| !seen_stages.contains(x)).unwrap();
+            }
+            seen_stages.insert(id.clone());
+            st.id = id;
+        }
+        let mut actions = actions.clone();
+        actions.extend(seen_stages.iter().map(|id| format!("{}{id}", step::STAGE)));
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_status = std::collections::HashSet::new();
+        let mut lanes = Vec::new();
+        for (n, mut l) in std::mem::take(&mut self.lanes).into_iter().enumerate() {
+            l.id = l.id.trim().to_string();
+            if l.id.is_empty() || seen_ids.contains(&l.id) {
+                l.id = (n..).map(|i| format!("lane-{i}")).find(|id| !seen_ids.contains(id)).unwrap();
+            }
+            seen_ids.insert(l.id.clone());
+            l.name = l.name.trim().to_string();
+            if l.name.is_empty() {
+                // The first lanes version saved the four first lanes with no name.
+                l.name = DEFAULT_LANES.iter().find(|(id, _)| *id == l.id).map_or("New lane", |(_, n)| *n).into();
+            }
+            l.statuses = l
+                .statuses
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty() && seen_status.insert(s.clone()))
+                .collect();
+            let listed = l.statuses.clone();
+            l.view_only = l
+                .view_only
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| listed.contains(s))
+                .collect();
+            l.view_only.dedup();
+            l.drop_status = l.drop_status.trim().to_string();
+            l.label = l.label.trim().to_string();
+            // The first lanes version had one action per lane.
+            if let Some(a) = l.action.take()
+                && l.actions.is_empty()
+            {
+                l.actions = legacy_steps(a, l.comment.as_deref().unwrap_or(""));
+            }
+            l.comment = None;
+            lanes.push(l);
+        }
+        // A board with no lanes gets the four first lanes.
+        if lanes.is_empty() {
+            lanes = default_lanes();
+        }
+        // Steps: known actions only, and "from" names real lanes.
+        let lane_ids: Vec<String> = lanes.iter().map(|l| l.id.clone()).collect();
+        for l in lanes.iter_mut() {
+            l.actions.retain(|s| step::BUILTIN.contains(&s.action.as_str()) || actions.contains(&s.action));
+            for s in l.actions.iter_mut() {
+                s.from.retain(|f| lane_ids.contains(f) && *f != l.id);
+                s.comment = s.comment.trim().to_string();
+            }
+        }
+        self.lanes = lanes;
+        // A status in a lane is not also in "no lane".
+        let mut seen_none = std::collections::HashSet::new();
+        self.no_lane = std::mem::take(&mut self.no_lane)
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && !seen_status.contains(s) && seen_none.insert(s.clone()))
+            .collect();
+        let a = &mut self.automation;
+        for target in [&mut a.after_agent, &mut a.after_pass, &mut a.after_fail] {
+            if !self.lanes.iter().any(|l| l.id == *target) {
+                target.clear();
+            }
+        }
+        if a.max_rounds == 0 {
+            a.max_rounds = 1;
+        }
+        self.jql = self.jql.trim().to_string();
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = "Board".into();
+        }
+        if self.icon.is_empty() || self.icon.len() > 40 || !self.icon.chars().all(|c| c.is_ascii_alphanumeric()) {
+            self.icon = "kanban".into();
+        }
+        let lanes = self.lanes.clone();
+        for st in self.stages.iter_mut() {
+            st.normalize(&lanes);
+        }
+        let has = |id: &str| lanes.iter().any(|l| l.id == id);
+        let mut seen = std::collections::HashSet::new();
+        for (n, src) in self.sources.iter_mut().enumerate() {
+            let id = board_id(&src.id);
+            src.id = if id.is_empty() || seen.contains(&id) {
+                (n + 1..).map(|i| format!("gitlab-{i}")).find(|x| !seen.contains(x)).unwrap()
+            } else {
+                id
+            };
+            seen.insert(src.id.clone());
+            let mut projects: Vec<String> = Vec::new();
+            for p in src.projects.iter().flat_map(|p| p.split([',', ' ', '\n'])).map(MrSource::project_path) {
+                if !p.is_empty() && !projects.contains(&p) {
+                    projects.push(p);
+                }
+            }
+            src.projects = projects;
+            let mut labels: Vec<String> = Vec::new();
+            for l in src.labels.iter().flat_map(|l| l.split(',')).map(str::trim) {
+                if !l.is_empty() && !labels.iter().any(|x| x == l) {
+                    labels.push(l.to_string());
+                }
+            }
+            src.labels = labels;
+            if !has(&src.lane) {
+                src.lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
+            }
+            if !has(&src.done_lane) {
+                src.done_lane = if has(&self.automation.after_pass) { self.automation.after_pass.clone() } else { lanes.last().map(|l| l.id.clone()).unwrap_or_default() };
+            }
+        }
+    }
+
+    pub fn source(&self, id: &str) -> Option<&MrSource> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+}
+
+/// A board id: lower-case letters, digits and dashes. Other characters go.
+pub fn board_id(raw: &str) -> String {
+    let mut id: String = raw
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    while id.contains("--") {
+        id = id.replace("--", "-");
+    }
+    id.trim_matches('-').chars().take(40).collect()
 }
 
 /// Autopilot (see autopilot.rs). The preset is only a name for the UI: the
@@ -637,18 +1223,20 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             jira: JiraConfig::default(),
-            jql: default_jql(),
-            lanes: default_lanes(),
+            boards: vec![Board::default()],
             actions: vec![],
             status_columns: BTreeMap::new(),
             qa_label: String::new(),
+            old_jql: None,
+            old_lanes: None,
+            old_automation: None,
+            old_filter: None,
+            old_autopilot: None,
             agents: Agents::default(),
-            automation: Automation::default(),
             last_project_id: None,
             last_base_branch: BTreeMap::new(),
             last_environment_id: String::new(),
             last_mr_early: false,
-            filter: BoardFilter::default(),
             gitlab: GitLabConfig::default(),
             git: GitSettings::default(),
             web: WebSettings::default(),
@@ -657,7 +1245,6 @@ impl Default for Config {
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),
             setup: SetupSettings::default(),
-            autopilot: Autopilot::default(),
         }
     }
 }
@@ -693,20 +1280,41 @@ impl Config {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        if cfg.jql.trim().is_empty() {
-            cfg.jql = default_jql();
-        }
         cfg.migrate();
         cfg.normalize();
         cfg
     }
 
-    /// A config from before lanes: make the lanes and the pipeline from the
+    /// A config from before boards: its settings become the first board. A
+    /// config from before lanes also gets the lanes and the pipeline from the
     /// old column map, QA label and automation switches.
     pub fn migrate(&mut self) {
-        if !self.lanes.is_empty() {
+        let (jql, lanes, automation, filter, autopilot) = (
+            self.old_jql.take(),
+            self.old_lanes.take(),
+            self.old_automation.take(),
+            self.old_filter.take(),
+            self.old_autopilot.take(),
+        );
+        if !self.boards.is_empty() {
             return;
         }
+        let mut b = Board {
+            jql: jql.filter(|j| !j.trim().is_empty()).unwrap_or_else(default_jql),
+            automation: automation.unwrap_or_default(),
+            filter: filter.unwrap_or_default(),
+            autopilot: autopilot.unwrap_or_default(),
+            ..Board::default()
+        };
+        match lanes {
+            Some(l) if !l.is_empty() => b.lanes = l,
+            _ => self.lanes_from_columns(&mut b),
+        }
+        self.boards = vec![b];
+    }
+
+    /// The lanes of a config from before lanes.
+    fn lanes_from_columns(&mut self, b: &mut Board) {
         let mut lanes = default_lanes();
         for (status, col) in std::mem::take(&mut self.status_columns) {
             if let Some(l) = lanes.iter_mut().find(|l| l.id == col) {
@@ -719,7 +1327,7 @@ impl Config {
         {
             qa.label = label.trim().into();
         }
-        let a = &mut self.automation;
+        let a = &mut b.automation;
         if a.open_pr_on_pass.take() == Some(true)
             && let Some(done) = lanes.iter_mut().find(|l| l.id == "done")
         {
@@ -734,54 +1342,13 @@ impl Config {
         if a.send_back_on_fail.take() == Some(false) {
             a.after_fail.clear();
         }
-        self.lanes = lanes;
+        b.lanes = lanes;
     }
 
-    /// Makes the lanes valid: the built-in lanes exist, ids are unique, each
-    /// status is in one lane only, and the pipeline points at real lanes.
+    /// Makes the settings valid: custom actions have unique ids and a name,
+    /// there is at least one board, board ids are unique, and each board's
+    /// lanes are valid (see `Board::normalize`).
     pub fn normalize(&mut self) {
-        let mut seen_ids = std::collections::HashSet::new();
-        let mut seen_status = std::collections::HashSet::new();
-        let mut lanes = Vec::new();
-        for (n, mut l) in std::mem::take(&mut self.lanes).into_iter().enumerate() {
-            l.id = l.id.trim().to_string();
-            if l.id.is_empty() || seen_ids.contains(&l.id) {
-                l.id = (n..).map(|i| format!("lane-{i}")).find(|id| !seen_ids.contains(id)).unwrap();
-            }
-            seen_ids.insert(l.id.clone());
-            l.name = l.name.trim().to_string();
-            if l.name.is_empty() {
-                l.name = if is_builtin_lane(&l.id) { builtin_lane(&l.id).name } else { "New lane".into() };
-            }
-            l.statuses = l
-                .statuses
-                .iter()
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty() && seen_status.insert(s.clone()))
-                .collect();
-            l.drop_status = l.drop_status.trim().to_string();
-            l.label = l.label.trim().to_string();
-            // The first lanes version had one action per lane.
-            if let Some(a) = l.action.take()
-                && l.actions.is_empty()
-            {
-                l.actions = legacy_steps(a, l.comment.as_deref().unwrap_or(""));
-            }
-            l.comment = None;
-            lanes.push(l);
-        }
-        // A built-in lane that is missing comes back at its default place.
-        for (i, (id, _)) in BUILTIN_LANES.iter().enumerate() {
-            if !lanes.iter().any(|l| l.id == *id) {
-                let at = BUILTIN_LANES[..i]
-                    .iter()
-                    .filter_map(|(b, _)| lanes.iter().position(|l| l.id == *b))
-                    .max()
-                    .map_or(0, |p| p + 1);
-                lanes.insert(at, builtin_lane(id));
-            }
-        }
-        // Custom actions: unique ids and a name.
         let mut seen_actions = std::collections::HashSet::new();
         for (n, act) in self.actions.iter_mut().enumerate() {
             act.id = act.id.trim().to_string();
@@ -799,47 +1366,51 @@ impl Config {
                 act.timeout_minutes = 10;
             }
         }
-        // Steps: known actions only, and "from" names real lanes.
-        let lane_ids: Vec<String> = lanes.iter().map(|l| l.id.clone()).collect();
-        for l in lanes.iter_mut() {
-            l.actions.retain(|s| step::BUILTIN.contains(&s.action.as_str()) || seen_actions.contains(&s.action));
-            for s in l.actions.iter_mut() {
-                s.from.retain(|f| lane_ids.contains(f) && *f != l.id);
-                s.comment = s.comment.trim().to_string();
+        if self.boards.is_empty() {
+            self.boards.push(Board::default());
+        }
+        let mut seen_boards = std::collections::HashSet::new();
+        for b in self.boards.iter_mut() {
+            let mut id = board_id(&b.id);
+            if id.is_empty() {
+                id = board_id(&b.name);
             }
-        }
-        self.lanes = lanes;
-        let a = &mut self.automation;
-        for target in [&mut a.after_agent, &mut a.after_pass, &mut a.after_fail] {
-            if !self.lanes.iter().any(|l| l.id == *target) {
-                target.clear();
+            if id.is_empty() || seen_boards.contains(&id) {
+                let base = if id.is_empty() { "board".to_string() } else { id.clone() };
+                // The id with its number fits in 40 characters, so the next
+                // normalize keeps it as it is (`board_id` cuts at 40).
+                id = (2..)
+                    .map(|i| {
+                        let n = format!("-{i}");
+                        let head: String = base.chars().take(40 - n.len()).collect();
+                        format!("{}{n}", head.trim_end_matches('-'))
+                    })
+                    .find(|x| !seen_boards.contains(x))
+                    .unwrap();
             }
+            seen_boards.insert(id.clone());
+            b.id = id;
+            b.normalize(&seen_actions);
         }
-        if a.max_rounds == 0 {
-            a.max_rounds = 1;
-        }
     }
 
-    pub fn lane(&self, id: &str) -> Option<&Lane> {
-        self.lanes.iter().find(|l| l.id == id)
+    /// The board with this id, else the first board.
+    pub fn board(&self, id: &str) -> &Board {
+        self.boards.iter().find(|b| b.id == id).or(self.boards.first()).unwrap_or(&NO_BOARD)
     }
 
-    /// The lane that starts QA: the pipeline's lane after the agent when it
-    /// starts QA, else the first lane that does.
-    pub fn qa_lane(&self) -> String {
-        self.lane_with(&self.automation.after_agent, step::START_QA, "qa")
+    pub fn board_mut(&mut self, id: &str) -> Option<&mut Board> {
+        self.boards.iter_mut().find(|b| b.id == id)
     }
 
-    /// The lane where the implementation agent works.
-    pub fn agent_lane(&self) -> String {
-        self.lane_with(&self.automation.after_fail, step::START_AGENT, "inProgress")
+    /// The id of the first board: the board of runs and tasks from before boards.
+    pub fn first_board(&self) -> String {
+        self.boards.first().map_or_else(|| FIRST_BOARD.to_string(), |b| b.id.clone())
     }
 
-    fn lane_with(&self, first: &str, action: &str, fallback: &str) -> String {
-        self.lane(first)
-            .filter(|l| l.has(action))
-            .or_else(|| self.lanes.iter().find(|l| l.has(action)))
-            .map_or(fallback.to_string(), |l| l.id.clone())
+    /// `id` when a board has it, else the first board's id.
+    pub fn board_or_first(&self, id: &str) -> String {
+        self.board(id).id.clone()
     }
 
     pub fn action(&self, id: &str) -> Option<&CustomAction> {
@@ -857,9 +1428,15 @@ impl Config {
 }
 
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // A temp name for each write: two saves at the same time must not share one.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -977,22 +1554,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_numbered_board_id_stays_the_same() {
+        let long = "Merge requests of the platform team that wait for review";
+        let mut cfg = Config { boards: vec![Board { name: long.into(), ..Default::default() }, Board { name: long.into(), ..Default::default() }], ..Default::default() };
+        cfg.normalize();
+        let second = cfg.boards[1].id.clone();
+        assert!(second.len() <= 40 && second.ends_with("-2"), "{second}");
+        assert_ne!(cfg.boards[0].id, second);
+        // The first board goes: the second keeps its id, so its runs stay on it.
+        cfg.boards.remove(0);
+        cfg.normalize();
+        assert_eq!(cfg.boards[0].id, second);
+    }
+
+    #[test]
+    fn effects_stay_valid() {
+        let item = |name: &str, kind: FieldKind| ResultField { name: name.into(), kind, ..Default::default() };
+        let mut st = Stage {
+            fields: vec![ResultField {
+                name: "findings".into(),
+                kind: FieldKind::List,
+                items: vec![item("path", FieldKind::Text), item("at", FieldKind::Number), item("title", FieldKind::Text)],
+                ..Default::default()
+            }],
+            outcomes: vec![Outcome { name: "changes".into(), ..Default::default() }],
+            effects: vec![
+                // An effect from the UI: only its kind and outcome.
+                serde_json::from_str(r#"{"when":"changes","kind":"jiraIssues"}"#).unwrap(),
+                Effect { when: "gone".into(), list: "nope".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        st.normalize(&[]);
+        let (a, b) = (&st.effects[0], &st.effects[1]);
+        assert!(a.ask, "Ask me first is on by default");
+        assert_eq!((a.list.as_str(), a.file_field.as_str(), a.line_field.as_str(), a.title_field.as_str()), ("findings", "path", "at", "title"));
+        assert_eq!(a.issue_type, "Bug");
+        assert_ne!(a.id, b.id);
+        // An unknown outcome means any outcome; an unknown list takes the first list.
+        assert_eq!((b.when.as_str(), b.list.as_str()), ("", "findings"));
+        // With no list field, an effect has nothing to send: it goes.
+        st.fields.clear();
+        st.normalize(&[]);
+        assert!(st.effects.is_empty());
+    }
+
+    #[test]
+    fn parallel_atomic_writes_all_land() {
+        let dir = std::env::temp_dir().join(format!("pf-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.json");
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || (0..20).all(|_| write_atomic(&path, format!("{i}").as_bytes()).is_ok()))
+            })
+            .collect();
+        assert!(handles.into_iter().all(|h| h.join().unwrap()));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("log.json")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn old_settings_become_lanes() {
         let old = r#"{"statusColumns":{"In Review":"qa"},"qaLabel":"needs-qa",
             "automation":{"moveToQa":true,"doneOnPass":false,"sendBackOnFail":true,"maxRounds":3,"openPrOnPass":true}}"#;
         let mut cfg: Config = serde_json::from_str(old).unwrap();
         cfg.migrate();
         cfg.normalize();
-        let ids: Vec<_> = cfg.lanes.iter().map(|l| l.id.as_str()).collect();
+        let b = &cfg.boards[0];
+        let ids: Vec<_> = b.lanes.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, ["todo", "inProgress", "qa", "done"]);
-        let qa = cfg.lane("qa").unwrap();
+        let qa = b.lane("qa").unwrap();
         assert_eq!(qa.statuses, ["in review"]);
         assert_eq!(qa.label, "needs-qa");
-        assert!(cfg.lane("done").unwrap().has(step::OPEN_MR));
-        assert_eq!(cfg.automation.after_agent, "qa");
-        assert_eq!(cfg.automation.after_pass, "");
-        assert_eq!(cfg.automation.after_fail, "inProgress");
-        assert_eq!(cfg.automation.max_rounds, 3);
+        assert!(b.lane("done").unwrap().has(step::OPEN_MR));
+        assert_eq!(b.automation.after_agent, "qa");
+        assert_eq!(b.automation.after_pass, "");
+        assert_eq!(b.automation.after_fail, "inProgress");
+        assert_eq!(b.automation.max_rounds, 3);
         // The old fields are not written again.
         let out = serde_json::to_string(&cfg).unwrap();
         assert!(!out.contains("statusColumns") && !out.contains("moveToQa"));
@@ -1001,19 +1642,27 @@ mod tests {
     #[test]
     fn lanes_stay_valid() {
         let mut cfg = Config::default();
-        cfg.lanes.retain(|l| l.id != "qa");
-        cfg.lanes.insert(1, Lane { name: "Blocked".into(), statuses: vec!["Blocked".into(), "Done".into()], ..Default::default() });
-        cfg.lanes[3].statuses = vec!["done".into()];
-        cfg.automation.after_pass = "gone".into();
+        let b = &mut cfg.boards[0];
+        b.lanes.retain(|l| l.id != "qa");
+        b.lanes.insert(1, Lane { name: "Blocked".into(), statuses: vec!["Blocked".into(), "Done".into()], ..Default::default() });
+        b.lanes[3].statuses = vec!["done".into()];
+        b.automation.after_pass = "gone".into();
         cfg.normalize();
-        let ids: Vec<_> = cfg.lanes.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, ["todo", "lane-1", "inProgress", "qa", "done"]);
+        let b = &cfg.boards[0];
+        let ids: Vec<_> = b.lanes.iter().map(|l| l.id.as_str()).collect();
+        // A removed QA lane stays removed.
+        assert_eq!(ids, ["todo", "lane-1", "inProgress", "done"]);
         // A status belongs to the first lane that lists it.
-        assert_eq!(cfg.lane("lane-1").unwrap().statuses, ["blocked", "done"]);
-        assert!(cfg.lane("done").unwrap().statuses.is_empty());
-        assert_eq!(cfg.automation.after_pass, "");
-        assert_eq!(cfg.qa_lane(), "qa");
-        assert_eq!(cfg.agent_lane(), "inProgress");
+        assert_eq!(b.lane("lane-1").unwrap().statuses, ["blocked", "done"]);
+        assert!(b.lane("done").unwrap().statuses.is_empty());
+        assert_eq!(b.automation.after_pass, "");
+        // No lane starts QA: QA moves no card.
+        assert_eq!(b.qa_lane(), "");
+        assert_eq!(b.agent_lane(), "inProgress");
+        // A board keeps at least one lane.
+        cfg.boards[0].lanes.clear();
+        cfg.normalize();
+        assert_eq!(cfg.boards[0].lanes.len(), 4);
     }
 
     #[test]
@@ -1025,22 +1674,70 @@ mod tests {
         let mut cfg: Config = serde_json::from_str(v1).unwrap();
         cfg.migrate();
         cfg.normalize();
-        let blocked = cfg.lane("lane-1").unwrap();
+        let blocked = cfg.boards[0].lane("lane-1").unwrap();
         assert_eq!(blocked.actions, [LaneStep { action: "comment".into(), from: vec![], comment: "Blocked.".into() }]);
-        assert!(cfg.lane("qa").unwrap().has(step::START_QA));
+        assert!(cfg.boards[0].lane("qa").unwrap().has(step::START_QA));
+        // Lanes of that version had no name.
+        assert_eq!(cfg.boards[0].lane("todo").unwrap().name, "To Do");
         // Steps with an unknown action go; "from" keeps real lanes only.
-        let done = cfg.lanes.iter_mut().find(|l| l.id == "done").unwrap();
+        let done = cfg.boards[0].lanes.iter_mut().find(|l| l.id == "done").unwrap();
         done.actions = vec![
             LaneStep { action: "notes".into(), from: vec!["qa".into(), "nowhere".into(), "done".into()], ..Default::default() },
             LaneStep { action: "gone".into(), ..Default::default() },
         ];
         cfg.normalize();
-        let done = cfg.lane("done").unwrap();
+        let done = cfg.boards[0].lane("done").unwrap();
         assert_eq!(done.actions.len(), 1);
         assert_eq!(done.actions[0].from, ["qa"]);
         assert_eq!(done.steps_from("qa").len(), 1);
         assert!(done.steps_from("inProgress").is_empty());
         let out = serde_json::to_string(&cfg).unwrap();
         assert!(!out.contains("\"action\":\"comment\",\"comment\":\" Blocked"));
+    }
+
+    #[test]
+    fn one_board_becomes_boards() {
+        // A config from before boards: its settings become the Development board.
+        let v = r#"{"jql":"project = ABC","lanes":[{"id":"todo"},{"id":"lane-9","name":"Blocked"},{"id":"inProgress","actions":[{"action":"startAgent"}]},{"id":"qa"},{"id":"done"}],
+            "automation":{"maxRounds":4},"filter":{"sprint":true},"autopilot":{"pickUp":true,"maxAgents":2}}"#;
+        let mut cfg: Config = serde_json::from_str(v).unwrap();
+        cfg.migrate();
+        cfg.normalize();
+        assert_eq!(cfg.boards.len(), 1);
+        let b = &cfg.boards[0];
+        assert_eq!((b.id.as_str(), b.name.as_str(), b.jql.as_str()), (FIRST_BOARD, "Development", "project = ABC"));
+        assert!(b.lane("lane-9").is_some());
+        assert_eq!(b.automation.max_rounds, 4);
+        assert!(b.filter.sprint && b.autopilot.pick_up);
+        assert_eq!(b.autopilot.max_agents, 2);
+        let out = serde_json::to_string(&cfg).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        for old in ["jql", "lanes", "automation", "filter", "autopilot"] {
+            assert!(v.get(old).is_none(), "{old} is written again");
+        }
+        assert_eq!(v["boards"][0]["jql"], "project = ABC");
+        // Read again: the same boards, and the old fields do not come back.
+        let mut again: Config = serde_json::from_str(&out).unwrap();
+        again.migrate();
+        again.normalize();
+        assert_eq!(again.boards, cfg.boards);
+    }
+
+    #[test]
+    fn boards_stay_valid() {
+        let mut cfg = Config { boards: vec![], ..Default::default() };
+        cfg.normalize();
+        assert_eq!(cfg.boards.len(), 1);
+        cfg.boards.push(Board { id: "Dev".into(), name: " QA board ".into(), icon: "<b>".into(), lanes: vec![], ..Default::default() });
+        cfg.boards.push(Board { id: "".into(), name: "Merge requests: mine!".into(), ..Default::default() });
+        cfg.normalize();
+        let ids: Vec<_> = cfg.boards.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["dev", "dev-2", "merge-requests-mine"]);
+        let qa = &cfg.boards[1];
+        assert_eq!((qa.name.as_str(), qa.icon.as_str()), ("QA board", "kanban"));
+        // A board with no lanes gets the built-in lanes.
+        assert_eq!(qa.lanes.len(), 4);
+        assert_eq!(cfg.board("nowhere").id, "dev");
+        assert_eq!(cfg.board("dev-2").name, "QA board");
     }
 }

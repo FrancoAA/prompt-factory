@@ -1,0 +1,81 @@
+{
+  "promptFactory": "board",
+  "version": 1,
+  "board": {
+    "name": "Exploratory testing",
+    "icon": "compass",
+    "jql": "",
+    "sources": [],
+    "lanes": [
+      { "id": "todo", "name": "To test", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
+      { "id": "plan", "name": "Test plan", "statuses": [], "dropStatus": "", "label": "", "actions": [{ "action": "stage:plan", "from": [], "comment": "" }] },
+      { "id": "testing", "name": "Testing", "statuses": [], "dropStatus": "", "label": "", "actions": [{ "action": "stage:explore", "from": [], "comment": "" }] },
+      { "id": "bugs", "name": "Bugs found", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
+      { "id": "passed", "name": "Passed", "statuses": [], "dropStatus": "", "label": "", "actions": [] }
+    ],
+    "automation": { "afterAgent": "", "afterPass": "", "afterFail": "", "maxRounds": 2, "reviewFindings": true },
+    "stages": [
+      {
+        "id": "plan",
+        "name": "Plan",
+        "harness": { "provider": "", "model": "", "options": [] },
+        "workspace": "none",
+        "projectId": "",
+        "prompt": "Plan the tests for {{key}}: {{summary}}.\n\nRead the ticket or the test charter and its acceptance criteria. Write the test cases that show if the work does what the ticket asks. Then write charters for exploratory tests: the risky areas, odd inputs and paths that the ticket does not name. Put the most important ones first.\n\nDo not run the tests: the next stage runs them.",
+        "fields": [
+          {
+            "name": "cases",
+            "kind": "list",
+            "help": "The test cases and charters, the most important first.",
+            "choices": [],
+            "items": [
+              { "name": "title", "kind": "text", "help": "What the case checks, in one line.", "choices": [], "items": [] },
+              { "name": "kind", "kind": "choice", "help": "case: fixed steps and an expected result. charter: an area to explore.", "choices": ["case", "charter"], "items": [] },
+              { "name": "steps", "kind": "text", "help": "The steps, or what to try.", "choices": [], "items": [] },
+              { "name": "expected", "kind": "text", "help": "The expected result.", "choices": [], "items": [] }
+            ]
+          }
+        ],
+        "outcomes": [
+          { "name": "planned", "when": "You wrote the test plan.", "lane": "testing", "wait": false },
+          { "name": "needs_info", "when": "The ticket does not say enough to plan the tests. Say what is missing in the summary.", "lane": "", "wait": true }
+        ],
+        "effects": []
+      },
+      {
+        "id": "explore",
+        "name": "Explore",
+        "harness": { "provider": "", "model": "", "options": [] },
+        "workspace": "none",
+        "projectId": "",
+        "prompt": "Test {{key}}: {{summary}}, with the test plan of the earlier stage.\n\nThe ticket tells where the app runs. When it does not, or you cannot open the app, choose the outcome blocked and say why.\n\nUse the browser tools to run each test case and charter. Also try odd inputs, the back button, a reload, a slow network and a narrow window. Keep a record of what you did.\n\nReport each real bug: the steps to reproduce it from the start, the expected and the actual result, and the evidence (console errors, failed requests, the paths of screenshots). Do not report taste. Do not change code.",
+        "fields": [
+          { "name": "tested", "kind": "text", "help": "What you tested, in short.", "choices": [], "items": [] },
+          {
+            "name": "bugs",
+            "kind": "list",
+            "help": "Each real bug. Empty when you found none.",
+            "choices": [],
+            "items": [
+              { "name": "title", "kind": "text", "help": "What is wrong and where, in one line.", "choices": [], "items": [] },
+              { "name": "severity", "kind": "choice", "help": "blocker: the feature does not work. major: a main path fails. minor: a small problem.", "choices": ["blocker", "major", "minor"], "items": [] },
+              { "name": "steps", "kind": "text", "help": "The steps to reproduce the bug, from the start.", "choices": [], "items": [] },
+              { "name": "expected", "kind": "text", "help": "The expected result.", "choices": [], "items": [] },
+              { "name": "actual", "kind": "text", "help": "The actual result.", "choices": [], "items": [] },
+              { "name": "evidence", "kind": "text", "help": "Console errors, failed requests, the paths of screenshots.", "choices": [], "items": [] }
+            ]
+          }
+        ],
+        "outcomes": [
+          { "name": "passed", "when": "All cases passed and you found no bug.", "lane": "passed", "wait": false },
+          { "name": "bugs", "when": "You found at least one bug.", "lane": "bugs", "wait": true },
+          { "name": "blocked", "when": "You could not test: no address, no access, or the app does not start.", "lane": "", "wait": true }
+        ],
+        "effects": [
+          { "id": "create-bugs", "when": "bugs", "kind": "jiraIssues", "list": "bugs", "ask": true, "fileField": "", "lineField": "", "project": "", "issueType": "Bug", "titleField": "title" }
+        ]
+      }
+    ]
+  },
+  "actions": []
+}
