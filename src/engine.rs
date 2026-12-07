@@ -717,9 +717,10 @@ impl Shared {
     }
 
     pub fn save_runs(&self) {
-        let runs = self.runs.lock().unwrap().clone();
+        // Write while the lock is held: else a save with an older copy can end last.
+        let runs = self.runs.lock().unwrap();
         let _ = std::fs::create_dir_all(app_data_dir());
-        if let Ok(text) = serde_json::to_string_pretty(&runs) {
+        if let Ok(text) = serde_json::to_string_pretty(&*runs) {
             let _ = write_atomic(&runs_path(), text.as_bytes());
         }
     }

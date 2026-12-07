@@ -86,14 +86,26 @@ fn workspace_text(st: &Stage, ctx: &Context, project: &str, branch: &str) -> Str
         Workspace::Branch => format!("You work on the new branch `{branch}` in its own worktree of \"{project}\". Commit your changes on it. Do not push and do not open a merge request.\n"),
         Workspace::MergeRequest => {
             let m = ctx.mr.clone().unwrap_or_default();
+            let iid = m.iid;
+            let src = &m.source_branch;
+            let dst = if m.target_branch.is_empty() { "main" } else { m.target_branch.as_str() };
+            let start = if project.is_empty() {
+                format!(
+                    "No T3 Code project has the repository `{path}`. Clone it in your folder, then get the code of merge request !{iid}:\n\n\
+```\ngit clone {url} mr-{iid}\ncd mr-{iid}\ngit fetch origin refs/merge-requests/{iid}/head\ngit checkout -B mr-{iid} FETCH_HEAD\n```\n\n\
+If the HTTPS clone asks for a password, use the SSH URL that your other clones of this GitLab use.\n\n",
+                    path = m.project_path,
+                    url = crate::gitlab::clone_url(&m.web_url),
+                )
+            } else {
+                format!(
+                    "You work in a new worktree of \"{project}\" on the branch `{branch}`. It starts on the default branch. \
+First get the code of merge request !{iid}:\n\n```\ngit fetch origin refs/merge-requests/{iid}/head\ngit reset --hard FETCH_HEAD\n```\n\n"
+                )
+            };
             format!(
-                "You work in a new worktree of \"{project}\" on the branch `{branch}`. It starts on the default branch. \
-First get the code of merge request !{iid}:\n\n```\ngit fetch origin refs/merge-requests/{iid}/head\ngit reset --hard FETCH_HEAD\n```\n\n\
-The merge request goes from `{src}` into `{dst}`. Its change: `git fetch origin {dst}`, then `git diff origin/{dst}...HEAD`. \
-Do not push unless the prompt asks you to. Then push with `git push origin HEAD:{src}`.\n",
-                iid = m.iid,
-                src = m.source_branch,
-                dst = if m.target_branch.is_empty() { "main".to_string() } else { m.target_branch.clone() },
+                "{start}The merge request goes from `{src}` into `{dst}`. Its change: `git fetch origin {dst}`, then `git diff origin/{dst}...HEAD`. \
+Push only when the prompt asks you to, with `git push origin HEAD:{src}`.\n"
             )
         }
         Workspace::Ticket => {
@@ -188,11 +200,14 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
         }
         Workspace::MergeRequest => {
             let Some(mr) = ctx.mr.as_ref() else { bail!("The card has no merge request. Choose another \"Works in\" for the stage, or link a merge request first.") };
-            let p = match project_for_mr(sh, mr).await {
-                Some(p) => p,
-                None => sh.t3.projects()?.into_iter().find(|p| p.id == st.project_id).ok_or_else(|| {
-                    anyhow!("No T3 Code project has {} as its remote. Add the repository to T3 Code, or choose a project in Settings → Stages.", mr.project_path)
-                })?,
+            // No project has the repository: the agent clones it in T3 Code's "No project".
+            let Some(p) = project_for_mr(sh, mr).await else {
+                if crate::gitlab::clone_url(&mr.web_url).is_empty() {
+                    bail!("No T3 Code project has {} as its remote, and the merge request has no web URL to clone from. Add the repository to T3 Code.", mr.project_path);
+                }
+                let project_id = sh.t3.no_project_id()?;
+                let t = TurnTarget::Start { project_id: project_id.clone(), title: title.into(), harness, worktree_base: String::new(), branch: String::new() };
+                return Ok((t, project_id, String::new(), String::new()));
             };
             let base = sh.t3.branches(&p.root).await?.default;
             let stamp = chrono::Local::now().format("%m%d-%H%M");
@@ -204,16 +219,23 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
 }
 
 /// The T3 Code project whose `origin` is the merge request's GitLab project.
+/// First a remote on the GitLab host; then a remote with the same path on
+/// another host name (an SSH host alias). Never another repository: the
+/// same MR number there is another merge request.
 async fn project_for_mr(sh: &S, mr: &crate::gitlab::MergeRequest) -> Option<crate::t3::Project> {
     let base = sh.gitlab().ok()?.base().to_string();
+    let mut alias = None;
     for p in sh.t3.projects().ok()?.into_iter().filter(|p| p.is_git) {
         let Ok(out) = tokio::process::Command::new("git").args(["-C", &p.root, "remote", "get-url", "origin"]).output().await else { continue };
         let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if crate::gitlab::project_path(&url, &base).is_some_and(|x| x.eq_ignore_ascii_case(&mr.project_path)) {
             return Some(p);
         }
+        if alias.is_none() && crate::gitlab::remote_path(&url).is_some_and(|x| x.eq_ignore_ascii_case(&mr.project_path)) {
+            alias = Some(p);
+        }
     }
-    None
+    alias
 }
 
 /// The fields of the output, without `summary` and `outcome`.
@@ -398,5 +420,27 @@ mod tests {
         let r = result_fields(&json!({ "summary": "x", "outcome": "approve", "risk": "low" }));
         assert_eq!(r, json!({ "risk": "low" }));
         assert!(result_fields(&json!({ "summary": "x", "outcome": "a" })).is_null());
+    }
+
+    #[test]
+    fn mr_stage_clones_when_no_project_has_the_repository() {
+        let st = Stage { workspace: Workspace::MergeRequest, ..stage() };
+        let mr = crate::gitlab::MergeRequest {
+            iid: 12,
+            project_path: "acme/api".into(),
+            web_url: "https://git.example.com/acme/api/-/merge_requests/12".into(),
+            source_branch: "fix".into(),
+            target_branch: "main".into(),
+            ..Default::default()
+        };
+        let ctx = Context { ticket: Default::default(), run: None, mr: Some(mr), vars: vec![], answers: vec![] };
+        let clone = workspace_text(&st, &ctx, "", "");
+        assert!(clone.contains("git clone https://git.example.com/acme/api.git mr-12"), "{clone}");
+        assert!(clone.contains("refs/merge-requests/12/head"));
+        assert!(!clone.contains("worktree of"));
+        let worktree = workspace_text(&st, &ctx, "API", "factory/mr-12");
+        assert!(worktree.contains("new worktree of \"API\" on the branch `factory/mr-12`"), "{worktree}");
+        assert!(!worktree.contains("git clone"));
+        assert!(worktree.contains("git push origin HEAD:fix"));
     }
 }

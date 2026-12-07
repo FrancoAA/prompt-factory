@@ -135,9 +135,10 @@ pub fn load_log() -> Vec<ActionRun> {
 }
 
 pub(crate) fn save_log(sh: &S) {
-    let log = sh.action_runs.lock().unwrap().clone();
+    // Write while the lock is held: else a save with an older copy can end last.
+    let log = sh.action_runs.lock().unwrap();
     let _ = std::fs::create_dir_all(app_data_dir());
-    if let Ok(text) = serde_json::to_string_pretty(&log) {
+    if let Ok(text) = serde_json::to_string_pretty(&*log) {
         let _ = write_atomic(&log_path(), text.as_bytes());
     }
 }

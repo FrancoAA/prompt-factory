@@ -357,7 +357,7 @@ impl Stage {
         if self.name.is_empty() {
             self.name = "Stage".into();
         }
-        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch | Workspace::MergeRequest) {
+        if !matches!(self.workspace, Workspace::Repository | Workspace::Branch) {
             self.project_id.clear();
         }
         normalize_fields(&mut self.fields, false);
@@ -1272,9 +1272,15 @@ impl Config {
 }
 
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // A temp name for each write: two saves at the same time must not share one.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -1390,6 +1396,23 @@ pub fn delete_secret(v: Vault, site: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_atomic_writes_all_land() {
+        let dir = std::env::temp_dir().join(format!("pf-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.json");
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || (0..20).all(|_| write_atomic(&path, format!("{i}").as_bytes()).is_ok()))
+            })
+            .collect();
+        assert!(handles.into_iter().all(|h| h.join().unwrap()));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("log.json")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn old_settings_become_lanes() {

@@ -173,7 +173,7 @@ The sidebar lists your boards. A board has its own sources (a Jira query, GitLab
 
 - **Jira query**: the board's JQL. A ticket goes to the lane of its Jira status. A ticket that leaves the query leaves the board, unless an agent works on it.
 - **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → GitLab). A board can have more than one.
-  - **Which**: review requested from me, assigned to me, made by me, or all open merge requests of the projects.
+  - **Which**: review requested from me, assigned to me, made by me, or "All in these projects" (every open merge request of the projects).
   - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
   - **Labels**: the merge request must have all of them. **Also draft merge requests**: drafts make cards too.
   - **New cards go to** a lane. With **Run the steps of that lane when a card arrives**, the lane's stages, comments and actions run for each new card (for example, a review stage). It never starts the implementation agent.
@@ -189,7 +189,7 @@ A stage is an agent step that you make for a board: a code review, an explorator
 | Setting | What it does |
 |---|---|
 | **Name** and **Agent** | The name on the card, and the harness and model that run it. |
-| **Works in** | **No repository**: the agent reads only the card. **The ticket's work**: the worktree of the ticket's implementation agent (it needs an agent run on this computer). **A repository**: a T3 Code project, read only. **A new branch**: its own worktree of a project, on a new branch from the default branch (`factory/pf-3-review-1206-1430`); the agent commits there and does not push. **The merge request**: a new worktree with the code of the card's merge request, in the T3 Code project whose `origin` is the merge request's GitLab project (or the project you choose); the agent pushes only when the prompt asks. |
+| **Works in** | **No repository**: the agent reads only the card. **The ticket's work**: the worktree of the ticket's implementation agent (it needs an agent run on this computer). **A repository**: a T3 Code project, read only. **A new branch**: its own worktree of a project, on a new branch from the default branch (`factory/pf-3-review-1206-1430`); the agent commits there and does not push. **The merge request**: a new worktree with the code of the card's merge request, in the T3 Code project whose `origin` is the merge request's GitLab project (an SSH host alias with the same path also counts). When no project has the repository, the agent clones it in T3 Code's "No project" folder. Prompt Factory never uses another repository, because the same MR number there is another merge request. The agent pushes only when the prompt asks. |
 | **Prompt** | What to do. Placeholders such as `{{key}}`, `{{summary}}`, `{{description}}`, `{{mr_url}}` and `{{mr_branch}}` work. |
 | **Outcomes** | The ends that the agent can choose, each with **When** (for the agent) and **Then**: move the card to a lane, or **wait for you**. With no outcome, the stage has one: `done`, which waits. |
 | **Result fields** | What the agent must fill in: text, a number, a choice, a yes/no flag, or a list of items with their own fields (for example findings with file, line and severity). |

@@ -4752,15 +4752,13 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           .map(([k, w]) => `<button type="button" role="radio" data-ws="${k}" class="${st.workspace === k ? "on" : ""}" aria-checked="${st.workspace === k}"><b>${w.name}</b><span>${w.text}</span></button>`)
           .join("")}</div>
           ${
-            needsProject || st.workspace === "mergeRequest"
-              ? `<div class="field gap-top"><label for="stg-project">T3 Code project</label>${
-                  st.workspace === "mergeRequest"
-                    ? `<p class="help">Prompt Factory uses the project whose <code>origin</code> is the merge request's GitLab project. Choose one here only for a repository that it cannot find.</p>`
-                    : ""
-                }<select class="input" id="stg-project" data-sf="projectId"><option value="">${st.workspace === "mergeRequest" ? "Find it from the merge request" : "Choose a project…"}</option>${gitProjects
+            needsProject
+              ? `<div class="field gap-top"><label for="stg-project">T3 Code project</label><select class="input" id="stg-project" data-sf="projectId"><option value="">Choose a project…</option>${gitProjects
                   .map((p) => `<option value="${esc(p.id)}" ${p.id === st.projectId ? "selected" : ""}>${esc(p.title)} — ${esc(p.root)}</option>`)
                   .join("")}</select></div>`
-              : ""
+              : st.workspace === "mergeRequest"
+                ? `<p class="help gap-top">The agent works in the T3 Code project whose <code>origin</code> is the merge request's repository. When no project has it, the agent clones the repository in its own folder.</p>`
+                : ""
           }</div>
         <div class="field"><div class="field-h"><label for="stg-prompt">Prompt</label>${insertMenu()}</div>
           <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea>
@@ -4996,7 +4994,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     const jiraNow = (snap.tickets || []).filter((t) => t.board === bd.id && !t.local).length;
     const showJira = jiraShown || !!bd.jql;
-    const WHO = { reviewer: "Review requested from me", assignee: "Assigned to me", author: "Made by me", anyone: "All open merge requests of the projects" };
+    const WHO = { reviewer: "Review requested from me", assignee: "Assigned to me", author: "Made by me", anyone: "All in these projects" };
     const gitlabRow = (src, i) => {
       const x = st(src);
       return `<div class="src-row" data-src="${i}">

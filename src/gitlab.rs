@@ -138,6 +138,29 @@ pub fn project_path(remote: &str, base: &str) -> Option<String> {
     (path.contains('/')).then_some(path)
 }
 
+/// The repository path in a remote URL, on any host: `group/repo` from
+/// `git@my-alias:group/repo.git` or `https://host/group/repo`. For remotes
+/// that use an SSH host alias instead of the GitLab host.
+pub fn remote_path(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let path = if let Some((_, rest)) = remote.split_once("://") {
+        rest.split_once('/').map(|(_, p)| p.to_string())?
+    } else {
+        remote.split_once(':').map(|(_, p)| p.to_string())?
+    };
+    let path = path.trim_matches('/').trim_end_matches(".git").trim_matches('/').to_string();
+    path.contains('/').then_some(path)
+}
+
+/// The URL to clone a merge request's repository, from its web URL:
+/// `https://host/group/app/-/merge_requests/12` → `https://host/group/app.git`.
+pub fn clone_url(web_url: &str) -> String {
+    match web_url.split_once("/-/") {
+        Some((repo, _)) => format!("{repo}.git"),
+        None => String::new(),
+    }
+}
+
 fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -173,6 +196,16 @@ impl GitLab {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
+        self.send_with(req, false).await.map(|v| v.unwrap_or(Value::Null))
+    }
+
+    /// Like `send`, but a 404 is an answer, not an error: `Ok(None)`. For
+    /// lookups where "not there" is normal (an MR that is not on the merge train).
+    async fn find(&self, req: reqwest::RequestBuilder) -> Result<Option<Value>> {
+        self.send_with(req, true).await
+    }
+
+    async fn send_with(&self, req: reqwest::RequestBuilder, missing_ok: bool) -> Result<Option<Value>> {
         let req = req
             .header("PRIVATE-TOKEN", &self.token)
             .header("Accept", "application/json")
@@ -191,6 +224,12 @@ impl GitLab {
         };
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        if missing_ok && status == reqwest::StatusCode::NOT_FOUND {
+            if let Some(w) = &what {
+                crate::debug::log("gitlab", &format!("{w} → 404 in {} ms (not there)", crate::debug::ms(t0)));
+            }
+            return Ok(None);
+        }
         crate::debug::http("gitlab", &what, t0, status, &text);
         if !status.is_success() {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -207,9 +246,9 @@ impl GitLab {
             });
         }
         if text.trim().is_empty() {
-            return Ok(Value::Null);
+            return Ok(Some(Value::Null));
         }
-        serde_json::from_str(&text).context("GitLab returned a response that is not JSON. Check the URL.")
+        serde_json::from_str(&text).map(Some).context("GitLab returned a response that is not JSON. Check the URL.")
     }
 
     pub async fn user(&self) -> Result<GlUser> {
@@ -335,7 +374,7 @@ impl GitLab {
             MrWho::Reviewer => q.push(("reviewer_username", me.into())),
             MrWho::Assignee => q.push(("assignee_username", me.into())),
             MrWho::Author => q.push(("author_username", me.into())),
-            MrWho::Anyone if src.projects.is_empty() => bail!("Add the projects. \"All open merge requests of the projects\" needs them."),
+            MrWho::Anyone if src.projects.is_empty() => bail!("Add the projects. \"All in these projects\" needs them."),
             MrWho::Anyone => {}
         }
         if !src.labels.is_empty() {
@@ -511,12 +550,13 @@ impl GitLab {
         out.merge_trains = self.project_trains(project_id).await;
         if out.merge_trains && out.state == "opened" {
             out.train_status = self
-                .send(self.http.get(self.api(&format!(
+                .find(self.http.get(self.api(&format!(
                     "projects/{project_id}/merge_trains/merge_requests/{}",
                     mr.iid
                 ))))
                 .await
                 .ok()
+                .flatten()
                 .and_then(|t| t["status"].as_str().map(String::from))
                 .unwrap_or_default();
         }
@@ -705,6 +745,12 @@ mod tests {
             project_path("https://host.io/gitlab/team/app.git", "https://host.io/gitlab").as_deref(),
             Some("team/app")
         );
+        // Any host: SSH aliases.
+        assert_eq!(remote_path("git@work-gitlab:team/app.git").as_deref(), Some("team/app"));
+        assert_eq!(remote_path("ssh://git@alias:2222/team/sub/app.git").as_deref(), Some("team/sub/app"));
+        assert_eq!(remote_path("/home/me/app"), None);
+        assert_eq!(clone_url("https://git.example.com/team/app/-/merge_requests/3"), "https://git.example.com/team/app.git");
+        assert_eq!(clone_url(""), "");
     }
 
     #[test]

@@ -105,7 +105,8 @@ pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
         status_category: category.into(),
         issue_type: t.issue_type.clone(),
         priority: t.priority.clone(),
-        project_key: t.key.split('-').next().unwrap_or_default().to_string(),
+        // An MR card's key is `group/app!12`; its path can hold a dash.
+        project_key: t.mr.as_ref().map_or_else(|| t.key.split('-').next().unwrap_or_default().to_string(), |m| m.project_path.clone()),
         project_name: t.mr.as_ref().map_or_else(|| "Prompt Factory".into(), |m| m.project_path.clone()),
         labels: t.labels.clone(),
         components: vec![],
@@ -340,6 +341,16 @@ mod tests {
         assert_eq!((tk.lane.as_str(), tk.status_category.as_str()), (cfg.boards[0].lanes[0].id.as_str(), "new"));
         let t = Task { lane: "inProgress".into(), ..t };
         assert_eq!(ticket_of(&t, &cfg).status_category, "indeterminate");
+    }
+
+    #[test]
+    fn mr_cards_group_by_their_gitlab_project() {
+        let cfg = Config::default();
+        let mr = |path: &str| crate::gitlab::MergeRequest { project_path: path.into(), iid: 7, ..Default::default() };
+        let ui = Task { key: "acme/platform-ui!7".into(), mr: Some(mr("acme/platform-ui")), ..Default::default() };
+        let api = Task { key: "acme/platform-api!7".into(), mr: Some(mr("acme/platform-api")), ..Default::default() };
+        assert_eq!(ticket_of(&ui, &cfg).project_key, "acme/platform-ui");
+        assert_eq!(ticket_of(&api, &cfg).project_key, "acme/platform-api");
     }
 
     #[test]
