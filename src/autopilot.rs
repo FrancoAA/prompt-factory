@@ -562,9 +562,7 @@ fn why(b: &Board) -> String {
     if rules.is_empty() {
         format!("Next in {lane} · a slot was free")
     } else {
-        let text = format!("{} · next in {lane} · a slot was free", rules.join(", "));
-        let mut c = text.chars();
-        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        crate::t3::capitalize(&format!("{} · next in {lane} · a slot was free", rules.join(", ")))
     }
 }
 

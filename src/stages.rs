@@ -70,13 +70,6 @@ fn earlier(sh: &S, board: &str, key: &str) -> Vec<(String, String, String, Value
     out
 }
 
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    format!("{}…", s.chars().take(max).collect::<String>())
-}
-
 /// Where the agent works, in words, for the message.
 fn workspace_text(st: &Stage, ctx: &Context, project: &str, branch: &str) -> String {
     match st.workspace {
@@ -147,7 +140,7 @@ pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, Str
         for (name, outcome, summary, fields) in earlier {
             s.push_str(&format!("- {name}{}: {}\n", if outcome.is_empty() { String::new() } else { format!(" ({outcome})") }, summary.trim()));
             if fields.as_object().is_some_and(|o| !o.is_empty()) {
-                s.push_str(&format!("  Fields: {}\n", clip(&fields.to_string(), 3000)));
+                s.push_str(&format!("  Fields: {}\n", crate::stats::head_chars(&fields.to_string(), 3000)));
             }
         }
     }

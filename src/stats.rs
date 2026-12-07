@@ -144,7 +144,8 @@ pub fn archive(run: &Run) {
     }
 }
 
-fn head_chars(s: &str, n: usize) -> String {
+/// The first `n` characters, and "…" when the text is longer.
+pub(crate) fn head_chars(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         return s.to_string();
     }

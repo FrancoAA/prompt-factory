@@ -254,10 +254,13 @@ fn option_label(label: &str, id: &str) -> String {
             words.push(ch);
         }
     }
-    let mut c = words.trim().chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
+    capitalize(words.trim())
+}
+
+/// The text with its first letter in upper case.
+pub(crate) fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// A value label as T3 Code shows it: "Extra high" for xhigh, else Title case.
@@ -268,12 +271,7 @@ fn value_label(label: &str, id: &str) -> String {
     }
     match id {
         "xhigh" => "Extra High".into(),
-        _ => {
-            let mut c = id.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
+        _ => capitalize(id),
     }
 }
 
@@ -301,8 +299,7 @@ pub fn harness_label_in(infos: &[HarnessInfo], h: &Harness) -> String {
     let mut parts = vec![prov, model];
     if let Some(o) = h.options.iter().find(|o| !o.value.is_empty()) {
         // Same casing as the UI's labels: "Low", not "low".
-        let mut c = o.value.chars();
-        parts.push(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default());
+        parts.push(capitalize(&o.value));
     }
     parts
         .into_iter()
@@ -456,6 +453,22 @@ impl T3 {
         self.run(args).await
     }
 
+    /// Runs the CLI with `input` on stdin and waits until it ends. The caller
+    /// traces the end: only it knows which exit codes are good.
+    async fn run_piped<A: AsRef<str> + AsRef<std::ffi::OsStr>>(&self, args: &[A], input: &str) -> Result<std::process::Output> {
+        let mut child = self
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .spawn()
+            .inspect_err(|e| spawn_failed(args, e))
+            .context("Cannot run the T3 Code CLI")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).await?;
+        }
+        Ok(child.wait_with_output().await?)
+    }
+
     fn command(&self) -> Command {
         let mut c = Command::new(self.cli_path());
         c.current_dir(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
@@ -601,12 +614,7 @@ impl T3 {
     /// The T3 Code theme the user picked, so Prompt Factory can wear the same colours.
     /// `file` is the theme file for a custom theme; built-in themes have none.
     pub fn theme(&self) -> Value {
-        let read = |path: PathBuf| -> Value {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null)
-        };
+        let read = read_json;
         let settings = read(self.userdata().join("settings.json"));
         let client = read(self.userdata().join("client-settings.json"));
         let id = settings["defaultTheme"].as_str().unwrap_or("").to_string();
@@ -625,12 +633,7 @@ impl T3 {
 
     /// Lists provider instances and models from T3 Code's model manifest and settings.
     pub fn harnesses(&self) -> Vec<HarnessInfo> {
-        let read = |name: &str| -> Value {
-            std::fs::read_to_string(self.userdata().join(name))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null)
-        };
+        let read = |name: &str| read_json(self.userdata().join(name));
         let manifest = read("model-manifest.json");
         let providers = &manifest["manifest"]["providers"];
         let settings = read("settings.json");
@@ -764,17 +767,7 @@ impl T3 {
         }
         let args = ["environment", "link", "--access", access, "--from", "-"];
         let t0 = std::time::Instant::now();
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(format!("{url} {code}\n").as_bytes()).await?;
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, &format!("{url} {code}\n")).await?;
         trace(&args, t0, &out, out.status.success());
         // Keep the CLI's sentences; drop its log lines and stack traces.
         let text: String = format!(
@@ -919,17 +912,7 @@ impl T3 {
     pub async fn send_no_wait(&self, thread_id: &str, message: &str) -> Result<()> {
         let args = ["thread", "send", "--json", thread_id, "-"];
         let t0 = std::time::Instant::now();
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(message.as_bytes()).await?;
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, message).await?;
         trace(&args, t0, &out, out.status.success());
         if !out.status.success() {
             bail!(
@@ -1009,18 +992,7 @@ impl T3 {
 
         let t0 = std::time::Instant::now();
         crate::debug::log("t3", &format!("t3 {} started ({} message)", crate::debug::args_text(&args), crate::debug::size(message.len())));
-        let mut child = self
-            .command()
-            .args(&args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(message.as_bytes()).await?;
-            drop(stdin);
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, message).await?;
         let code = out.status.code().unwrap_or(1);
         // 2 = the agent waits for an answer: a normal end of a turn.
         trace(&args, t0, &out, code == 0 || code == 2);
@@ -1073,6 +1045,11 @@ fn codex_effort() -> ModelOption {
             c("xhigh", "Extra High", false),
         ],
     }
+}
+
+/// The JSON in the file. Null when the file is missing or bad.
+fn read_json(path: PathBuf) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
 }
 
 fn str_of(v: &Value) -> String {
