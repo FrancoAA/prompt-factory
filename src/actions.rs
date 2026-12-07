@@ -2,11 +2,12 @@
 //! a shell command, or a webhook. Lanes run them when a card enters; the
 //! ticket panel can run one by hand. Every run goes in a short log.
 
-use crate::config::{ActionKind, CustomAction, Vault, app_data_dir, load_secret, write_atomic};
+use crate::config::{ActionKind, CustomAction, Vault, app_data_dir, load_secret};
 use crate::engine::{self, Run, S};
 use crate::jira::Ticket;
 use crate::prompts;
-use crate::t3::TurnTarget;
+use crate::t3::{TurnResult, TurnTarget};
+use crate::store::json_list;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,11 +168,7 @@ pub fn load_log() -> Vec<ActionRun> {
 
 pub(crate) fn save_log(sh: &S) {
     // Write while the lock is held: else a save with an older copy can end last.
-    let log = sh.action_runs.lock().unwrap();
-    let _ = std::fs::create_dir_all(app_data_dir());
-    if let Ok(text) = serde_json::to_string_pretty(&*log) {
-        let _ = write_atomic(&log_path(), text.as_bytes());
-    }
+    crate::store::save_json(&log_path(), &*sh.action_runs.lock().unwrap());
 }
 
 pub(crate) fn now() -> String {
@@ -265,6 +262,15 @@ pub struct Moving {
     pub by_hand: bool,
 }
 
+impl Moving {
+    /// A run by hand from the ticket panel: in the lane where the card is now.
+    pub fn by_hand(sh: &S, board: &crate::config::Board, key: &str) -> Moving {
+        let lane_id = engine::ticket_lane(sh, &board.id, key);
+        let name = board.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
+        Moving { board: board.id.clone(), lane: name.clone(), from: name, by_hand: true }
+    }
+}
+
 /// Placeholders that actions add to the ticket placeholders of the prompts.
 pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("status", "The Jira status after the move."),
@@ -339,7 +345,7 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
     let mut vars = prompts::ticket_vars(&ticket, &comments);
     let r = run.clone().unwrap_or_default();
     let thread = r.impl_thread.clone().unwrap_or_default();
-    let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
+    let branch = r.work_branch();
     vars.extend([
         ("status", ticket.status.clone()),
         ("lane", mv.lane.clone()),
@@ -384,12 +390,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         ActionKind::Shell => "shell",
         ActionKind::Webhook => "webhook",
     };
-    let busy = sh
-        .action_runs
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|r| r.key == key && r.action == action.id && r.state == "running");
+    let busy = is_running(sh, key, &action.id);
     let id = begin(sh, key, &action.id, &action.name, kind, mv);
     if busy {
         finish(sh, &id, "failed", "Skipped: this action was still running for the ticket.".into(), String::new());
@@ -657,13 +658,13 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
     let title = format!("{key} · {}", a.name);
     let message = agent_message(a, ctx);
     let remote = ctx.run.as_ref().filter(|r| !r.environment_id.is_empty());
-    let (target, message, schema, project_id) = if let Some(r) = remote {
+    let project_id = match sh.t3.no_project_id() {
+        Ok(id) => id,
+        Err(e) => return ("failed", e.to_string(), String::new()),
+    };
+    let (target, message, schema) = if let Some(r) = remote {
         let harness = if a.harness.provider.is_empty() { r.implement.clone() } else { a.harness.clone() };
         let coordinator = engine::coordinator_of(sh, r);
-        let project_id = match sh.t3.no_project_id() {
-            Ok(id) => id,
-            Err(e) => return ("failed", e.to_string(), String::new()),
-        };
         let remote = prompts::Remote {
             env_id: &r.environment_id,
             env_label: &r.environment_label,
@@ -672,53 +673,13 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
             harness: &harness,
         };
         let msg = prompts::remote_action(&remote, &r.remote_project_id, &message, &prompts::action_schema(a.readiness));
-        let target = TurnTarget::Start {
-            project_id: project_id.clone(),
-            title: format!("{title} (coordinator)"),
-            harness: coordinator,
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (target, msg, prompts::remote_schema(prompts::action_schema(a.readiness)), project_id)
+        let target = TurnTarget::scratch(project_id.clone(), format!("{title} (coordinator)"), coordinator);
+        (target, msg, prompts::remote_schema(prompts::action_schema(a.readiness)))
     } else {
-        let project_id = match sh.t3.no_project_id() {
-            Ok(id) => id,
-            Err(e) => return ("failed", e.to_string(), String::new()),
-        };
         let harness = if a.harness.provider.is_empty() { cfg.agents.implement.clone() } else { a.harness.clone() };
-        let target = TurnTarget::Start {
-            project_id: project_id.clone(),
-            title: title.clone(),
-            harness,
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (target, message, prompts::action_schema(a.readiness), project_id)
+        (TurnTarget::scratch(project_id.clone(), title.clone(), harness), message, prompts::action_schema(a.readiness))
     };
-
-    // Show the thread link while the agent works.
-    let thread_title = match &target {
-        TurnTarget::Start { title, .. } => title.clone(),
-        TurnTarget::Send { .. } => String::new(),
-    };
-    let (sh2, id2) = (sh.clone(), log_id.to_string());
-    let started = chrono::Utc::now() - chrono::Duration::seconds(90);
-    let finder = tauri::async_runtime::spawn(async move {
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let Ok(list) = sh2.t3.thread_list(&project_id).await else { continue };
-            if let Some(t) = list.into_iter().find(|t| {
-                t.title == thread_title
-                    && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
-            }) {
-                set_link(&sh2, &id2, &t.link);
-                return;
-            }
-        }
-    });
-    let res = sh.t3.run_turn(&target, &message, &schema).await;
-    finder.abort();
-    let res = match res {
+    let res = match logged_turn(sh, log_id, &target, project_id, &message, &schema).await {
         Ok(r) => r,
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
@@ -727,26 +688,47 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
     if link.is_empty() && !res.thread_id.is_empty() {
         link = sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default();
     }
-    let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
     if a.readiness
         && res.exit_code == 0
         && let Some(ready) = out["ready"].as_bool()
     {
-        let missing = out["missing"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let missing = json_list(&out["missing"])
             .filter_map(|m| m.as_str().map(|m| m.trim().to_string()))
             .filter(|m| !m.is_empty())
             .collect();
         let already_done = out["already_done"].as_bool().unwrap_or(false);
         set_verdict(sh, log_id, ready, already_done, missing);
     }
+    let (state, detail) = turn_state(res, &out);
+    (state, detail, link)
+}
+
+/// Runs the agent turn. While the agent works, the log shows the link of its new thread.
+pub(crate) async fn logged_turn(sh: &S, log_id: &str, target: &TurnTarget, project_id: String, message: &str, schema: &Value) -> Result<TurnResult> {
+    let (sh2, id2, title) = (sh.clone(), log_id.to_string(), target.title());
+    let finder = tauri::async_runtime::spawn(async move {
+        if let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 40, || false).await {
+            set_link(&sh2, &id2, &t.link);
+        }
+    });
+    let res = sh.t3.run_turn(target, message, schema).await;
+    finder.abort();
+    res
+}
+
+/// The log state for the turn's exit code ("ok", "input" or "failed") and its text.
+pub(crate) fn turn_state(res: TurnResult, out: &Value) -> (&'static str, String) {
+    let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
     match res.exit_code {
-        0 => ("ok", summary, link),
-        2 => ("input", if summary.is_empty() { "The agent waits for your answer in T3 Code.".into() } else { summary }, link),
-        _ => ("failed", if res.error.is_empty() { summary } else { res.error }, link),
+        0 => ("ok", summary),
+        2 => ("input", if summary.is_empty() { "The agent waits for your answer in T3 Code.".into() } else { summary }),
+        _ => ("failed", if res.error.is_empty() { summary } else { res.error }),
     }
+}
+
+/// True when the action (or stage) runs now for the ticket.
+pub(crate) fn is_running(sh: &S, key: &str, action: &str) -> bool {
+    sh.action_runs.lock().unwrap().iter().any(|r| r.key == key && r.action == action && r.state == "running")
 }
 
 /// Runs a custom action by hand from the ticket panel, in the background.
@@ -756,19 +738,10 @@ pub fn run_by_hand(sh: &S, key: &str, action_id: &str) -> Result<()> {
         .action(action_id)
         .cloned()
         .ok_or_else(|| anyhow!("The action is gone. It may have been deleted in Settings → Actions."))?;
-    let busy = sh
-        .action_runs
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|r| r.key == key && r.action == action.id && r.state == "running");
-    if busy {
+    if is_running(sh, key, &action.id) {
         bail!("{} is still running for {key}.", action.name);
     }
-    let board = sh.board(&sh.board_of(key));
-    let lane_id = engine::ticket_lane(sh, &board.id, key);
-    let name = board.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
-    let mv = Moving { board: board.id.clone(), lane: name.clone(), from: name, by_hand: true };
+    let mv = Moving::by_hand(sh, &sh.board(&sh.board_of(key)), key);
     let (sh, key) = (sh.clone(), key.to_string());
     tauri::async_runtime::spawn(async move {
         run(&sh, &key, &action, &mv).await;

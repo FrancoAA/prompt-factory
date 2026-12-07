@@ -6,7 +6,9 @@
 //! `<name>.bad-<time>` next to it, the app starts with the defaults, and the
 //! snapshot tells the user where the old file is.
 
+use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -64,6 +66,22 @@ fn bad_path(path: &Path) -> PathBuf {
 /// The files that could not be read since the app started.
 pub fn problems() -> Vec<String> {
     PROBLEMS.lock().unwrap().clone()
+}
+
+/// Saves the value as JSON through a temp file. A failed save is ignored: the
+/// data stays in memory, and the next save writes it.
+pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = crate::config::write_atomic(path, text.as_bytes());
+    }
+}
+
+/// The items of a JSON array. Nothing when the value is not an array.
+pub fn json_list(v: &Value) -> std::slice::Iter<'_, Value> {
+    v.as_array().map(|a| a.iter()).unwrap_or_default()
 }
 
 #[cfg(test)]

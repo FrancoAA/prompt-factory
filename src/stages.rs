@@ -11,7 +11,6 @@ use crate::prompts;
 use crate::t3::TurnTarget;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
-use std::time::Duration;
 
 /// Earlier stage results in a stage's message: at most this many.
 const EARLIER: usize = 6;
@@ -69,13 +68,6 @@ fn earlier(sh: &S, board: &str, key: &str) -> Vec<(String, String, String, Value
         .collect();
     out.reverse();
     out
-}
-
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    format!("{}…", s.chars().take(max).collect::<String>())
 }
 
 /// Where the agent works, in words, for the message.
@@ -148,7 +140,7 @@ pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, Str
         for (name, outcome, summary, fields) in earlier {
             s.push_str(&format!("- {name}{}: {}\n", if outcome.is_empty() { String::new() } else { format!(" ({outcome})") }, summary.trim()));
             if fields.as_object().is_some_and(|o| !o.is_empty()) {
-                s.push_str(&format!("  Fields: {}\n", clip(&fields.to_string(), 3000)));
+                s.push_str(&format!("  Fields: {}\n", crate::stats::head_chars(&fields.to_string(), 3000)));
             }
         }
     }
@@ -178,7 +170,7 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
                 }
             }
             let project_id = sh.t3.no_project_id()?;
-            let t = TurnTarget::Start { project_id: project_id.clone(), title: title.into(), harness, worktree_base: String::new(), branch: String::new() };
+            let t = TurnTarget::scratch(project_id.clone(), title.into(), harness);
             Ok((t, project_id, String::new(), String::new()))
         }
         Workspace::Repository | Workspace::Branch => {
@@ -206,7 +198,7 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
                     bail!("No T3 Code project has {} as its remote, and the merge request has no web URL to clone from. Add the repository to T3 Code.", mr.project_path);
                 }
                 let project_id = sh.t3.no_project_id()?;
-                let t = TurnTarget::Start { project_id: project_id.clone(), title: title.into(), harness, worktree_base: String::new(), branch: String::new() };
+                let t = TurnTarget::scratch(project_id.clone(), title.into(), harness);
                 return Ok((t, project_id, String::new(), String::new()));
             };
             let base = sh.t3.branches(&p.root).await?.default;
@@ -257,25 +249,6 @@ fn set_result(sh: &S, id: &str, outcome: &str, result: Value) {
 /// The stages that run now, as (card key, stage step).
 static RUNNING: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-struct Running((String, String));
-
-impl Running {
-    fn take(key: &str, action: &str) -> Option<Running> {
-        let id = (key.to_string(), action.to_string());
-        let mut list = RUNNING.lock().unwrap();
-        if list.contains(&id) {
-            return None;
-        }
-        list.push(id.clone());
-        Some(Running(id))
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        RUNNING.lock().unwrap().retain(|x| *x != self.0);
-    }
-}
 
 /// Runs the board's stage for the card and waits until it ends; then the
 /// outcome moves the card or makes it wait.
@@ -285,7 +258,7 @@ pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
     let action = format!("{}{}", step::STAGE, st.id);
     // One run of a stage per card at a time. The claim is taken in one step,
     // so two starts at the same moment (two viewers) cannot both run.
-    let claim = Running::take(key, &action);
+    let claim = engine::Claim::take(&RUNNING, (key.to_string(), action.clone()));
     let id = actions::begin(sh, key, &action, &st.name, "stage", mv);
     let Some(_claim) = claim else {
         actions::finish(sh, &id, "failed", "Skipped: this stage was still running for the card.".into(), String::new());
@@ -344,39 +317,18 @@ async fn go(sh: &S, log_id: &str, st: &Stage, key: &str, mv: &Moving) -> Result<
     let earlier = earlier(sh, &mv.board, key);
     let msg = message(st, &ctx, &earlier, &project, &branch);
     let schema = schema(st);
-
-    // Show the thread link while the agent works.
-    let (sh2, id2, title2) = (sh.clone(), log_id.to_string(), title.clone());
-    let started = chrono::Utc::now() - chrono::Duration::seconds(90);
-    let finder = tauri::async_runtime::spawn(async move {
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let Ok(list) = sh2.t3.thread_list(&project_id).await else { continue };
-            if let Some(t) = list.into_iter().find(|t| {
-                t.title == title2 && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
-            }) {
-                actions::set_link(&sh2, &id2, &t.link);
-                return;
-            }
-        }
-    });
-    let res = sh.t3.run_turn(&target, &msg, &schema).await;
-    finder.abort();
-    let res = res?;
+    let res = actions::logged_turn(sh, log_id, &target, project_id, &msg, &schema).await?;
     let out = res.output.clone().unwrap_or(Value::Null);
     let link = if res.thread_id.is_empty() { String::new() } else { sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default() };
-    let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
-    match res.exit_code {
-        0 => {
-            let outcome = out["outcome"].as_str().unwrap_or_default().to_string();
-            set_result(sh, log_id, &outcome, result_fields(&out));
-            // An unknown outcome waits for the user, who decides.
-            let wait = st.outcome(&outcome).is_none_or(|o| o.wait);
-            Ok((if wait { "waits" } else { "ok" }, summary, link, outcome))
-        }
-        2 => Ok(("input", if summary.is_empty() { "The agent waits for your answer in T3 Code.".into() } else { summary }, link, String::new())),
-        _ => Ok(("failed", if res.error.is_empty() { summary } else { res.error }, link, String::new())),
+    let (state, summary) = actions::turn_state(res, &out);
+    if state != "ok" {
+        return Ok((state, summary, link, String::new()));
     }
+    let outcome = out["outcome"].as_str().unwrap_or_default().to_string();
+    set_result(sh, log_id, &outcome, result_fields(&out));
+    // An unknown outcome waits for the user, who decides.
+    let wait = st.outcome(&outcome).is_none_or(|o| o.wait);
+    Ok((if wait { "waits" } else { "ok" }, summary, link, outcome))
 }
 
 /// Runs a stage by hand from the ticket panel, in the background.
@@ -384,12 +336,10 @@ pub fn run_by_hand(sh: &S, board: &str, key: &str, stage_id: &str) -> Result<()>
     let b = sh.board(board);
     let st = b.stage(stage_id).ok_or_else(|| anyhow!("The stage is gone. It may have been deleted in Settings → Stages."))?;
     let action = format!("{}{}", step::STAGE, st.id);
-    if sh.action_runs.lock().unwrap().iter().any(|r| r.key == key && r.action == action && r.state == "running") {
+    if actions::is_running(sh, key, &action) {
         bail!("{} is still running for {key}.", st.name);
     }
-    let lane_id = engine::ticket_lane(sh, &b.id, key);
-    let name = b.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
-    let mv = Moving { board: b.id.clone(), lane: name.clone(), from: name, by_hand: true };
+    let mv = Moving::by_hand(sh, &b, key);
     let (sh, board, key, stage_id) = (sh.clone(), b.id.clone(), key.to_string(), stage_id.to_string());
     tauri::async_runtime::spawn(async move {
         run(&sh, &board, &key, &stage_id, &mv).await;
@@ -428,13 +378,17 @@ mod tests {
     use super::*;
     use crate::config::Outcome;
 
+    fn claim(key: &str) -> Option<engine::Claim<(String, String)>> {
+        engine::Claim::take(&RUNNING, (key.to_string(), "stage:review".to_string()))
+    }
+
     #[test]
     fn one_run_of_a_stage_per_card() {
-        let a = Running::take("K-1", "stage:review").expect("the first start runs");
-        assert!(Running::take("K-1", "stage:review").is_none(), "a second start at the same time is refused");
-        assert!(Running::take("K-2", "stage:review").is_some(), "another card can run it");
+        let a = claim("K-1").expect("the first start runs");
+        assert!(claim("K-1").is_none(), "a second start at the same time is refused");
+        assert!(claim("K-2").is_some(), "another card can run it");
         drop(a);
-        assert!(Running::take("K-1", "stage:review").is_some());
+        assert!(claim("K-1").is_some());
     }
 
     fn stage() -> Stage {

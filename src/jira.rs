@@ -1,6 +1,7 @@
 //! Jira REST client. Works with Jira Cloud (email + API token, REST v3)
 //! and Jira Data Center / Server (personal access token, REST v2).
 
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde::Serialize;
@@ -236,7 +237,7 @@ impl Jira {
                 let v = self
                     .send(self.http.get(self.api("search/jql")).query(&q))
                     .await?;
-                for i in v["issues"].as_array().into_iter().flatten() {
+                for i in json_list(&v["issues"]) {
                     out.push(self.ticket(i));
                 }
                 next = v["nextPageToken"].as_str().map(String::from);
@@ -290,10 +291,7 @@ impl Jira {
                     .query(&[("orderBy", "-created"), ("maxResults", &max.to_string())]),
             )
             .await?;
-        let mut list: Vec<Comment> = v["comments"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let mut list: Vec<Comment> = json_list(&v["comments"])
             .map(|c| comment_of(c, None))
             .collect();
         // Some servers ignore orderBy. Keep the newest `max`, oldest first.
@@ -308,10 +306,7 @@ impl Jira {
         let v = self
             .send(self.http.get(self.api(&format!("issue/{key}/transitions"))))
             .await?;
-        Ok(v["transitions"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        Ok(json_list(&v["transitions"])
             .map(|t| Transition {
                 id: s(&t["id"]),
                 name: s(&t["name"]),
@@ -399,10 +394,7 @@ impl Jira {
             )
             .await?;
         let description = rich_text_marked(&v["fields"]["description"], &attachment_ids(&v["renderedFields"]["description"]));
-        let attachments = v["fields"]["attachment"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let attachments = json_list(&v["fields"]["attachment"])
             .map(attachment_of)
             .collect();
         let mut comments = Vec::new();
@@ -509,7 +501,7 @@ impl Jira {
             }
         } else {
             let v = self.send(self.http.get(self.api("project"))).await?;
-            out.extend(v.as_array().into_iter().flatten().map(project_of));
+            out.extend(json_list(&v).map(project_of));
         }
         out.sort_by_key(|p| p.name.to_lowercase());
         Ok(out)
@@ -600,8 +592,8 @@ impl Jira {
                 .send(self.http.get(self.api(&format!("project/{p}/statuses"))))
                 .await
             {
-                for it in v.as_array().into_iter().flatten() {
-                    for st in it["statuses"].as_array().into_iter().flatten() {
+                for it in json_list(&v) {
+                    for st in json_list(&it["statuses"]) {
                         out.push(StatusInfo {
                             name: s(&st["name"]),
                             category: s(&st["statusCategory"]["key"]),
@@ -612,7 +604,7 @@ impl Jira {
         }
         if out.is_empty() {
             let v = self.send(self.http.get(self.api("status"))).await?;
-            for st in v.as_array().into_iter().flatten() {
+            for st in json_list(&v) {
                 out.push(StatusInfo {
                     name: s(&st["name"]),
                     category: s(&st["statusCategory"]["key"]),
@@ -637,16 +629,10 @@ impl Jira {
             priority: s(&f["priority"]["name"]),
             project_key: s(&f["project"]["key"]),
             project_name: s(&f["project"]["name"]),
-            labels: f["labels"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            labels: json_list(&f["labels"])
                 .filter_map(|l| l.as_str().map(String::from))
                 .collect(),
-            components: f["components"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            components: json_list(&f["components"])
                 .map(|c| s(&c["name"]))
                 .filter(|n| !n.is_empty())
                 .collect(),
@@ -779,10 +765,7 @@ pub fn normalize_site(site: &str) -> Result<String> {
 }
 
 fn jira_error_text(v: &Value) -> String {
-    let mut parts: Vec<String> = v["errorMessages"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut parts: Vec<String> = json_list(&v["errorMessages"])
         .filter_map(|m| m.as_str().map(String::from))
         .collect();
     if let Some(obj) = v["errors"].as_object() {
@@ -1020,10 +1003,7 @@ fn create_screen(list: &[Value]) -> CreateScreen {
             continue;
         }
         screen.on_screen.push(id.clone());
-        let options: Vec<FieldOption> = f["allowedValues"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let options: Vec<FieldOption> = json_list(&f["allowedValues"])
             .map(|o| FieldOption {
                 id: s(&o["id"]),
                 name: if o["value"].is_string() { s(&o["value"]) } else { s(&o["name"]) },

@@ -8,7 +8,9 @@ use crate::boardfile::{self, Imported, Note};
 use crate::config::{Board, Config};
 use crate::engine::S;
 use crate::jira::StatusInfo;
+use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
+use crate::store::json_list;
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -170,13 +172,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
     let mut target = if change {
         TurnTarget::Send { thread_id: d.thread_id.clone() }
     } else {
-        TurnTarget::Start {
-            project_id: sh.t3.no_project_id()?,
-            title: format!("New board: {}", head(text, 60)),
-            harness,
-            worktree_base: String::new(),
-            branch: String::new(),
-        }
+        TurnTarget::scratch(sh.t3.no_project_id()?, format!("New board: {}", head(text, 60)), harness)
     };
     let mut thread_id = d.thread_id.clone();
     for attempt in 1..=TRIES {
@@ -185,8 +181,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
             thread_id = res.thread_id.clone();
         }
         if res.exit_code != 0 {
-            let why = if res.error.trim().is_empty() { res.reply.trim().to_string() } else { res.error.trim().to_string() };
-            bail!("The agent did not finish: {}", head(&why, 400));
+            bail!("The agent did not finish: {}", head(&res.why(""), 400));
         }
         let out = res.output.ok_or_else(|| anyhow!("The agent gave no board."))?;
         let file = out["board"].as_str().unwrap_or_default().trim().to_string();
@@ -320,9 +315,7 @@ fn quoted(list: &[&str]) -> String {
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
+    json_list(v)
         .filter_map(|x| x.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -338,17 +331,11 @@ fn head(s: &str, n: usize) -> String {
 }
 
 fn schema() -> Value {
-    let s = |d: &str| json!({ "type": "string", "description": d });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["board", "summary", "assumptions"],
-        "properties": {
-            "board": s("The whole board file as JSON text."),
-            "summary": s("Two or three sentences for the user: the lanes and what happens in them."),
-            "assumptions": { "type": "array", "items": s("A choice that the description did not make, in one short sentence.") }
-        }
-    })
+    object(&[
+        ("board", text("The whole board file as JSON text.")),
+        ("summary", text("Two or three sentences for the user: the lanes and what happens in them.")),
+        ("assumptions", json!({ "type": "array", "items": text("A choice that the description did not make, in one short sentence.") })),
+    ])
 }
 
 #[cfg(test)]

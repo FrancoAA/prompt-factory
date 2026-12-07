@@ -16,7 +16,9 @@
 
 use crate::config::{Config, Harness, app_data_dir, write_atomic};
 use crate::engine::{Phase, Run, S};
+use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -142,7 +144,8 @@ pub fn archive(run: &Run) {
     }
 }
 
-fn head_chars(s: &str, n: usize) -> String {
+/// The first `n` characters, and "…" when the text is longer.
+pub(crate) fn head_chars(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         return s.to_string();
     }
@@ -648,7 +651,7 @@ fn parse_claude(text: &str) -> Parsed {
         match e["type"].as_str().unwrap_or_default() {
             "assistant" => {
                 let m = &e["message"];
-                for b in m["content"].as_array().into_iter().flatten() {
+                for b in json_list(&m["content"]) {
                     if b["type"] == "tool_use" {
                         let tool = b["name"].as_str().unwrap_or_default().to_string();
                         let what = what_of(&tool, &b["input"]);
@@ -670,7 +673,7 @@ fn parse_claude(text: &str) -> Parsed {
                 if let Some(s) = c.as_str() {
                     p.prompt_chars += s.len() as u64;
                 }
-                for b in c.as_array().into_iter().flatten() {
+                for b in json_list(c) {
                     if b["type"] == "tool_result" {
                         let id = b["tool_use_id"].as_str().unwrap_or_default();
                         let (tool, what) = calls.get(id).cloned().unwrap_or_else(|| ("Tool".into(), String::new()));
@@ -728,7 +731,7 @@ fn parse_codex(text: &str) -> Parsed {
                 p.results.push((at, tool, what, len));
             }
             ("response_item", "message") => {
-                let len: u64 = pl["content"].as_array().into_iter().flatten().map(|c| c["text"].as_str().map(|t| t.len() as u64).unwrap_or(0)).sum();
+                let len: u64 = json_list(&pl["content"]).map(|c| c["text"].as_str().map(|t| t.len() as u64).unwrap_or(0)).sum();
                 if pl["role"] == "user" {
                     p.prompt_chars += len;
                 } else {
@@ -1202,13 +1205,9 @@ fn current_value(cfg: &Config, g: &Suggestion) -> String {
 
 /// Starts the Optimize agent for a task ("task:<KEY>@<started>") or a period ("period:<days>").
 pub fn opt_start(sh: &S, scope: String) -> Result<OptStore> {
-    {
-        let mut running = RUNNING.lock().unwrap();
-        if running.contains(&scope) {
-            bail!("The Optimize agent already works on this.");
-        }
-        running.push(scope.clone());
-    }
+    let Some(claim) = crate::engine::Claim::take(&RUNNING, scope.clone()) else {
+        bail!("The Optimize agent already works on this.");
+    };
     let cfg = sh.config();
     let harness = cfg.agents.implement.clone();
     let agent = if harness.model.is_empty() { "the default model".to_string() } else { harness.model.clone() };
@@ -1228,7 +1227,7 @@ pub fn opt_start(sh: &S, scope: String) -> Result<OptStore> {
     tauri::async_runtime::spawn(async move {
         let res = opt_run(&sh2, &scope, harness).await;
         let board = scope_board(&sh2, &scope);
-        RUNNING.lock().unwrap().retain(|s| s != &scope);
+        drop(claim);
         opt_update(|s| {
             let r = s.results.entry(scope.clone()).or_default();
             r.finished = chrono::Utc::now().to_rfc3339();
@@ -1263,17 +1262,10 @@ async fn opt_run(sh: &S, scope: &str, harness: Harness) -> Result<OptOut> {
         .await
         .map_err(|e| anyhow!("{e}"))??;
     let project_id = sh.t3.no_project_id()?;
-    let target = TurnTarget::Start {
-        project_id,
-        title,
-        harness,
-        worktree_base: String::new(),
-        branch: String::new(),
-    };
+    let target = TurnTarget::scratch(project_id, title, harness);
     let res = sh.t3.run_turn(&target, &message, &opt_schema()).await?;
     if res.exit_code != 0 {
-        let why = if res.error.trim().is_empty() { res.reply.trim().to_string() } else { res.error.trim().to_string() };
-        bail!("The Optimize agent did not finish: {}", head_chars(&why, 400));
+        bail!("The Optimize agent did not finish: {}", head_chars(&res.why(""), 400));
     }
     let out = res.output.ok_or_else(|| anyhow!("The Optimize agent gave no result."))?;
     let link = if res.thread_id.is_empty() {
@@ -1296,49 +1288,30 @@ async fn opt_run(sh: &S, scope: &str, harness: Harness) -> Result<OptOut> {
 }
 
 fn opt_schema() -> Value {
-    let s = |d: &str| json!({ "type": "string", "description": d });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["summary", "findings", "suggestions"],
-        "properties": {
-            "summary": s("Two or three sentences: where the tokens went, and the most important fix."),
-            "findings": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["title", "cost", "text", "evidence", "fixes"],
-                    "properties": {
-                        "title": s("One short sentence: the cause."),
-                        "cost": s("What it cost, short: \"≈ 4.8M cache reads\", \"1 QA round\"."),
-                        "text": s("What happened and why it costs tokens. 1 to 3 sentences."),
-                        "evidence": { "type": "array", "items": s("A fact from the digest or the log, with request numbers or file paths.") },
-                        "fixes": { "type": "array", "items": s("The id of a suggestion that fixes it.") }
-                    }
-                }
-            },
-            "suggestions": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["id", "kind", "target", "title", "effect", "text", "model", "value", "on"],
-                    "properties": {
-                        "id": s("A short id: s1, s2, …"),
-                        "kind": { "type": "string", "enum": ["prompt", "model", "rounds", "review", "advice"] },
-                        "target": { "type": "string", "enum": ["implement", "qa", "coordinator", "reviewer", ""] },
-                        "title": s("What to change, one short sentence."),
-                        "effect": s("The expected effect, short."),
-                        "text": s("kind prompt: the FULL new template, with all its placeholders. kind advice: what the user must do. Else empty."),
-                        "model": s("kind model: the new model id. Else empty."),
-                        "value": { "type": "integer", "description": "kind rounds: the new number of QA rounds. Else 0." },
-                        "on": { "type": "boolean", "description": "kind review: turn the finding review on or off. Else false." }
-                    }
-                }
-            }
-        }
-    })
+    let list = |items: Value| json!({ "type": "array", "items": items });
+    let finding = object(&[
+        ("title", text("One short sentence: the cause.")),
+        ("cost", text("What it cost, short: \"≈ 4.8M cache reads\", \"1 QA round\".")),
+        ("text", text("What happened and why it costs tokens. 1 to 3 sentences.")),
+        ("evidence", list(text("A fact from the digest or the log, with request numbers or file paths."))),
+        ("fixes", list(text("The id of a suggestion that fixes it."))),
+    ]);
+    let suggestion = object(&[
+        ("id", text("A short id: s1, s2, …")),
+        ("kind", json!({ "type": "string", "enum": ["prompt", "model", "rounds", "review", "advice"] })),
+        ("target", json!({ "type": "string", "enum": ["implement", "qa", "coordinator", "reviewer", ""] })),
+        ("title", text("What to change, one short sentence.")),
+        ("effect", text("The expected effect, short.")),
+        ("text", text("kind prompt: the FULL new template, with all its placeholders. kind advice: what the user must do. Else empty.")),
+        ("model", text("kind model: the new model id. Else empty.")),
+        ("value", json!({ "type": "integer", "description": "kind rounds: the new number of QA rounds. Else 0." })),
+        ("on", json!({ "type": "boolean", "description": "kind review: turn the finding review on or off. Else false." })),
+    ]);
+    object(&[
+        ("summary", text("Two or three sentences: where the tokens went, and the most important fix.")),
+        ("findings", list(finding)),
+        ("suggestions", list(suggestion)),
+    ])
 }
 
 /// The message for the Optimize agent: the digest, the settings, and the log paths.

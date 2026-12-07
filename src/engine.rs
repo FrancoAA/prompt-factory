@@ -2,11 +2,12 @@
 //! or back to the implementation agent with the QA findings.
 
 use crate::actions::{self, ActionRun, now};
-use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
+use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
 use crate::jira::{Jira, Me, Ticket, Transition};
 use crate::prompts;
 use crate::t3::{T3, ThreadState, TurnResult, TurnTarget};
+use crate::store::{json_list, save_json};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -290,6 +291,13 @@ impl Run {
             Agent::Qa => &mut self.qa_thread,
         }
     }
+    /// The branch with the developer's commits: the thread's branch, else the run's.
+    pub(crate) fn work_branch(&self) -> String {
+        match self.impl_thread.as_ref().filter(|t| !t.branch.is_empty()) {
+            Some(t) => t.branch.clone(),
+            None => self.branch.clone(),
+        }
+    }
     /// The agent whose thread is active in the current phase.
     fn active_agent(&self) -> Option<Agent> {
         match self.phase {
@@ -510,10 +518,7 @@ fn added_card_is_old(t: &Ticket, b: &Board) -> bool {
 }
 
 fn save_added(added: &BTreeMap<String, Vec<String>>) {
-    let _ = std::fs::create_dir_all(app_data_dir());
-    if let Ok(text) = serde_json::to_string_pretty(added) {
-        let _ = write_atomic(&added_path(), text.as_bytes());
-    }
+    save_json(&added_path(), added);
 }
 
 fn runs_path() -> std::path::PathBuf {
@@ -544,11 +549,8 @@ impl Shared {
         }
         if changed {
             // Both files at once, so the runs and the holds agree after a restart.
-            for (path, text) in [(holds_path(), serde_json::to_string_pretty(&holds)), (runs_path(), serde_json::to_string_pretty(&runs))] {
-                if let Ok(text) = text {
-                    let _ = write_atomic(&path, text.as_bytes());
-                }
-            }
+            save_json(&holds_path(), &holds);
+            save_json(&runs_path(), &runs);
         }
         // A push that was in progress when the app stopped has no waiter now.
         for r in runs.values_mut() {
@@ -718,24 +720,22 @@ impl Shared {
             None => holds.remove(&k).is_some(),
         };
         if changed {
-            let _ = std::fs::create_dir_all(app_data_dir());
-            if let Ok(text) = serde_json::to_string_pretty(&*holds) {
-                let _ = write_atomic(&holds_path(), text.as_bytes());
-            }
+            save_json(&holds_path(), &*holds);
         }
     }
 
     pub fn save_runs(&self) {
         // Write while the lock is held: else a save with an older copy can end last.
-        let runs = self.runs.lock().unwrap();
-        let _ = std::fs::create_dir_all(app_data_dir());
-        if let Ok(text) = serde_json::to_string_pretty(&*runs) {
-            let _ = write_atomic(&runs_path(), text.as_bytes());
-        }
+        save_json(&runs_path(), &*self.runs.lock().unwrap());
     }
 
     pub fn get_run(&self, key: &str) -> Option<Run> {
         self.runs.lock().unwrap().get(key).cloned()
+    }
+
+    /// The ticket's run. Else the error "No agent run for KEY."
+    fn run_of(&self, key: &str) -> Result<Run> {
+        self.get_run(key).ok_or_else(|| anyhow!("No agent run for {key}."))
     }
 
     /// Changes a run, saves all runs, and tells the UI.
@@ -756,6 +756,18 @@ impl Shared {
             self.emit();
         }
         out
+    }
+
+    /// Adds an event to the run's timeline (see `update`).
+    pub fn event(&self, key: &str, kind: &str, text: impl Into<String>) {
+        self.update(key, |r| {
+            r.event(kind, text);
+        });
+    }
+
+    /// Adds an event with a detail text to the run's timeline.
+    pub fn event_detail(&self, key: &str, kind: &str, text: impl Into<String>, detail: String) {
+        self.update(key, |r| r.event(kind, text).detail = detail);
     }
 
     pub fn insert_run(&self, run: Run) {
@@ -963,9 +975,7 @@ fn prune_holds(sh: &S) {
                 sh.set_hold(board, key, None);
                 let lane = lane_name(b, &lane_for(t, b));
                 if sh.board_of(key) == b.id {
-                    sh.update(key, |r| {
-                        r.event("jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
-                    });
+                    sh.event(key, "jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
                 }
             }
             // Gone from the board. "Sync off" is the user's choice: it stays,
@@ -1616,9 +1626,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
                     let run = sh.get_run(&key);
                     let open = run.as_ref().is_some_and(|r| r.mr.as_ref().is_some_and(|m| m.state == "opened"));
                     if run.as_ref().is_some_and(|r| r.no_change) {
-                        sh.update(&key, |r| {
-                            r.event("info", "No merge request: the agent changed nothing");
-                        });
+                        sh.event(&key, "info", "No merge request: the agent changed nothing");
                     } else if run.is_some() && !sh.is_live(&key) && !open {
                         request_mr(&sh, &key).await;
                     }
@@ -1772,22 +1780,28 @@ pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
 /// viewers) could both pass the "already at work" check without it.
 static STARTING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-struct Starting(String);
+/// A claim on a key in a list: one claim of a key at a time. The key leaves
+/// the list when the claim drops.
+pub(crate) struct Claim<K: PartialEq + Clone + 'static> {
+    list: &'static Mutex<Vec<K>>,
+    key: K,
+}
 
-impl Starting {
-    fn take(key: &str) -> Option<Starting> {
-        let mut list = STARTING.lock().unwrap();
-        if list.iter().any(|k| k == key) {
+impl<K: PartialEq + Clone + 'static> Claim<K> {
+    /// None when the key has a claim already.
+    pub(crate) fn take(list: &'static Mutex<Vec<K>>, key: K) -> Option<Self> {
+        let mut keys = list.lock().unwrap();
+        if keys.contains(&key) {
             return None;
         }
-        list.push(key.to_string());
-        Some(Starting(key.to_string()))
+        keys.push(key.clone());
+        Some(Claim { list, key })
     }
 }
 
-impl Drop for Starting {
+impl<K: PartialEq + Clone + 'static> Drop for Claim<K> {
     fn drop(&mut self) {
-        STARTING.lock().unwrap().retain(|k| *k != self.0);
+        self.list.lock().unwrap().retain(|k| *k != self.key);
     }
 }
 
@@ -1797,7 +1811,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         _ => sh.board_of(&req.key),
     };
     // Kept until the start ends; then the run exists, and the check below sees it.
-    let _starting = Starting::take(&req.key).ok_or_else(|| anyhow!("{} has an agent that starts now.", req.key))?;
+    let _starting = Claim::take(&STARTING, req.key.clone()).ok_or_else(|| anyhow!("{} has an agent that starts now.", req.key))?;
     if let Some(r) = sh.get_run(&req.key) {
         let there = if r.board == board { String::new() } else { format!(" on the board {}", sh.board(&r.board).name) };
         if matches!(r.phase, Phase::Implementing | Phase::Qa) || sh.is_live(&req.key) {
@@ -1856,6 +1870,19 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         .map(|t| (t.project_key.clone(), t.project_name.clone()))
         .unwrap_or_default();
 
+    // The run's fields that do not depend on where the agent works.
+    let new_run = |project_id: String, branch: &str| Run {
+        key: req.key.clone(),
+        summary: summary.clone(),
+        project_id,
+        branch: branch.to_string(),
+        implement: req.implement.clone(),
+        qa: req.qa.clone(),
+        qa_enabled: req.qa_enabled,
+        mr_early: req.mr_early,
+        board: board.clone(),
+        ..Default::default()
+    };
     let (run, target, prompt) = if let Some(env_id) = env_id {
         // The work runs in a linked T3 environment. A coordinator thread here
         // starts the agent there and relays its result.
@@ -1875,54 +1902,22 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         };
         let no_project = sh.t3.no_project_id()?;
         let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: no_project.clone(),
-            branch: wanted.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
             auto_repo: true,
             environment_id: env.id.clone(),
             environment_label: label.clone(),
             coordinator: coordinator.clone(),
-            ..Default::default()
+            ..new_run(no_project.clone(), &wanted)
         };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started on {label} · {}",
-                sh.t3.harness_label(&req.implement, &env.id)
-            ),
-        )
-        .detail = format!("The agent finds the repository on {label} · branch {wanted}");
+        run.event("start", format!("Implementation agent started on {label} · {}", sh.t3.harness_label(&req.implement, &env.id)))
+            .detail = format!("The agent finds the repository on {label} · branch {wanted}");
         let message = format!(
             "{}{}",
             req.prompt.trim_end(),
             prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
         );
-        let prompt = prompts::remote_implement(
-            &prompts::Remote {
-                env_id: &env.id,
-                env_label: &label,
-                key: &req.key,
-                title: &title,
-                harness: &req.implement,
-            },
-            &pkey,
-            &pname,
-            &wanted,
-            &message,
-        );
-        let target = TurnTarget::Start {
-            project_id: no_project,
-            title: format!("{title} · via {label}"),
-            harness: coordinator,
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (run, target, prompt)
+        let remote = prompts::Remote { env_id: &env.id, env_label: &label, key: &req.key, title: &title, harness: &req.implement };
+        let prompt = prompts::remote_implement(&remote, &pkey, &pname, &wanted, &message);
+        (run, TurnTarget::scratch(no_project, format!("{title} · via {label}"), coordinator), prompt)
     } else if let Some(id) = pinned {
         // The user chose the repository: T3 makes the worktree.
         let project = sh
@@ -1946,30 +1941,13 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             let _ = cfg.save();
         }
         let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: project.id.clone(),
             project_title: project.title.clone(),
             project_root: project.root.clone(),
             base_branch: req.base_branch.clone(),
-            branch: branch.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
-            ..Default::default()
+            ..new_run(project.id.clone(), &branch)
         };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started · {}",
-                sh.t3.harness_label(&req.implement, "")
-            ),
-        )
-        .detail = format!(
-            "{} · branch {branch} from {}",
-            project.title, req.base_branch
-        );
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+            .detail = format!("{} · branch {branch} from {}", project.title, req.base_branch);
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
@@ -1991,50 +1969,18 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             cfg.last_project_id = Some(String::new());
             let _ = cfg.save();
         }
-        let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: no_project.clone(),
-            branch: wanted.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
-            auto_repo: true,
-            ..Default::default()
-        };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started · {}",
-                sh.t3.harness_label(&req.implement, "")
-            ),
-        )
-        .detail = format!("The agent finds the repository · branch {wanted}");
+        let mut run = Run { auto_repo: true, ..new_run(no_project.clone(), &wanted) };
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+            .detail = format!("The agent finds the repository · branch {wanted}");
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
             prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution)
         );
-        let target = TurnTarget::Start {
-            project_id: no_project,
-            title,
-            harness: req.implement.clone(),
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (run, target, prompt)
+        (run, TurnTarget::scratch(no_project, title, req.implement.clone()), prompt)
     };
-    let mut run = run;
-    run.board = board.clone();
     sh.insert_run(run);
-    spawn_turn(
-        sh.clone(),
-        req.key.clone(),
-        Agent::Implement,
-        target,
-        prompt,
-    );
+    spawn_turn(sh.clone(), req.key.clone(), Agent::Implement, target, prompt);
 
     let sh2 = sh.clone();
     let key = req.key.clone();
@@ -2051,14 +1997,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
 
 fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: String) {
     sh.live.lock().unwrap().insert(key.clone());
-    let pending = Pending {
-        agent,
-        title: match &target {
-            TurnTarget::Start { title, .. } => title.clone(),
-            TurnTarget::Send { .. } => String::new(),
-        },
-        started_at: now(),
-    };
+    let pending = Pending { agent, title: target.title(), started_at: now() };
     sh.update(&key, |r| {
         r.pending = Some(pending.clone());
         r.pending_requests = 0;
@@ -2078,49 +2017,25 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
     {
         let (sh2, key2, project_id, title) =
             (sh.clone(), key.clone(), project_id.clone(), title.clone());
-        let started = chrono::Utc::now() - chrono::Duration::seconds(90);
         tauri::async_runtime::spawn(async move {
-            for _ in 0..60 {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                let known = sh2
-                    .get_run(&key2)
-                    .and_then(|r| r.thread(agent).map(|t| !t.id.is_empty()))
-                    .unwrap_or(true);
-                if known || !sh2.is_live(&key2) {
-                    return;
-                }
-                let Ok(list) = sh2.t3.thread_list(&project_id).await else {
-                    continue;
-                };
-                let found = list.into_iter().find(|t| {
-                    t.title == title
-                        && chrono::DateTime::parse_from_rfc3339(&t.created_at)
-                            .map(|d| d >= started)
-                            .unwrap_or(true)
-                });
-                if let Some(t) = found {
-                    let state = sh2.t3.thread_show(&t.id).await.ok();
-                    sh2.update(&key2, |r| {
-                        let slot = r.thread_mut(agent);
-                        if slot.as_ref().map(|x| x.id.is_empty()).unwrap_or(true) {
-                            *slot = Some(ThreadRef {
-                                id: t.id.clone(),
-                                title: t.title.clone(),
-                                link: t.link.clone(),
-                                branch: state
-                                    .as_ref()
-                                    .map(|s| s.branch.clone())
-                                    .unwrap_or_default(),
-                                worktree_path: state
-                                    .as_ref()
-                                    .map(|s| s.worktree_path.clone())
-                                    .unwrap_or_default(),
-                            });
-                        }
+            let known = || {
+                let run = sh2.get_run(&key2);
+                run.and_then(|r| r.thread(agent).map(|t| !t.id.is_empty())).unwrap_or(true) || !sh2.is_live(&key2)
+            };
+            let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 60, known).await else { return };
+            let state = sh2.t3.thread_show(&t.id).await.ok();
+            sh2.update(&key2, |r| {
+                let slot = r.thread_mut(agent);
+                if slot.as_ref().map(|x| x.id.is_empty()).unwrap_or(true) {
+                    *slot = Some(ThreadRef {
+                        id: t.id.clone(),
+                        title: t.title.clone(),
+                        link: t.link.clone(),
+                        branch: state.as_ref().map(|s| s.branch.clone()).unwrap_or_default(),
+                        worktree_path: state.as_ref().map(|s| s.worktree_path.clone()).unwrap_or_default(),
                     });
-                    return;
                 }
-            }
+            });
         });
     }
 
@@ -2203,18 +2118,13 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
                 r.waiting_on = agent;
                 r.question = q.clone();
                 r.set_phase(Phase::NeedsInput);
-                let who = if agent == Agent::Qa {
-                    "QA agent"
-                } else {
-                    "Agent"
-                };
                 // The same state names as the board (DESIGN.md → State names).
                 let text = if r.pending_requests > 0 {
-                    "Waits for approval in T3 Code".to_string()
-                } else if who == "QA agent" {
-                    "QA agent waits for your answer".to_string()
+                    "Waits for approval in T3 Code"
+                } else if agent == Agent::Qa {
+                    "QA agent waits for your answer"
                 } else {
-                    "Waits for your answer".to_string()
+                    "Waits for your answer"
                 };
                 r.event("question", text).detail = q;
             });
@@ -2258,9 +2168,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
                 })
                 .unwrap_or(99);
             if tries <= 3 {
-                sh.update(key, |r| {
-                    r.event("info", "The coordinator stopped early. Prompt Factory asks it for the result");
-                });
+                sh.event(key, "info", "The coordinator stopped early. Prompt Factory asks it for the result");
                 let _ = recover(sh, key, agent);
             } else {
                 sh.update(key, |r| {
@@ -2292,10 +2200,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
             }
         });
         // The thread there links its merge requests; the coordinator copies them.
-        let prs: Vec<crate::t3::ThreadPr> = out["remote_merge_requests"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let prs: Vec<crate::t3::ThreadPr> = json_list(&out["remote_merge_requests"])
             .map(|p| crate::t3::ThreadPr {
                 host: String::new(),
                 repository: str_field(p, "repository"),
@@ -2437,7 +2342,7 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
         // The developer's reply to each finding of the last round.
         let mut disputed = 0;
-        for item in out["replies"].as_array().into_iter().flatten() {
+        for item in json_list(&out["replies"]) {
             let n = item["finding"].as_u64().unwrap_or(0) as usize;
             let Some(f) = n.checked_sub(1).and_then(|i| r.finding_info.get_mut(i)) else { continue };
             let reason = item["reason"].as_str().unwrap_or_default().trim();
@@ -2561,19 +2466,13 @@ pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
 }
 
 async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
     let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let impl_thread = run.impl_thread.clone().unwrap_or_default();
-    let impl_branch = if impl_thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        impl_thread.branch.clone()
-    };
+    let impl_branch = run.work_branch();
     if run.is_remote() && run.remote_project_id.is_empty() {
         bail!(
             "The coordinator did not report the project on {}, so QA cannot start. Ask the agent for its result.",
@@ -2590,12 +2489,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     } else {
         run.base_branch.clone()
     };
-    // Runs from before findings had proof: only the texts.
-    let previous: Vec<prompts::Finding> = if run.finding_info.is_empty() {
-        run.findings.iter().map(|t| prompts::Finding { text: t.clone(), ..Default::default() }).collect()
-    } else {
-        run.finding_info.clone()
-    };
+    let previous = run_findings(&run);
     let ctx = prompts::QaContext {
         ticket: &ticket,
         comments: &comments,
@@ -2683,10 +2577,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
     };
     let commit = str_field(out, "reviewed_commit");
-    let found: Vec<prompts::Finding> = out["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let found: Vec<prompts::Finding> = json_list(&out["findings"])
         .filter_map(prompts::Finding::from_json)
         .collect();
     let board = sh.board_of(key);
@@ -2841,9 +2732,7 @@ async fn review_findings(
         None => sh.jira().ok()?.issue(key).await.ok()?,
     };
     let fail = |why: String| {
-        sh.update(key, |r| {
-            r.event("error", "The finding reviewer failed, so every finding goes back").detail = why;
-        });
+        sh.event_detail(key, "error", "The finding reviewer failed, so every finding goes back", why);
         None
     };
     let project_id = match sh.t3.no_project_id() {
@@ -2851,16 +2740,8 @@ async fn review_findings(
         Err(e) => return fail(e.to_string()),
     };
     let label = sh.t3.harness_label(&cfg.agents.reviewer, "");
-    sh.update(key, |r| {
-        r.event("info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
-    });
-    let target = TurnTarget::Start {
-        project_id,
-        title: format!("{key} · check QA findings · round {}", run.round),
-        harness: cfg.agents.reviewer.clone(),
-        worktree_base: String::new(),
-        branch: String::new(),
-    };
+    sh.event(key, "info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
+    let target = TurnTarget::scratch(project_id, format!("{key} · check QA findings · round {}", run.round), cfg.agents.reviewer.clone());
     let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
     sh.live.lock().unwrap().insert(key.to_string());
     let res = sh.t3.run_turn(&target, &msg, &prompts::review_schema()).await;
@@ -2870,12 +2751,9 @@ async fn review_findings(
         Err(e) => return fail(e.to_string()),
     };
     let Some(out) = res.output else {
-        return fail([res.error.trim(), res.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("no answer").to_string());
+        return fail(res.why("no answer"));
     };
-    let map: BTreeMap<usize, (String, String)> = out["decisions"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let map: BTreeMap<usize, (String, String)> = json_list(&out["decisions"])
         .filter_map(|d| {
             let n = d["finding"].as_u64()? as usize;
             let decision = d["decision"].as_str()?.to_string();
@@ -2935,12 +2813,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     };
     if sh.jira().is_ok() || sh.is_local(key) {
         let impl_link = run.impl_thread.as_ref().map(|t| t.link.clone()).unwrap_or_default();
-        let branch = run
-            .impl_thread
-            .as_ref()
-            .map(|t| t.branch.clone())
-            .filter(|b| !b.is_empty())
-            .unwrap_or(run.branch.clone());
+        let branch = run.work_branch();
         let text = if by_user && run.no_change {
             prompts::jira_no_change_comment(cfg.git.attribution, &run.impl_summary, &impl_link)
         } else if by_user {
@@ -2950,9 +2823,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
         };
         if let Err(e) = add_note(sh, key, &text).await {
-            sh.update(key, |r| {
-                r.event("error", "Could not add the Jira comment").detail = e.to_string();
-            });
+            sh.event_detail(key, "error", "Could not add the Jira comment", e.to_string());
         }
     }
     after_steps(sh, &b.id, key, &lane.id, &from);
@@ -2961,9 +2832,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
 /// The user says the ticket is done: no more QA rounds. Open findings stay
 /// on the run as notes.
 pub async fn mark_done(sh: &S, key: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is at work on {key}. Wait until it stops, then mark the ticket done.");
     }
@@ -2986,14 +2855,14 @@ async fn mark_mr_ready(sh: &S, key: &str) {
     };
     let Ok(gl) = sh.gitlab() else { return };
     match gl.mark_ready(&mr).await {
-        Ok(m) => sh.update(key, |r| {
-            r.event("pr", format!("Merge request !{} is ready for review", m.iid)).detail = m.web_url.clone();
-            r.mr = Some(m);
-        }),
-        Err(e) => sh.update(key, |r| {
-            r.event("error", "Could not mark the merge request ready").detail = e.to_string();
-        }),
-    };
+        Ok(m) => {
+            sh.update(key, |r| {
+                r.event("pr", format!("Merge request !{} is ready for review", m.iid)).detail = m.web_url.clone();
+                r.mr = Some(m);
+            });
+        }
+        Err(e) => sh.event_detail(key, "error", "Could not mark the merge request ready", e.to_string()),
+    }
 }
 
 /// The run's open findings with their proof. Older runs keep only the texts.
@@ -3016,9 +2885,7 @@ fn dismissed_note(f: &prompts::Finding) -> String {
 /// (`reason` is None). A dismissed finding does not go back to the developer,
 /// and QA must not report it again.
 pub fn dismiss_finding(sh: &S, key: &str, index: usize, reason: Option<String>) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if run.phase != Phase::NeedsYou {
         bail!("You can dismiss a finding only when QA failed and the ticket waits for you.");
     }
@@ -3057,11 +2924,7 @@ async fn send_back_in(sh: &S, key: &str, lane: &str) {
         return;
     };
     let next = run.round + 1;
-    let branch = if thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        thread.branch.clone()
-    };
+    let branch = run.work_branch();
     // The findings that the user dismissed stay out. They go last, so that
     // the developer's numbers (1..n of the kept ones) match the run's list.
     let (findings, dismissed): (Vec<_>, Vec<_>) = run_findings(&run).into_iter().partition(|f| f.dismissed.is_empty());
@@ -3116,17 +2979,10 @@ async fn request_mr(sh: &S, key: &str) {
         }
     } else if let Some(t) = run.impl_thread.as_ref().filter(|t| !t.id.is_empty()) {
         let res = sh.t3.send_no_wait(&t.id, &prompts::pr_message(key)).await;
-        sh.update(key, |r| match res {
-            Ok(()) => {
-                r.event(
-                    "info",
-                    "Asked the implementation agent to open a pull request",
-                );
-            }
-            Err(e) => {
-                r.event("error", "Could not ask for a pull request").detail = e.to_string();
-            }
-        });
+        match res {
+            Ok(()) => sh.event(key, "info", "Asked the implementation agent to open a pull request"),
+            Err(e) => sh.event_detail(key, "error", "Could not ask for a pull request", e.to_string()),
+        }
     }
 }
 
@@ -3135,9 +2991,7 @@ async fn request_mr(sh: &S, key: &str) {
 /// recorded on the run.
 pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
     let gl = sh.gitlab()?;
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
@@ -3146,9 +3000,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         if run.phase == Phase::Passed {
             mark_mr_ready(sh, key).await;
         } else {
-            sh.update(key, |r| {
-                r.event("info", "The merge request is already open");
-            });
+            sh.event(key, "info", "The merge request is already open");
         }
         return Ok(());
     }
@@ -3157,11 +3009,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         .clone()
         .filter(|t| !t.id.is_empty())
         .ok_or_else(|| anyhow!("The implementation thread is unknown."))?;
-    let branch = if thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        thread.branch.clone()
-    };
+    let branch = run.work_branch();
     sh.live.lock().unwrap().insert(key.to_string());
     sh.update(key, |r| {
         r.mr_step = "pushing".into();
@@ -3274,9 +3122,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 let credit = if sh.config().git.attribution { " (Prompt Factory)" } else { "" };
                 let text = format!("Merge request{credit}: {}", mr.web_url);
                 if let Err(e) = add_note(sh, key, &text).await {
-                    sh.update(key, |r| {
-                        r.event("error", "Could not add the MR link to Jira").detail = e.to_string();
-                    });
+                    sh.event_detail(key, "error", "Could not add the MR link to Jira", e.to_string());
                 }
             }
         }
@@ -3665,9 +3511,7 @@ pub async fn mr_action_at(sh: &S, key: &str, action: &str, who: &str, head: &str
         text
     };
     let url = new.web_url.clone();
-    sh.update(key, |r| {
-        r.event("pr", text).detail = url;
-    });
+    sh.event_detail(key, "pr", text, url);
     store_mr(sh, key, new);
     Ok(())
 }
@@ -3686,9 +3530,7 @@ pub async fn send_answer(sh: &S, key: &str, text: &str, what: &str, detail: &str
     if sh.is_live(key) {
         bail!("The agent is still at work. Wait until it stops, or answer in T3 Code.");
     }
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     let agent = if run.phase == Phase::NeedsInput {
         run.waiting_on
     } else {
@@ -3750,17 +3592,13 @@ pub async fn forward_comment(sh: &S, key: &str, author: &str, text: &str) -> Res
 
 /// Asks the agent to report its result again (after a restart or a failure).
 pub fn recover(sh: &S, key: &str, agent: Agent) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     let thread = run
         .thread(agent)
         .filter(|t| !t.id.is_empty())
         .ok_or_else(|| anyhow!("The agent thread is unknown."))?;
     let thread_id = thread.id.clone();
-    sh.update(key, |r| {
-        r.event("info", "Asked the agent for its result");
-    });
+    sh.event(key, "info", "Asked the agent for its result");
     spawn_turn(
         sh.clone(),
         key.to_string(),
@@ -3772,9 +3610,7 @@ pub fn recover(sh: &S, key: &str, agent: Agent) -> Result<()> {
 }
 
 pub async fn retry(sh: &S, key: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
@@ -4156,9 +3992,7 @@ pub async fn set_jira_status(sh: &S, board: &str, key: &str, transition: &str) -
     sh.jira()?.do_transition(key, transition).await?;
     refresh_ticket(sh, key).await;
     let Some(t) = sh.ticket(key) else { return Ok(()) };
-    sh.update(key, |r| {
-        r.event("jira", format!("Jira: {before} → {} (set by hand)", t.status));
-    });
+    sh.event(key, "jira", format!("Jira: {before} → {} (set by hand)", t.status));
     if unsynced {
         sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced, fits: false }));
     } else if lane_for(&t, &b) == here || here.is_empty() {
@@ -4185,17 +4019,13 @@ pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result
     let here = ticket_lane(sh, &b.id, key);
     if !on {
         sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, unsynced: true, ..Default::default() }));
-        sh.update(key, |r| {
-            r.event("jira", "Status sync off: the card stays where you put it".to_string());
-        });
+        sh.event(key, "jira", "Status sync off: the card stays where you put it".to_string());
         sh.emit();
         return Ok(());
     }
     let Some(h) = sh.hold(&b.id, key) else { return Ok(()) };
     sh.set_hold(&b.id, key, None);
-    sh.update(key, |r| {
-        r.event("jira", "Status sync on".to_string());
-    });
+    sh.event(key, "jira", "Status sync on".to_string());
     if lane_for(&t, &b) == h.lane {
         sh.emit();
         return Ok(());

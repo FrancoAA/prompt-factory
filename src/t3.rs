@@ -3,6 +3,7 @@
 //! which talks to the same running server.
 
 use crate::config::{Harness, provider_display_name};
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -170,34 +171,22 @@ fn store_env_harnesses(env_id: &str, v: &EnvHarnesses) -> Result<()> {
 
 /// Reads the scout's output into the same shape as the local harness list.
 fn parse_scout(out: &Value) -> Vec<HarnessInfo> {
-    let mut list: Vec<HarnessInfo> = out["providers"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut list: Vec<HarnessInfo> = json_list(&out["providers"])
         .filter_map(|p| {
             let id = str_of(&p["instance_id"]).trim().to_string();
             if id.is_empty() {
                 return None;
             }
-            let models: Vec<ModelInfo> = p["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let models: Vec<ModelInfo> = json_list(&p["models"])
                 .filter_map(|m| {
                     let slug = str_of(&m["slug"]).trim().to_string();
                     if slug.is_empty() {
                         return None;
                     }
-                    let options = m["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    let options = json_list(&m["options"])
                         .filter_map(|o| {
                             let oid = str_of(&o["id"]);
-                            let choices: Vec<Choice> = o["values"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
+                            let choices: Vec<Choice> = json_list(&o["values"])
                                 .filter_map(|c| {
                                     let cid = str_of(&c["id"]);
                                     (!cid.is_empty()).then(|| Choice {
@@ -265,10 +254,13 @@ fn option_label(label: &str, id: &str) -> String {
             words.push(ch);
         }
     }
-    let mut c = words.trim().chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
+    capitalize(words.trim())
+}
+
+/// The text with its first letter in upper case.
+pub(crate) fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// A value label as T3 Code shows it: "Extra high" for xhigh, else Title case.
@@ -279,12 +271,7 @@ fn value_label(label: &str, id: &str) -> String {
     }
     match id {
         "xhigh" => "Extra High".into(),
-        _ => {
-            let mut c = id.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        }
+        _ => capitalize(id),
     }
 }
 
@@ -312,8 +299,7 @@ pub fn harness_label_in(infos: &[HarnessInfo], h: &Harness) -> String {
     let mut parts = vec![prov, model];
     if let Some(o) = h.options.iter().find(|o| !o.value.is_empty()) {
         // Same casing as the UI's labels: "Low", not "low".
-        let mut c = o.value.chars();
-        parts.push(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default());
+        parts.push(capitalize(&o.value));
     }
     parts
         .into_iter()
@@ -337,6 +323,21 @@ pub enum TurnTarget {
     },
 }
 
+impl TurnTarget {
+    /// A new thread with no worktree: in "No project" or in a project's folder.
+    pub fn scratch(project_id: String, title: String, harness: Harness) -> Self {
+        TurnTarget::Start { project_id, title, harness, worktree_base: String::new(), branch: String::new() }
+    }
+
+    /// The title of a new thread. Empty for a message to a thread.
+    pub fn title(&self) -> String {
+        match self {
+            TurnTarget::Start { title, .. } => title.clone(),
+            TurnTarget::Send { .. } => String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TurnResult {
     /// 0 = finished, 1 = the run failed, 2 = the agent waits for an answer.
@@ -345,6 +346,13 @@ pub struct TurnResult {
     pub reply: String,
     pub error: String,
     pub output: Option<Value>,
+}
+
+impl TurnResult {
+    /// Why the turn gave no result: its error, else its reply, else `fallback`.
+    pub fn why(&self, fallback: &str) -> String {
+        [self.error.trim(), self.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback).to_string()
+    }
 }
 
 /// Debug log of one CLI call. `ok` says if the exit code is a normal one.
@@ -443,6 +451,22 @@ impl T3 {
     /// Runs the CLI with these arguments and returns its output.
     pub async fn cli(&self, args: &[&str]) -> Result<String> {
         self.run(args).await
+    }
+
+    /// Runs the CLI with `input` on stdin and waits until it ends. The caller
+    /// traces the end: only it knows which exit codes are good.
+    async fn run_piped<A: AsRef<str> + AsRef<std::ffi::OsStr>>(&self, args: &[A], input: &str) -> Result<std::process::Output> {
+        let mut child = self
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .spawn()
+            .inspect_err(|e| spawn_failed(args, e))
+            .context("Cannot run the T3 Code CLI")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).await?;
+        }
+        Ok(child.wait_with_output().await?)
     }
 
     fn command(&self) -> Command {
@@ -590,12 +614,7 @@ impl T3 {
     /// The T3 Code theme the user picked, so Prompt Factory can wear the same colours.
     /// `file` is the theme file for a custom theme; built-in themes have none.
     pub fn theme(&self) -> Value {
-        let read = |path: PathBuf| -> Value {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null)
-        };
+        let read = read_json;
         let settings = read(self.userdata().join("settings.json"));
         let client = read(self.userdata().join("client-settings.json"));
         let id = settings["defaultTheme"].as_str().unwrap_or("").to_string();
@@ -614,12 +633,7 @@ impl T3 {
 
     /// Lists provider instances and models from T3 Code's model manifest and settings.
     pub fn harnesses(&self) -> Vec<HarnessInfo> {
-        let read = |name: &str| -> Value {
-            std::fs::read_to_string(self.userdata().join(name))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null)
-        };
+        let read = |name: &str| read_json(self.userdata().join(name));
         let manifest = read("model-manifest.json");
         let providers = &manifest["manifest"]["providers"];
         let settings = read("settings.json");
@@ -648,7 +662,7 @@ impl T3 {
             let p = &providers[&driver];
             let profiles = &p["profiles"];
             let mut models = Vec::new();
-            for m in p["models"].as_array().into_iter().flatten() {
+            for m in json_list(&p["models"]) {
                 if m["status"].as_str().is_some_and(|s| s != "current") {
                     continue;
                 }
@@ -658,18 +672,12 @@ impl T3 {
                 }
                 let mut options = Vec::new();
                 if let Some(profile) = m["profile"].as_str() {
-                    for d in profiles[profile]["capabilities"]["optionDescriptors"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    for d in json_list(&profiles[profile]["capabilities"]["optionDescriptors"])
                     {
                         if d["type"].as_str() != Some("select") {
                             continue;
                         }
-                        let choices: Vec<Choice> = d["options"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
+                        let choices: Vec<Choice> = json_list(&d["options"])
                             .map(|o| Choice {
                                 id: o["id"].as_str().unwrap_or_default().into(),
                                 label: o["label"].as_str().unwrap_or_default().into(),
@@ -731,19 +739,14 @@ impl T3 {
         let out = self.run(&["environment", "list", "--json"]).await?;
         let v: Value = serde_json::from_str(out.trim())
             .context("t3 environment list returned bad JSON")?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
+        Ok(json_list(&v)
             .map(|e| Environment {
                 id: str_of(&e["environmentId"]),
                 label: str_of(&e["label"]),
                 status: str_of(&e["status"]),
                 access: str_of(&e["access"]),
                 expires_at: str_of(&e["expiresAt"]),
-                urls: e["urls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                urls: json_list(&e["urls"])
                     .filter_map(|u| u.as_str().map(String::from))
                     .collect(),
                 last_error: str_of(&e["lastError"]),
@@ -764,17 +767,7 @@ impl T3 {
         }
         let args = ["environment", "link", "--access", access, "--from", "-"];
         let t0 = std::time::Instant::now();
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(format!("{url} {code}\n").as_bytes()).await?;
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, &format!("{url} {code}\n")).await?;
         trace(&args, t0, &out, out.status.success());
         // Keep the CLI's sentences; drop its log lines and stack traces.
         let text: String = format!(
@@ -814,13 +807,7 @@ impl T3 {
         env_label: &str,
         scout: &Harness,
     ) -> Result<EnvHarnesses> {
-        let target = TurnTarget::Start {
-            project_id: self.no_project_id()?,
-            title: format!("Prompt Factory · read harnesses on {env_label}"),
-            harness: scout.clone(),
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
+        let target = TurnTarget::scratch(self.no_project_id()?, format!("Prompt Factory · read harnesses on {env_label}"), scout.clone());
         let res = self
             .run_turn(
                 &target,
@@ -829,12 +816,7 @@ impl T3 {
             )
             .await?;
         let Some(out) = res.output else {
-            let why = [res.error.trim(), res.reply.trim()]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or("The agent returned no list.")
-                .to_string();
-            bail!("Could not read the harnesses on {env_label}: {}", first_lines(&why, 3));
+            bail!("Could not read the harnesses on {env_label}: {}", first_lines(&res.why("The agent returned no list."), 3));
         };
         let list = parse_scout(&out);
         if list.is_empty() {
@@ -860,10 +842,7 @@ impl T3 {
             .await?;
         let v: Value = serde_json::from_str(&out).context("t3 thread show returned bad JSON")?;
         let t = &v["thread"];
-        let last_assistant = v["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let last_assistant = json_list(&v["messages"])
             .rev()
             .find(|m| m["role"].as_str() == Some("assistant"))
             .and_then(|m| m["text"].as_str())
@@ -880,10 +859,7 @@ impl T3 {
             worktree_path: str_of(&t["worktreePath"]),
             link: str_of(&t["link"]),
             last_assistant,
-            pull_requests: t["pullRequests"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            pull_requests: json_list(&t["pullRequests"])
                 .map(|p| ThreadPr {
                     host: str_of(&p["host"]),
                     repository: str_of(&p["repository"]),
@@ -896,14 +872,33 @@ impl T3 {
         })
     }
 
+    /// Looks for a new thread by its title every 3 s, at most `tries` times,
+    /// until `stop` is true. A thread made more than 90 s before the search
+    /// does not count.
+    pub async fn find_new_thread(&self, project_id: &str, title: &str, tries: u32, stop: impl Fn() -> bool) -> Option<ThreadSummary> {
+        let started = chrono::Utc::now() - chrono::Duration::seconds(90);
+        for _ in 0..tries {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if stop() {
+                return None;
+            }
+            let Ok(list) = self.thread_list(project_id).await else { continue };
+            let found = list.into_iter().find(|t| {
+                t.title == title && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
     pub async fn thread_list(&self, project_id: &str) -> Result<Vec<ThreadSummary>> {
         let out = self
             .run(&["thread", "list", "--json", "--project", project_id])
             .await?;
         let v: Value = serde_json::from_str(&out).context("t3 thread list returned bad JSON")?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
+        Ok(json_list(&v)
             .map(|t| ThreadSummary {
                 id: str_of(&t["threadId"]),
                 title: str_of(&t["title"]),
@@ -917,17 +912,7 @@ impl T3 {
     pub async fn send_no_wait(&self, thread_id: &str, message: &str) -> Result<()> {
         let args = ["thread", "send", "--json", thread_id, "-"];
         let t0 = std::time::Instant::now();
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(message.as_bytes()).await?;
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, message).await?;
         trace(&args, t0, &out, out.status.success());
         if !out.status.success() {
             bail!(
@@ -1007,18 +992,7 @@ impl T3 {
 
         let t0 = std::time::Instant::now();
         crate::debug::log("t3", &format!("t3 {} started ({} message)", crate::debug::args_text(&args), crate::debug::size(message.len())));
-        let mut child = self
-            .command()
-            .args(&args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(&args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(message.as_bytes()).await?;
-            drop(stdin);
-        }
-        let out = child.wait_with_output().await?;
+        let out = self.run_piped(&args, message).await?;
         let code = out.status.code().unwrap_or(1);
         // 2 = the agent waits for an answer: a normal end of a turn.
         trace(&args, t0, &out, code == 0 || code == 2);
@@ -1071,6 +1045,11 @@ fn codex_effort() -> ModelOption {
             c("xhigh", "Extra High", false),
         ],
     }
+}
+
+/// The JSON in the file. Null when the file is missing or bad.
+fn read_json(path: PathBuf) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
 }
 
 fn str_of(v: &Value) -> String {
