@@ -286,7 +286,7 @@ The ticket panel's Agent tab lists the last runs under **Lane actions**: state, 
 - *The next lane* and *Back to the agent* are places, not lanes: they stay right when you rename, move, add or delete lanes. On the last lane, *The next lane* keeps the card where it is. *Always this lane* chooses one lane by name. *Stay in its lane* turns the move off.
 - A move by an agent step runs the steps of the new lane, but never starts the implementation agent again. The line of lanes at the top of Settings → Lanes shows the path of a card.
 
-Settings from older versions (column map, QA label, the Automation switches) become lanes the first time the new version starts.
+Settings from v0.1.0 and v0.2.0 (one board) become the first board, **Development**, the first time the new version starts.
 
 ## Filter tickets
 
