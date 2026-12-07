@@ -399,9 +399,7 @@ async function openInstall() {
     root = $("#s-main .su-install-slot");
     if (!root) return;
   } else {
-    const modal = openModal(`<div class="mh sep"><div><h2>Install T3 Code</h2><p>Prompt Factory runs the official T3 Code installer. This can take a minute.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic(
-      "x"
-    )}</button></div>
+    const modal = openModal(`${modalHead("Install T3 Code", "Prompt Factory runs the official T3 Code installer. This can take a minute.")}
       <div class="mb su-install-slot"></div>
       <div class="mf"><span class="spacer"></span><button class="btn ghost" data-inst-cancel>Stop</button><button class="btn primary hidden" data-inst-done>${ic("check")}Done</button></div>`);
     root = $(".su-install-slot", modal);
@@ -477,9 +475,7 @@ async function openRepos() {
     close = () => (slot.innerHTML = "");
   } else {
     const modal = openModal(
-      `<div class="mh sep"><div><h2>Add repositories to T3 Code</h2><p>Each repository becomes a T3 Code project. Agents can then work in it.</p></div><button class="btn ghost-muted icon-sm" data-close aria-label="Close">${ic(
-        "x"
-      )}</button></div><div class="mb" data-rb></div><div class="mf" data-rf></div>`
+      `${modalHead("Add repositories to T3 Code", "Each repository becomes a T3 Code project. Agents can then work in it.")}<div class="mb" data-rb></div><div class="mf" data-rf></div>`
     );
     body = $("[data-rb]", modal);
     foot = $("[data-rf]", modal);
@@ -632,7 +628,7 @@ async function showSetupPage(main, alive) {
     let steps;
     if (!st) {
       steps = setupUi.error
-        ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Prompt Factory cannot check the setup</b>${esc(setupUi.error)}</div></div>`
+        ? errorHtml(setupUi.error, "Prompt Factory cannot check the setup")
         : `<div class="su-live">${spinner()}Checking this computer…</div>`;
     } else {
       const list = suSteps(st, { settings: true });
