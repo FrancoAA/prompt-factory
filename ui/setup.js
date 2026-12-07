@@ -632,7 +632,7 @@ async function showSetupPage(main, alive) {
     let steps;
     if (!st) {
       steps = setupUi.error
-        ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Prompt Factory cannot check the setup</b>${esc(setupUi.error)}</div></div>`
+        ? errorHtml(setupUi.error, "Prompt Factory cannot check the setup")
         : `<div class="su-live">${spinner()}Checking this computer…</div>`;
     } else {
       const list = suSteps(st, { settings: true });

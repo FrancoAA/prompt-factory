@@ -220,7 +220,7 @@ async function openAutopilotLog() {
   try {
     list = await invoke("autopilot_log");
   } catch (err) {
-    $("#ap-log-body", modal).innerHTML = `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(err)}</div></div>`;
+    $("#ap-log-body", modal).innerHTML = errorHtml(err);
     return;
   }
   $("#ap-log-body", modal).innerHTML = list.length
