@@ -292,6 +292,8 @@ let snap = null; // latest Snapshot from the backend
 const ui = {
   /** The main area: "board", or "stats" (ui/stats.js). */
   view: "board",
+  /** The number of unreadable saved files when the user hid their banner. */
+  loadProblemsSeen: 0,
   /** The id of the board this viewer looks at. See curBoard(). */
   board: null,
   /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
@@ -1325,12 +1327,22 @@ function renderShell() {
             snap.t3Installed && !WEB ? `<button class="btn outline sm" data-t3-start>${ic("play")}Start T3 Code</button>` : ""
           }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div></div>`
         : ""
-    ) + statusBanner(stats)
+    ) +
+      loadBanner() +
+      statusBanner(stats)
   );
   renderFilters();
 }
 
 /** The board's Jira statuses with no lane: they show by category, and a move does not set them. */
+/** Saved files that did not parse: the app started without them and kept each as `<name>.bad-<time>` (store.rs). */
+function loadBanner() {
+  const list = snap.loadProblems || [];
+  if (!list.length || ui.loadProblemsSeen === list.length) return "";
+  return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Prompt Factory could not read ${list.length === 1 ? "a saved file" : `${list.length} saved files`}</b>${list
+    .map((x) => `<div>${esc(x)}</div>`)
+    .join("")}</div><button class="btn ghost icon-xs alert-x" data-hide-load title="Hide" aria-label="Hide">${ic("x")}</button></div>`;
+}
 function statusBanner(stats) {
   const loose = snap.connected && !stats ? unplacedStatuses(curBoard()) : [];
   // Hidden with the close button: it comes back when a status that was not hidden has no lane.
@@ -1351,6 +1363,11 @@ const hiddenStatuses = (board) => {
 };
 $("#banner").addEventListener("click", (e) => {
   if (e.target.closest("[data-open-lanes]")) openSettings("board");
+  if (e.target.closest("[data-hide-load]")) {
+    // Hidden until another file cannot be read.
+    ui.loadProblemsSeen = (snap.loadProblems || []).length;
+    render();
+  }
   if (e.target.closest("[data-hide-statuses]")) {
     const b = curBoard();
     store.set(`hiddenStatuses.${b.id}`, JSON.stringify(unplacedStatuses(b).map((x) => x.toLowerCase())));

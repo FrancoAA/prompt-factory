@@ -69,10 +69,7 @@ fn path() -> std::path::PathBuf {
 }
 
 pub fn load() -> Store {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&path())
 }
 
 fn save(store: &Store) -> Result<()> {

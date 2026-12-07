@@ -150,10 +150,7 @@ fn env_harness_file() -> PathBuf {
 
 /// Every cached harness list, by environment id.
 pub fn cached_env_harnesses() -> BTreeMap<String, EnvHarnesses> {
-    std::fs::read_to_string(env_harness_file())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&env_harness_file())
 }
 
 pub fn cached_env_harness(env_id: &str) -> Option<EnvHarnesses> {

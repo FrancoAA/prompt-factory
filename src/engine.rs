@@ -359,6 +359,9 @@ pub struct Snapshot {
     pub autopilot: BTreeMap<String, crate::autopilot::Status>,
     /// The last read of each board source, by `board|source`.
     pub sources: BTreeMap<String, crate::sources::SourceStatus>,
+    /// Saved files that could not be read since the app started (store.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub load_problems: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -532,14 +535,8 @@ impl Shared {
     pub fn new(app: AppHandle) -> Self {
         let config = Config::load();
         let first = config.first_board();
-        let mut runs: BTreeMap<String, Run> = std::fs::read_to_string(runs_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let mut holds: BTreeMap<String, Hold> = std::fs::read_to_string(holds_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut runs: BTreeMap<String, Run> = crate::store::load_json(&runs_path());
+        let mut holds: BTreeMap<String, Hold> = crate::store::load_json(&holds_path());
         // Holds from before boards: they are the first board's.
         let mut changed = false;
         if holds.keys().any(|k| !k.contains(':')) {
@@ -603,7 +600,7 @@ impl Shared {
             runs: Mutex::new(runs),
             board_keys: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(holds),
-            added_keys: Mutex::new(std::fs::read_to_string(added_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()),
+            added_keys: Mutex::new(crate::store::load_json(&added_path())),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
@@ -693,6 +690,7 @@ impl Shared {
             .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online)))
             .collect();
         Snapshot {
+            load_problems: crate::store::problems(),
             autopilot,
             seq,
             board,

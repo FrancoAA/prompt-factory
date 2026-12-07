@@ -113,10 +113,7 @@ fn history_path() -> PathBuf {
 }
 
 fn load_history() -> Vec<Run> {
-    std::fs::read_to_string(history_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&history_path())
 }
 
 /// Keeps a short copy of a run that goes away (forgotten, or started again),
@@ -1116,10 +1113,7 @@ fn opt_path() -> PathBuf {
 static OPT_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn opt_load() -> OptStore {
-    std::fs::read_to_string(opt_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&opt_path())
 }
 
 fn opt_save(s: &OptStore) {
