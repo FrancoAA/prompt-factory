@@ -93,6 +93,7 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     config.appearance = config.appearance.clean();
     let jql_changed;
     let sources_changed;
+    let autopilot_changed;
     let first;
     let old_lanes;
     {
@@ -103,6 +104,9 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         jql_changed = jqls(&cur) != jqls(&config);
         let sources = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.sources.clone())).collect::<Vec<_>>();
         sources_changed = sources(&cur) != sources(&config);
+        // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
+        let autopilots = |c: &Config| c.boards.iter().map(|b| (b.id.clone(), b.autopilot.clone())).collect::<Vec<_>>();
+        autopilot_changed = autopilots(&cur) != autopilots(&config);
         // The Jira and GitLab connections and the board filters have their own commands.
         // So do the harnesses chosen per linked environment (start dialog).
         // Web access too (Settings → Web access applies at once).
@@ -148,6 +152,10 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
     }
     if jql_changed && sh.jira.lock().unwrap().is_some() {
         engine::sync(&sh).await.map_err(err)?;
+    }
+    if autopilot_changed {
+        let sh2 = sh.inner().clone();
+        tauri::async_runtime::spawn(async move { autopilot::tick(&sh2).await });
     }
     sh.emit();
     Ok(sh.snapshot())

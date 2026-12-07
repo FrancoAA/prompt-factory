@@ -63,6 +63,8 @@ Limits stop new starts, tries and fixes. Agents that work continue:
 - **Working hours** (Mon–Fri or every day, a start and an end; an end before the start goes over midnight).
 - Autopilot also waits while T3 Code does not run.
 
+Autopilot looks at the boards every 30 seconds, and at once when you save a change to its settings.
+
 When Autopilot is on, the top bar has an **Autopilot** button. It shows the state: the number of agents at work, *paused*, the next start of the working hours, *budget used*, or *T3 Code is not running*. A click opens a panel with the next tickets in the lane, the tickets it skips and why, the last steps it did, **Pause** (or the switch), **Full log** and **Settings**. Each step also goes on the card's timeline, and a card that Autopilot started has an **Auto** tag. The log (`autopilot-log.json` in the app data folder) keeps the last 300 steps.
 
 **Merge after approval** is off by default, and no preset turns it on. When you turn it on (Prompt Factory asks first), Autopilot merges a merge request, or adds it to the merge train, when all of these are true: the work passed QA, at least one reviewer approved (and every approval that GitLab requires), the pipeline passed, it has no conflicts and is no draft, and GitLab says it can merge. It tries each head commit once. The working hours and the pause stop it. Autopilot never approves a merge request.

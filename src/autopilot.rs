@@ -403,7 +403,22 @@ pub fn log_on(board: &str, kind: &str, key: &str, text: impl Into<String>, detai
 
 /// One Autopilot pass over each board whose Autopilot is on: tries failed
 /// runs again, then starts tickets. The engine calls it every 30 seconds.
+/// True while a tick runs. The 30 s loop and a save of the settings can both
+/// start one; a second tick at the same time could start a ticket twice.
+static TICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub async fn tick(sh: &S) {
+    use std::sync::atomic::Ordering;
+    if TICKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            TICKING.store(false, Ordering::Release);
+        }
+    }
+    let _done = Done;
     let cfg = sh.config();
     if !cfg.boards.iter().any(|b| b.autopilot.active()) {
         return;
