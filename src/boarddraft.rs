@@ -243,7 +243,8 @@ fn first_message(cfg: &Config, sh: &S, text: &str, projects: &[String], statuses
          # Your answer\n\n\
          - `board`: the whole board file as JSON text (`{{\"promptFactory\": \"board\", \"version\": 1, \"board\": {{...}}, \"actions\": [...]}}`).\n\
          - `summary`: two or three sentences for the user: the lanes and what happens in them.\n\
-         - `assumptions`: each choice that the description did not make for you, in one short sentence. Empty when there is none.\n\n\
+         - `assumptions`: each choice that the description did not make for you, in one short sentence. Empty when there is none.\n\
+         The user reads `summary` and `assumptions` in the app: use the names that the app shows (lane, stage and status names; \"no lane\"), never the field names of the file.\n\n\
          # The board guide\n\n{GUIDE}",
         ctx.join("\n\n")
     )
