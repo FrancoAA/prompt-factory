@@ -337,6 +337,21 @@ pub enum TurnTarget {
     },
 }
 
+impl TurnTarget {
+    /// A new thread with no worktree: in "No project" or in a project's folder.
+    pub fn scratch(project_id: String, title: String, harness: Harness) -> Self {
+        TurnTarget::Start { project_id, title, harness, worktree_base: String::new(), branch: String::new() }
+    }
+
+    /// The title of a new thread. Empty for a message to a thread.
+    pub fn title(&self) -> String {
+        match self {
+            TurnTarget::Start { title, .. } => title.clone(),
+            TurnTarget::Send { .. } => String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TurnResult {
     /// 0 = finished, 1 = the run failed, 2 = the agent waits for an answer.
@@ -345,6 +360,13 @@ pub struct TurnResult {
     pub reply: String,
     pub error: String,
     pub output: Option<Value>,
+}
+
+impl TurnResult {
+    /// Why the turn gave no result: its error, else its reply, else `fallback`.
+    pub fn why(&self, fallback: &str) -> String {
+        [self.error.trim(), self.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback).to_string()
+    }
 }
 
 /// Debug log of one CLI call. `ok` says if the exit code is a normal one.
@@ -814,13 +836,7 @@ impl T3 {
         env_label: &str,
         scout: &Harness,
     ) -> Result<EnvHarnesses> {
-        let target = TurnTarget::Start {
-            project_id: self.no_project_id()?,
-            title: format!("Prompt Factory · read harnesses on {env_label}"),
-            harness: scout.clone(),
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
+        let target = TurnTarget::scratch(self.no_project_id()?, format!("Prompt Factory · read harnesses on {env_label}"), scout.clone());
         let res = self
             .run_turn(
                 &target,
@@ -829,12 +845,7 @@ impl T3 {
             )
             .await?;
         let Some(out) = res.output else {
-            let why = [res.error.trim(), res.reply.trim()]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or("The agent returned no list.")
-                .to_string();
-            bail!("Could not read the harnesses on {env_label}: {}", first_lines(&why, 3));
+            bail!("Could not read the harnesses on {env_label}: {}", first_lines(&res.why("The agent returned no list."), 3));
         };
         let list = parse_scout(&out);
         if list.is_empty() {
@@ -894,6 +905,27 @@ impl T3 {
                 .filter(|p| p.number > 0 && !p.repository.is_empty())
                 .collect(),
         })
+    }
+
+    /// Looks for a new thread by its title every 3 s, at most `tries` times,
+    /// until `stop` is true. A thread made more than 90 s before the search
+    /// does not count.
+    pub async fn find_new_thread(&self, project_id: &str, title: &str, tries: u32, stop: impl Fn() -> bool) -> Option<ThreadSummary> {
+        let started = chrono::Utc::now() - chrono::Duration::seconds(90);
+        for _ in 0..tries {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if stop() {
+                return None;
+            }
+            let Ok(list) = self.thread_list(project_id).await else { continue };
+            let found = list.into_iter().find(|t| {
+                t.title == title && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
     }
 
     pub async fn thread_list(&self, project_id: &str) -> Result<Vec<ThreadSummary>> {

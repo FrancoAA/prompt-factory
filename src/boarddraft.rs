@@ -170,13 +170,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
     let mut target = if change {
         TurnTarget::Send { thread_id: d.thread_id.clone() }
     } else {
-        TurnTarget::Start {
-            project_id: sh.t3.no_project_id()?,
-            title: format!("New board: {}", head(text, 60)),
-            harness,
-            worktree_base: String::new(),
-            branch: String::new(),
-        }
+        TurnTarget::scratch(sh.t3.no_project_id()?, format!("New board: {}", head(text, 60)), harness)
     };
     let mut thread_id = d.thread_id.clone();
     for attempt in 1..=TRIES {
@@ -185,8 +179,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
             thread_id = res.thread_id.clone();
         }
         if res.exit_code != 0 {
-            let why = if res.error.trim().is_empty() { res.reply.trim().to_string() } else { res.error.trim().to_string() };
-            bail!("The agent did not finish: {}", head(&why, 400));
+            bail!("The agent did not finish: {}", head(&res.why(""), 400));
         }
         let out = res.output.ok_or_else(|| anyhow!("The agent gave no board."))?;
         let file = out["board"].as_str().unwrap_or_default().trim().to_string();

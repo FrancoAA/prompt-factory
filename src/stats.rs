@@ -1202,13 +1202,9 @@ fn current_value(cfg: &Config, g: &Suggestion) -> String {
 
 /// Starts the Optimize agent for a task ("task:<KEY>@<started>") or a period ("period:<days>").
 pub fn opt_start(sh: &S, scope: String) -> Result<OptStore> {
-    {
-        let mut running = RUNNING.lock().unwrap();
-        if running.contains(&scope) {
-            bail!("The Optimize agent already works on this.");
-        }
-        running.push(scope.clone());
-    }
+    let Some(claim) = crate::engine::Claim::take(&RUNNING, scope.clone()) else {
+        bail!("The Optimize agent already works on this.");
+    };
     let cfg = sh.config();
     let harness = cfg.agents.implement.clone();
     let agent = if harness.model.is_empty() { "the default model".to_string() } else { harness.model.clone() };
@@ -1228,7 +1224,7 @@ pub fn opt_start(sh: &S, scope: String) -> Result<OptStore> {
     tauri::async_runtime::spawn(async move {
         let res = opt_run(&sh2, &scope, harness).await;
         let board = scope_board(&sh2, &scope);
-        RUNNING.lock().unwrap().retain(|s| s != &scope);
+        drop(claim);
         opt_update(|s| {
             let r = s.results.entry(scope.clone()).or_default();
             r.finished = chrono::Utc::now().to_rfc3339();
@@ -1263,17 +1259,10 @@ async fn opt_run(sh: &S, scope: &str, harness: Harness) -> Result<OptOut> {
         .await
         .map_err(|e| anyhow!("{e}"))??;
     let project_id = sh.t3.no_project_id()?;
-    let target = TurnTarget::Start {
-        project_id,
-        title,
-        harness,
-        worktree_base: String::new(),
-        branch: String::new(),
-    };
+    let target = TurnTarget::scratch(project_id, title, harness);
     let res = sh.t3.run_turn(&target, &message, &opt_schema()).await?;
     if res.exit_code != 0 {
-        let why = if res.error.trim().is_empty() { res.reply.trim().to_string() } else { res.error.trim().to_string() };
-        bail!("The Optimize agent did not finish: {}", head_chars(&why, 400));
+        bail!("The Optimize agent did not finish: {}", head_chars(&res.why(""), 400));
     }
     let out = res.output.ok_or_else(|| anyhow!("The Optimize agent gave no result."))?;
     let link = if res.thread_id.is_empty() {

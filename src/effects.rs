@@ -58,7 +58,7 @@ pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Re
 async fn send_as(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize], auto: bool) -> Result<()> {
     // One send per effect at a time: a second click (or a second viewer)
     // would read the same `sent` list and send the same items again.
-    let _claim = Claim::take(run_id, effect_id).ok_or_else(|| anyhow!("These items are being sent now."))?;
+    let _claim = claim(run_id, effect_id).ok_or_else(|| anyhow!("These items are being sent now."))?;
     let run = sh.action_runs.lock().unwrap().iter().find(|r| r.id == run_id).cloned().ok_or_else(|| anyhow!("The result is gone."))?;
     let b = sh.board(&run.board);
     let st = b.stage(run.action.trim_start_matches(crate::config::step::STAGE)).cloned().ok_or_else(|| anyhow!("The stage is gone."))?;
@@ -112,24 +112,8 @@ async fn send_as(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize], auto: 
 /// The effects that are being sent now, as (run, effect).
 static IN_FLIGHT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-struct Claim((String, String));
-
-impl Claim {
-    fn take(run_id: &str, effect_id: &str) -> Option<Claim> {
-        let id = (run_id.to_string(), effect_id.to_string());
-        let mut busy = IN_FLIGHT.lock().unwrap();
-        if busy.contains(&id) {
-            return None;
-        }
-        busy.push(id.clone());
-        Some(Claim(id))
-    }
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        IN_FLIGHT.lock().unwrap().retain(|x| *x != self.0);
-    }
+fn claim(run_id: &str, effect_id: &str) -> Option<engine::Claim<(String, String)>> {
+    engine::Claim::take(&IN_FLIGHT, (run_id.to_string(), effect_id.to_string()))
 }
 
 /// After a restart nothing sends the effects that were sending when the app
@@ -399,11 +383,11 @@ mod tests {
 
     #[test]
     fn one_send_per_effect_at_a_time() {
-        let a = Claim::take("run-claim", "fx").expect("the first send goes");
-        assert!(Claim::take("run-claim", "fx").is_none(), "a second click while it sends is refused");
-        assert!(Claim::take("run-claim", "other").is_some(), "another effect can send");
+        let a = claim("run-claim", "fx").expect("the first send goes");
+        assert!(claim("run-claim", "fx").is_none(), "a second click while it sends is refused");
+        assert!(claim("run-claim", "other").is_some(), "another effect can send");
         drop(a);
-        assert!(Claim::take("run-claim", "fx").is_some(), "after the send, the effect can send again");
+        assert!(claim("run-claim", "fx").is_some(), "after the send, the effect can send again");
     }
 
     #[test]

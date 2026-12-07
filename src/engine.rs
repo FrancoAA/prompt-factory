@@ -1772,22 +1772,28 @@ pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
 /// viewers) could both pass the "already at work" check without it.
 static STARTING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-struct Starting(String);
+/// A claim on a key in a list: one claim of a key at a time. The key leaves
+/// the list when the claim drops.
+pub(crate) struct Claim<K: PartialEq + Clone + 'static> {
+    list: &'static Mutex<Vec<K>>,
+    key: K,
+}
 
-impl Starting {
-    fn take(key: &str) -> Option<Starting> {
-        let mut list = STARTING.lock().unwrap();
-        if list.iter().any(|k| k == key) {
+impl<K: PartialEq + Clone + 'static> Claim<K> {
+    /// None when the key has a claim already.
+    pub(crate) fn take(list: &'static Mutex<Vec<K>>, key: K) -> Option<Self> {
+        let mut keys = list.lock().unwrap();
+        if keys.contains(&key) {
             return None;
         }
-        list.push(key.to_string());
-        Some(Starting(key.to_string()))
+        keys.push(key.clone());
+        Some(Claim { list, key })
     }
 }
 
-impl Drop for Starting {
+impl<K: PartialEq + Clone + 'static> Drop for Claim<K> {
     fn drop(&mut self) {
-        STARTING.lock().unwrap().retain(|k| *k != self.0);
+        self.list.lock().unwrap().retain(|k| *k != self.key);
     }
 }
 
@@ -1797,7 +1803,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         _ => sh.board_of(&req.key),
     };
     // Kept until the start ends; then the run exists, and the check below sees it.
-    let _starting = Starting::take(&req.key).ok_or_else(|| anyhow!("{} has an agent that starts now.", req.key))?;
+    let _starting = Claim::take(&STARTING, req.key.clone()).ok_or_else(|| anyhow!("{} has an agent that starts now.", req.key))?;
     if let Some(r) = sh.get_run(&req.key) {
         let there = if r.board == board { String::new() } else { format!(" on the board {}", sh.board(&r.board).name) };
         if matches!(r.phase, Phase::Implementing | Phase::Qa) || sh.is_live(&req.key) {
@@ -1856,6 +1862,19 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         .map(|t| (t.project_key.clone(), t.project_name.clone()))
         .unwrap_or_default();
 
+    // The run's fields that do not depend on where the agent works.
+    let new_run = |project_id: String, branch: &str| Run {
+        key: req.key.clone(),
+        summary: summary.clone(),
+        project_id,
+        branch: branch.to_string(),
+        implement: req.implement.clone(),
+        qa: req.qa.clone(),
+        qa_enabled: req.qa_enabled,
+        mr_early: req.mr_early,
+        board: board.clone(),
+        ..Default::default()
+    };
     let (run, target, prompt) = if let Some(env_id) = env_id {
         // The work runs in a linked T3 environment. A coordinator thread here
         // starts the agent there and relays its result.
@@ -1875,54 +1894,22 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         };
         let no_project = sh.t3.no_project_id()?;
         let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: no_project.clone(),
-            branch: wanted.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
             auto_repo: true,
             environment_id: env.id.clone(),
             environment_label: label.clone(),
             coordinator: coordinator.clone(),
-            ..Default::default()
+            ..new_run(no_project.clone(), &wanted)
         };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started on {label} · {}",
-                sh.t3.harness_label(&req.implement, &env.id)
-            ),
-        )
-        .detail = format!("The agent finds the repository on {label} · branch {wanted}");
+        run.event("start", format!("Implementation agent started on {label} · {}", sh.t3.harness_label(&req.implement, &env.id)))
+            .detail = format!("The agent finds the repository on {label} · branch {wanted}");
         let message = format!(
             "{}{}",
             req.prompt.trim_end(),
             prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
         );
-        let prompt = prompts::remote_implement(
-            &prompts::Remote {
-                env_id: &env.id,
-                env_label: &label,
-                key: &req.key,
-                title: &title,
-                harness: &req.implement,
-            },
-            &pkey,
-            &pname,
-            &wanted,
-            &message,
-        );
-        let target = TurnTarget::Start {
-            project_id: no_project,
-            title: format!("{title} · via {label}"),
-            harness: coordinator,
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (run, target, prompt)
+        let remote = prompts::Remote { env_id: &env.id, env_label: &label, key: &req.key, title: &title, harness: &req.implement };
+        let prompt = prompts::remote_implement(&remote, &pkey, &pname, &wanted, &message);
+        (run, TurnTarget::scratch(no_project, format!("{title} · via {label}"), coordinator), prompt)
     } else if let Some(id) = pinned {
         // The user chose the repository: T3 makes the worktree.
         let project = sh
@@ -1946,30 +1933,13 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             let _ = cfg.save();
         }
         let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: project.id.clone(),
             project_title: project.title.clone(),
             project_root: project.root.clone(),
             base_branch: req.base_branch.clone(),
-            branch: branch.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
-            ..Default::default()
+            ..new_run(project.id.clone(), &branch)
         };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started · {}",
-                sh.t3.harness_label(&req.implement, "")
-            ),
-        )
-        .detail = format!(
-            "{} · branch {branch} from {}",
-            project.title, req.base_branch
-        );
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+            .detail = format!("{} · branch {branch} from {}", project.title, req.base_branch);
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
@@ -1991,50 +1961,18 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             cfg.last_project_id = Some(String::new());
             let _ = cfg.save();
         }
-        let mut run = Run {
-            key: req.key.clone(),
-            summary: summary.clone(),
-            project_id: no_project.clone(),
-            branch: wanted.clone(),
-            implement: req.implement.clone(),
-            qa: req.qa.clone(),
-            qa_enabled: req.qa_enabled,
-            mr_early: req.mr_early,
-            auto_repo: true,
-            ..Default::default()
-        };
-        run.event(
-            "start",
-            format!(
-                "Implementation agent started · {}",
-                sh.t3.harness_label(&req.implement, "")
-            ),
-        )
-        .detail = format!("The agent finds the repository · branch {wanted}");
+        let mut run = Run { auto_repo: true, ..new_run(no_project.clone(), &wanted) };
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+            .detail = format!("The agent finds the repository · branch {wanted}");
         let prompt = format!(
             "{}{}",
             req.prompt.trim_end(),
             prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution)
         );
-        let target = TurnTarget::Start {
-            project_id: no_project,
-            title,
-            harness: req.implement.clone(),
-            worktree_base: String::new(),
-            branch: String::new(),
-        };
-        (run, target, prompt)
+        (run, TurnTarget::scratch(no_project, title, req.implement.clone()), prompt)
     };
-    let mut run = run;
-    run.board = board.clone();
     sh.insert_run(run);
-    spawn_turn(
-        sh.clone(),
-        req.key.clone(),
-        Agent::Implement,
-        target,
-        prompt,
-    );
+    spawn_turn(sh.clone(), req.key.clone(), Agent::Implement, target, prompt);
 
     let sh2 = sh.clone();
     let key = req.key.clone();
@@ -2051,14 +1989,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
 
 fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: String) {
     sh.live.lock().unwrap().insert(key.clone());
-    let pending = Pending {
-        agent,
-        title: match &target {
-            TurnTarget::Start { title, .. } => title.clone(),
-            TurnTarget::Send { .. } => String::new(),
-        },
-        started_at: now(),
-    };
+    let pending = Pending { agent, title: target.title(), started_at: now() };
     sh.update(&key, |r| {
         r.pending = Some(pending.clone());
         r.pending_requests = 0;
@@ -2078,49 +2009,25 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
     {
         let (sh2, key2, project_id, title) =
             (sh.clone(), key.clone(), project_id.clone(), title.clone());
-        let started = chrono::Utc::now() - chrono::Duration::seconds(90);
         tauri::async_runtime::spawn(async move {
-            for _ in 0..60 {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                let known = sh2
-                    .get_run(&key2)
-                    .and_then(|r| r.thread(agent).map(|t| !t.id.is_empty()))
-                    .unwrap_or(true);
-                if known || !sh2.is_live(&key2) {
-                    return;
-                }
-                let Ok(list) = sh2.t3.thread_list(&project_id).await else {
-                    continue;
-                };
-                let found = list.into_iter().find(|t| {
-                    t.title == title
-                        && chrono::DateTime::parse_from_rfc3339(&t.created_at)
-                            .map(|d| d >= started)
-                            .unwrap_or(true)
-                });
-                if let Some(t) = found {
-                    let state = sh2.t3.thread_show(&t.id).await.ok();
-                    sh2.update(&key2, |r| {
-                        let slot = r.thread_mut(agent);
-                        if slot.as_ref().map(|x| x.id.is_empty()).unwrap_or(true) {
-                            *slot = Some(ThreadRef {
-                                id: t.id.clone(),
-                                title: t.title.clone(),
-                                link: t.link.clone(),
-                                branch: state
-                                    .as_ref()
-                                    .map(|s| s.branch.clone())
-                                    .unwrap_or_default(),
-                                worktree_path: state
-                                    .as_ref()
-                                    .map(|s| s.worktree_path.clone())
-                                    .unwrap_or_default(),
-                            });
-                        }
+            let known = || {
+                let run = sh2.get_run(&key2);
+                run.and_then(|r| r.thread(agent).map(|t| !t.id.is_empty())).unwrap_or(true) || !sh2.is_live(&key2)
+            };
+            let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 60, known).await else { return };
+            let state = sh2.t3.thread_show(&t.id).await.ok();
+            sh2.update(&key2, |r| {
+                let slot = r.thread_mut(agent);
+                if slot.as_ref().map(|x| x.id.is_empty()).unwrap_or(true) {
+                    *slot = Some(ThreadRef {
+                        id: t.id.clone(),
+                        title: t.title.clone(),
+                        link: t.link.clone(),
+                        branch: state.as_ref().map(|s| s.branch.clone()).unwrap_or_default(),
+                        worktree_path: state.as_ref().map(|s| s.worktree_path.clone()).unwrap_or_default(),
                     });
-                    return;
                 }
-            }
+            });
         });
     }
 
@@ -2854,13 +2761,7 @@ async fn review_findings(
     sh.update(key, |r| {
         r.event("info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
     });
-    let target = TurnTarget::Start {
-        project_id,
-        title: format!("{key} · check QA findings · round {}", run.round),
-        harness: cfg.agents.reviewer.clone(),
-        worktree_base: String::new(),
-        branch: String::new(),
-    };
+    let target = TurnTarget::scratch(project_id, format!("{key} · check QA findings · round {}", run.round), cfg.agents.reviewer.clone());
     let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
     sh.live.lock().unwrap().insert(key.to_string());
     let res = sh.t3.run_turn(&target, &msg, &prompts::review_schema()).await;
@@ -2870,7 +2771,7 @@ async fn review_findings(
         Err(e) => return fail(e.to_string()),
     };
     let Some(out) = res.output else {
-        return fail([res.error.trim(), res.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("no answer").to_string());
+        return fail(res.why("no answer"));
     };
     let map: BTreeMap<usize, (String, String)> = out["decisions"]
         .as_array()

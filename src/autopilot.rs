@@ -472,11 +472,11 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
     // Questions: a stand-in answers. Like a try, the run keeps its slot.
     if ap.questions == "standin" && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
         for r in runs.iter().filter(|r| wants_standin(r)) {
-            if STANDIN_BUSY.lock().unwrap().get_or_insert_with(Default::default).insert(r.key.clone()) {
+            if let Some(claim) = engine::Claim::take(&STANDIN_BUSY, r.key.clone()) {
                 let (sh2, key) = (sh.clone(), r.key.clone());
                 tauri::async_runtime::spawn(async move {
                     standin(&sh2, &key).await;
-                    STANDIN_BUSY.lock().unwrap().get_or_insert_with(Default::default).remove(&key);
+                    drop(claim);
                 });
             }
         }
@@ -773,7 +773,7 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
 pub const STANDIN_MAX: u32 = 3;
 
 /// The runs whose question a stand-in works on now.
-static STANDIN_BUSY: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+static STANDIN_BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// An agent waits for an answer that the stand-in did not take yet.
 pub fn wants_standin(r: &Run) -> bool {
@@ -819,13 +819,7 @@ async fn standin(sh: &S, key: &str) {
     let worktree = thread.worktree_path.clone();
     let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
     let msg = crate::prompts::standin_message(&ticket, asker, &question, &worktree, &branch, &r.impl_summary);
-    let target = crate::t3::TurnTarget::Start {
-        project_id,
-        title: format!("{key} · stand-in answer"),
-        harness: cfg.agents.qa.clone(),
-        worktree_base: String::new(),
-        branch: String::new(),
-    };
+    let target = crate::t3::TurnTarget::scratch(project_id, format!("{key} · stand-in answer"), cfg.agents.qa.clone());
     let label = sh.t3.harness_label(&cfg.agents.qa, "");
     sh.update(key, |x| {
         x.event("autopilot", format!("A stand-in reads the question · {label}"));
@@ -835,7 +829,7 @@ async fn standin(sh: &S, key: &str) {
         Err(e) => return fail(e.to_string()),
     };
     let Some(out) = res.output else {
-        return fail([res.error.trim(), res.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("No answer").to_string());
+        return fail(res.why("No answer"));
     };
     let sure = out["sure"].as_bool().unwrap_or(false);
     let answer = out["answer"].as_str().unwrap_or_default().trim().to_string();
