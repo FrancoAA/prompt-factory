@@ -107,11 +107,13 @@ impl Default for Agents {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Automation {
-    /// When the implementation agent finishes. A lane that starts QA runs the QA agent.
+    /// When the implementation agent finishes: a lane id, a place (`to::NEXT`),
+    /// or "" (the card stays). A lane that starts QA runs the QA agent.
     pub after_agent: String,
     /// When QA passes. Prompt Factory also adds a Jira comment with the QA summary.
     pub after_pass: String,
-    /// When QA fails. A lane that starts the agent sends the findings back.
+    /// When QA fails (`to::AGENT`: back to the agent's lane). A lane that
+    /// starts the agent sends the findings back.
     pub after_fail: String,
     /// Number of QA rounds before the app stops and asks the user.
     pub max_rounds: u32,
@@ -131,9 +133,9 @@ pub struct Automation {
 impl Default for Automation {
     fn default() -> Self {
         Self {
-            after_agent: "qa".into(),
-            after_pass: "done".into(),
-            after_fail: "inProgress".into(),
+            after_agent: to::NEXT.into(),
+            after_pass: to::NEXT.into(),
+            after_fail: to::AGENT.into(),
             max_rounds: 2,
             review_findings: true,
             move_to_qa: None,
@@ -157,6 +159,19 @@ pub enum LaneAction {
 }
 
 /// Built-in step ids. Any other step id is a custom action from `Config::actions`.
+/// Where a card goes after an agent, by place and not by lane id: these stay
+/// right when lanes are renamed, moved, added or deleted.
+pub mod to {
+    /// The lane to the right of the card's lane. On the last lane the card stays.
+    pub const NEXT: &str = "@next";
+    /// The lane where the implementation agent works.
+    pub const AGENT: &str = "@agent";
+
+    pub fn is_place(v: &str) -> bool {
+        v == NEXT || v == AGENT
+    }
+}
+
 pub mod step {
     /// Open the start dialog, or send waiting QA findings back to the agent.
     pub const START_AGENT: &str = "startAgent";
@@ -278,7 +293,7 @@ pub struct Outcome {
     pub name: String,
     /// When the agent must choose it. It goes into the schema.
     pub when: String,
-    /// The lane the card moves to. Empty: it stays.
+    /// The lane the card moves to: a lane id or `to::NEXT`. Empty: it stays.
     pub lane: String,
     /// The card waits for the user (Needs you) after this outcome.
     pub wait: bool,
@@ -463,7 +478,7 @@ impl Stage {
         self.outcomes.retain_mut(|o| {
             o.name = field_name(&o.name);
             o.when = o.when.trim().to_string();
-            if !lanes.iter().any(|l| l.id == o.lane) {
+            if o.lane != to::NEXT && !lanes.iter().any(|l| l.id == o.lane) {
                 o.lane.clear();
             }
             !o.name.is_empty() && seen.insert(o.name.clone())
@@ -877,22 +892,45 @@ impl Board {
         self.stages.iter().find(|s| s.id == id)
     }
 
+    /// The lane of `target` (a lane id, `to::NEXT`, `to::AGENT` or "") for a
+    /// card in `from`. None: the card stays, or the lane is gone.
+    pub fn target(&self, target: &str, from: &str) -> Option<String> {
+        let id = match target {
+            "" => return None,
+            to::NEXT => {
+                let i = self.lanes.iter().position(|l| l.id == from)?;
+                self.lanes.get(i + 1)?.id.clone()
+            }
+            to::AGENT => self.agent_lane(),
+            id => id.to_string(),
+        };
+        self.lane(&id).map(|l| l.id.clone())
+    }
+
     /// The lane that starts QA: the pipeline's lane after the agent when it
     /// starts QA, else the first lane that does. Empty: no lane starts QA.
     pub fn qa_lane(&self) -> String {
-        self.lane_with(&self.automation.after_agent, step::START_QA)
+        let after = self.target(&self.automation.after_agent, &self.agent_lane()).unwrap_or_default();
+        self.lane_with(&after, step::START_QA)
     }
 
     /// The lane where the implementation agent works: the pipeline's lane
     /// after a failed QA when it starts the agent, else the first lane that
     /// does. Empty: no lane starts the agent.
     pub fn agent_lane(&self) -> String {
+        // `to::AGENT` is not a lane id, so it gives the first lane that starts the agent.
         self.lane_with(&self.automation.after_fail, step::START_AGENT)
     }
 
-    /// The lane for finished work: the pipeline's lane after a QA pass, else the last lane.
+    /// The lane for finished work: the pipeline's lane after a QA pass, else
+    /// the last lane (also on a board with no QA step).
     pub fn done_lane(&self) -> String {
-        self.lane(&self.automation.after_pass).or(self.lanes.last()).map(|l| l.id.clone()).unwrap_or_default()
+        let qa = self.qa_lane();
+        (!qa.is_empty())
+            .then(|| self.target(&self.automation.after_pass, &qa))
+            .flatten()
+            .or_else(|| self.lanes.last().map(|l| l.id.clone()))
+            .unwrap_or_default()
     }
 
     /// The lane for work in progress: the agent's lane, else the second of
@@ -1000,7 +1038,7 @@ impl Board {
             .collect();
         let a = &mut self.automation;
         for target in [&mut a.after_agent, &mut a.after_pass, &mut a.after_fail] {
-            if !self.lanes.iter().any(|l| l.id == *target) {
+            if !to::is_place(target) && !self.lanes.iter().any(|l| l.id == *target) {
                 target.clear();
             }
         }
@@ -1020,6 +1058,7 @@ impl Board {
             st.normalize(&lanes);
         }
         let has = |id: &str| lanes.iter().any(|l| l.id == id);
+        let done = self.done_lane();
         let mut seen = std::collections::HashSet::new();
         for (n, src) in self.sources.iter_mut().enumerate() {
             let id = board_id(&src.id);
@@ -1047,7 +1086,7 @@ impl Board {
                 src.lane = lanes.first().map(|l| l.id.clone()).unwrap_or_default();
             }
             if !has(&src.done_lane) {
-                src.done_lane = if has(&self.automation.after_pass) { self.automation.after_pass.clone() } else { lanes.last().map(|l| l.id.clone()).unwrap_or_default() };
+                src.done_lane = done.clone();
             }
         }
     }
@@ -1554,6 +1593,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn places_follow_the_lanes() {
+        let lane = |id: &str, steps: &[&str]| Lane {
+            id: id.into(),
+            name: id.into(),
+            actions: steps.iter().map(|a| LaneStep { action: (*a).into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        // A board of its own: no QA, and lane ids that mean nothing.
+        let mut b = Board { lanes: vec![lane("todo-x", &[]), lane("build", &[step::START_AGENT]), lane("review", &[]), lane("ship", &[])], ..Default::default() };
+        b.normalize(&Default::default());
+        assert_eq!(b.automation.after_agent, to::NEXT, "the default is kept, not cleared");
+        assert_eq!(b.target(&b.automation.after_agent, "build").as_deref(), Some("review"));
+        assert_eq!(b.target(to::NEXT, "ship"), None, "the last lane has no next lane");
+        assert_eq!(b.target(to::AGENT, "review").as_deref(), Some("build"));
+        assert_eq!(b.target("", "build"), None);
+        assert_eq!(b.target("gone", "build"), None);
+        assert_eq!(b.qa_lane(), "");
+        assert_eq!(b.done_lane(), "ship", "with no QA, the last lane is for finished work");
+        // QA added to Review: the next lane after the agent starts QA, and a pass goes on to Ship.
+        b.lanes[2].actions.push(LaneStep { action: step::START_QA.into(), ..Default::default() });
+        assert_eq!(b.qa_lane(), "review");
+        // A lane moved: the places follow, with no setting to change.
+        b.lanes.swap(2, 3);
+        assert_eq!(b.target(&b.automation.after_agent, "build").as_deref(), Some("ship"));
+    }
+
+    #[test]
     fn a_numbered_board_id_stays_the_same() {
         let long = "Merge requests of the platform team that wait for review";
         let mut cfg = Config { boards: vec![Board { name: long.into(), ..Default::default() }, Board { name: long.into(), ..Default::default() }], ..Default::default() };
@@ -1630,9 +1696,10 @@ mod tests {
         assert_eq!(qa.statuses, ["in review"]);
         assert_eq!(qa.label, "needs-qa");
         assert!(b.lane("done").unwrap().has(step::OPEN_MR));
-        assert_eq!(b.automation.after_agent, "qa");
+        assert_eq!(b.automation.after_agent, to::NEXT);
         assert_eq!(b.automation.after_pass, "");
-        assert_eq!(b.automation.after_fail, "inProgress");
+        assert_eq!(b.automation.after_fail, to::AGENT);
+        assert_eq!((b.qa_lane().as_str(), b.agent_lane().as_str(), b.done_lane().as_str()), ("qa", "inProgress", "done"));
         assert_eq!(b.automation.max_rounds, 3);
         // The old fields are not written again.
         let out = serde_json::to_string(&cfg).unwrap();

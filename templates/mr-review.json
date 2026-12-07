@@ -14,7 +14,7 @@
       { "id": "ready", "name": "Ready for you", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
       { "id": "done", "name": "Done", "statuses": [], "dropStatus": "", "label": "", "actions": [] }
     ],
-    "automation": { "afterAgent": "", "afterPass": "", "afterFail": "", "maxRounds": 2, "reviewFindings": true },
+    "automation": { "afterAgent": "@next", "afterPass": "@next", "afterFail": "@agent", "maxRounds": 2, "reviewFindings": true },
     "stages": [
       {
         "id": "review",
@@ -40,8 +40,8 @@
           }
         ],
         "outcomes": [
-          { "name": "clean", "when": "You found no real problem.", "lane": "ready", "wait": false },
-          { "name": "changes", "when": "You found at least one real problem.", "lane": "ready", "wait": true }
+          { "name": "clean", "when": "You found no real problem.", "lane": "@next", "wait": false },
+          { "name": "changes", "when": "You found at least one real problem.", "lane": "@next", "wait": true }
         ],
         "effects": [
           { "id": "post-findings", "when": "changes", "kind": "mrComments", "list": "findings", "ask": true, "fileField": "file", "lineField": "line", "project": "", "issueType": "Bug", "titleField": "" }

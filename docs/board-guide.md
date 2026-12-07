@@ -53,7 +53,7 @@ Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is a
 
 | Field | What it is |
 |---|---|
-| `id` | The lane id. Steps, outcomes, sources and the pipeline name lanes by id. |
+| `id` | The lane id. Steps, sources, and outcomes or pipeline fields that name one lane, use it. |
 | `name` | The lane title on the board. |
 | `statuses` | The Jira statuses (lower case) that the lane shows. A move to the lane sets one of them (rule 4). |
 | `viewOnly` | Statuses of `statuses` that a move never sets. The lane only shows them. |
@@ -61,7 +61,7 @@ Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is a
 | `label` | Optional. Tickets with this Jira label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label and removes it when the card leaves. |
 | `actions` | The steps that run when a card enters the lane, in order. |
 
-The lane roles come from the lanes' places and steps, not from their ids: the first lane is for new work, the lane with `startAgent` is where the implementation agent works, the lane with `startQa` is for QA, and the lane of `automation.afterPass` (else the last lane) is for finished work.
+The lane roles come from the lanes' places and steps, not from their ids: the first lane is for new work, the lane with `startAgent` is where the implementation agent works, the lane with `startQa` is for QA (only when a lane has it: QA is optional), and the lane after a QA pass (else the last lane) is for finished work.
 
 ### Steps
 
@@ -80,21 +80,27 @@ The lane roles come from the lanes' places and steps, not from their ids: the fi
 
 `from` is a list of lane ids: the step runs only for a card that comes from one of them. Empty: from any lane. A status change made in Jira runs no step.
 
-## The agent pipeline
+## After the implementation and QA agents
 
 ```json
-"automation": { "afterAgent": "qa", "afterPass": "done", "afterFail": "dev", "maxRounds": 2, "reviewFindings": true }
+"automation": { "afterAgent": "@next", "afterPass": "@next", "afterFail": "@agent", "maxRounds": 2, "reviewFindings": true }
 ```
 
-These fields are only for boards with the implementation agent (`startAgent`) and the QA agent (`startQa`). Each one is a lane id, or `""` for "the card stays in its lane".
+These fields matter only when a lane has `startAgent` or `startQa`; a board needs neither. Use the values above (they are the defaults) unless the user asks for something else. Each field is a place, a lane id, or `""` for "the card stays in its lane":
 
-- `afterAgent`: where the card goes when the implementation agent finishes. A lane with `startQa` starts QA.
-- `afterPass`: where the card goes when QA passes. When a QA team tests the tickets after the QA agent, use `""`: the ticket stays in its QA status.
-- `afterFail`: where the card goes when QA fails. A lane with `startAgent` sends the findings back to the agent.
+- `"@next"`: the lane to the right of the card's lane. On the last lane the card stays.
+- `"@agent"`: the lane with `startAgent`.
+- a lane id: always that lane.
+
+The fields:
+
+- `afterAgent`: when the implementation agent finishes. A lane with `startQa` there starts QA.
+- `afterPass`: when QA passes. When a QA team tests the tickets after the QA agent, use `""`: the ticket stays in its QA status.
+- `afterFail`: when QA finds blockers. A lane with `startAgent` sends them back to the agent.
 - `maxRounds`: QA rounds before Prompt Factory asks the user (1 to 9).
 - `reviewFindings`: a small reviewer agent checks each QA blocker before it goes back.
 
-For a board with no implementation agent, use `{ "afterAgent": "", "afterPass": "", "afterFail": "", "maxRounds": 2, "reviewFindings": true }`.
+A move by the pipeline runs the steps of the new lane, but never starts the implementation agent again.
 
 ## Stages
 
@@ -127,7 +133,7 @@ A stage is an agent step of the board: a code review, a test plan, a triage, a b
 | `projectId` | Always `""`. The user picks the project after the import. |
 | `prompt` | The message to the agent. Placeholders work (below). Prompt Factory adds the earlier stage results of the card, the fields to fill and the outcomes. |
 | `fields` | The values that the agent gives back. `kind`: `text`, `number`, `choice` (one of `choices`), `flag` (true or false), `list` (a list; each item has the `items` fields, or is a text when `items` is empty; one level only). |
-| `outcomes` | The ways the stage can end. `lane`: the lane the card moves to (`""`: it stays). `wait`: the card waits for the user ("Needs you"). |
+| `outcomes` | The ways the stage can end. `lane`: `"@next"` (the lane to the right of the card's lane; the usual choice), a lane id, or `""` (it stays). `wait`: the card waits for the user ("Needs you"). |
 | `effects` | What a result sends out, item by item, after the user clicks (below). |
 
 ### Effects

@@ -13,7 +13,7 @@
       { "id": "bugs", "name": "Bugs found", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
       { "id": "passed", "name": "Passed", "statuses": [], "dropStatus": "", "label": "", "actions": [] }
     ],
-    "automation": { "afterAgent": "", "afterPass": "", "afterFail": "", "maxRounds": 2, "reviewFindings": true },
+    "automation": { "afterAgent": "@next", "afterPass": "@next", "afterFail": "@agent", "maxRounds": 2, "reviewFindings": true },
     "stages": [
       {
         "id": "plan",
@@ -37,7 +37,7 @@
           }
         ],
         "outcomes": [
-          { "name": "planned", "when": "You wrote the test plan.", "lane": "testing", "wait": false },
+          { "name": "planned", "when": "You wrote the test plan.", "lane": "@next", "wait": false },
           { "name": "needs_info", "when": "The ticket does not say enough to plan the tests. Say what is missing in the summary.", "lane": "", "wait": true }
         ],
         "effects": []

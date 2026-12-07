@@ -2538,9 +2538,10 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
     }
     let board = sh.board_of(key);
     let b = sh.board(&board);
-    // The pipeline's next lane. A lane that starts QA needs QA on for this run.
-    let next = b.lane(&b.automation.after_agent).cloned();
+    // The pipeline's next lane (by place: from the lane where the card is).
+    // A lane that starts QA needs QA on for this run.
     let here = ticket_lane(sh, &board, key);
+    let next = b.target(&b.automation.after_agent, &here).and_then(|id| b.lane(&id).cloned());
     let starts_qa = next.as_ref().is_some_and(|l| lane_starts(&b, &l.id, &here, step::START_QA));
     let go = sh
         .update(key, |r| {
@@ -2788,8 +2789,8 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
     }
 
     let round = run.round;
-    let fail_lane = b.lane(&b.automation.after_fail).cloned();
     let here = ticket_lane(sh, &board, key);
+    let fail_lane = b.target(&b.automation.after_fail, &here).and_then(|id| b.lane(&id).cloned());
     let sends_back = fail_lane
         .as_ref()
         .is_some_and(|l| lane_starts(&b, &l.id, &here, step::START_AGENT));
@@ -2944,7 +2945,8 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
         "" if by_user => b.done_lane(),
         // "Stay in its lane": the ticket stays in the QA status, for a QA team.
         "" => here.clone(),
-        id => id.to_string(),
+        // The next lane of the last lane: the card stays.
+        to => b.target(to, &here).unwrap_or_else(|| here.clone()),
     };
     let Some(lane) = b.lane(&target).cloned() else { return };
     // A card held in its lane (Jira refused the move to the lane before)
