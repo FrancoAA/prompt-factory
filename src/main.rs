@@ -4,6 +4,7 @@
 mod actions;
 mod autopilot;
 mod boardfile;
+mod boarddraft;
 mod config;
 mod debug;
 mod engine;
@@ -493,6 +494,22 @@ fn board_import(sh: State<'_, S>, text: String) -> Res<boardfile::Imported> {
 }
 
 /// A built-in template, as `board_import` gives it.
+/// New board → Describe it: starts the agent (`change`: a change to the last draft).
+#[tauri::command]
+fn board_draft_start(sh: State<'_, S>, description: String, projects: Option<Vec<String>>, change: Option<bool>) -> Res<boarddraft::Draft> {
+    boarddraft::start(&sh, description, projects.unwrap_or_default(), change.unwrap_or(false)).map_err(err)
+}
+
+#[tauri::command]
+fn board_draft_state() -> boarddraft::Draft {
+    boarddraft::state()
+}
+
+#[tauri::command]
+fn board_draft_discard() -> Res<()> {
+    boarddraft::discard().map_err(err)
+}
+
 #[tauri::command]
 fn board_template(sh: State<'_, S>, id: String) -> Res<boardfile::Imported> {
     boardfile::template(&sh.config(), &id).map_err(err)
@@ -1249,6 +1266,9 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "board_export" => out(board_export(st(), arg(&a, "id")?)?),
         "board_import" => out(board_import(st(), arg(&a, "text")?)?),
         "board_template" => out(board_template(st(), arg(&a, "id")?)?),
+        "board_draft_start" => out(board_draft_start(st(), arg(&a, "description")?, arg(&a, "projects")?, arg(&a, "change")?)?),
+        "board_draft_state" => out(board_draft_state()),
+        "board_draft_discard" => out(board_draft_discard()?),
         "stage_effect_send" => out(stage_effect_send(st(), arg(&a, "id")?, arg(&a, "effect")?, arg(&a, "items")?).await?),
         "answer_questions" => out(answer_questions(
             st(),
@@ -1296,7 +1316,58 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
     }
 }
 
+/// `prompt-factory board guide` and `prompt-factory board check <file>`: for
+/// people and agents that write board files (see docs/board-guide.md).
+fn board_cli(args: &[String]) -> Option<i32> {
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| *a != "--debug").collect();
+    match rest.as_slice() {
+        ["board", "guide"] => {
+            print!("{}", boarddraft::GUIDE);
+            Some(0)
+        }
+        ["board", "check", path] => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("Cannot read {path}: {e}");
+                    return Some(2);
+                }
+            };
+            match boarddraft::check(&config::Config::load(), &text, &[]) {
+                Ok(imp) => {
+                    let b = &imp.board;
+                    println!("OK: \"{}\" with {} lanes, {} stages and {} sources.", b.name, b.lanes.len(), b.stages.len(), b.sources.len());
+                    for l in &b.lanes {
+                        let steps: Vec<&str> = l.actions.iter().map(|s| s.action.as_str()).collect();
+                        println!("  {}: statuses [{}], steps [{}]", l.name, l.statuses.join(", "), steps.join(", "));
+                    }
+                    for n in &imp.notes {
+                        println!("{} {}", if n.warn { "WARN" } else { "NOTE" }, n.text);
+                        if !n.code.is_empty() {
+                            println!("    {}", n.code.replace('\n', "\n    "));
+                        }
+                    }
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("Not valid: {e}");
+                    Some(1)
+                }
+            }
+        }
+        ["board", ..] => {
+            eprintln!("Use: prompt-factory board guide | prompt-factory board check <file>");
+            Some(2)
+        }
+        _ => None,
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = board_cli(&args) {
+        std::process::exit(code);
+    }
     debug::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1378,6 +1449,9 @@ fn main() {
             board_export_save,
             board_file_pick,
             board_import,
+            board_draft_start,
+            board_draft_state,
+            board_draft_discard,
             board_template,
             answer_questions,
             action_info,
