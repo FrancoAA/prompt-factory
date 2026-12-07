@@ -504,7 +504,8 @@ Do not change files on this machine. Use T3 Code's tools with `environmentId: \"
 }
 
 /// Asks the implementation agent to push its branch so the app can open the MR.
-pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa_passed: bool) -> String {
+/// `qa`: Some(true) after a QA pass, Some(false) before QA (a draft), None on a board with no QA step.
+pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa: Option<bool>) -> String {
     let place = if repo.is_empty() {
         String::new()
     } else {
@@ -512,10 +513,10 @@ pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa_passed
     };
     // Before QA (a draft merge request), do not say that QA passed: the
     // agent copies it into its next summary, and QA reads that summary.
-    let why = if qa_passed {
-        format!("QA passed for {key}.")
-    } else {
-        format!("Prompt Factory opens a draft merge request for {key} before QA.")
+    let why = match qa {
+        Some(true) => format!("QA passed for {key}."),
+        Some(false) => format!("Prompt Factory opens a draft merge request for {key} before QA."),
+        None => format!("Prompt Factory opens a merge request for {key}."),
     };
     let ask = format!(
         "{why}{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
@@ -1411,9 +1412,11 @@ mod tests {
 
     #[test]
     fn push_message_says_qa_passed_only_after_qa() {
-        assert!(push_message("K-1", "b", "/r", false, true).starts_with("QA passed for K-1."));
-        let early = push_message("K-1", "b", "/r", false, false);
+        assert!(push_message("K-1", "b", "/r", false, Some(true)).starts_with("QA passed for K-1."));
+        let early = push_message("K-1", "b", "/r", false, Some(false));
         assert!(!early.contains("QA passed"));
         assert!(early.contains("draft merge request"));
+        let no_qa = push_message("K-1", "b", "/r", false, None);
+        assert!(!no_qa.contains("QA") && !no_qa.contains("draft"));
     }
 }

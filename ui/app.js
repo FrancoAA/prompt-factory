@@ -202,6 +202,25 @@ const doneLaneOf = (b) => {
 };
 /** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
 const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
+/** True when the run's board has a QA step. On a board with none, the agent's result is the end of the agent work. */
+const boardHasQa = (r) => !!qaLaneOf(boardById(r?.board) || curBoard());
+/** True when the run waits for the user. A finished agent waits only for QA, so not on a board with no QA step. */
+const needsYou = (r) => !!r && NEEDS_YOU.has(r.phase) && (r.phase !== "implDone" || boardHasQa(r));
+/** What happens after the agent's step, as one sentence ("" = the card stays). */
+function afterAgentText(b) {
+  const next = (b.lanes || []).find((l) => l.id === laneTarget(b, b.automation?.afterAgent, agentLaneOf(b)));
+  if (!next) return "";
+  return laneHas(next, "startQa") ? `Then a QA agent checks the work in ${next.name}.` : `Then the card moves to ${next.name}.`;
+}
+/** A lane status as Jira writes it: the statuses in a lane are lower case. */
+const statusName = (k) => (snap?.tickets || []).find((t) => t.status?.toLowerCase() === k.toLowerCase())?.status || k;
+/** The Jira status that a move into lane `l` sets, for a text ("" = none). Same order as pick_transition in engine.rs. */
+function laneSetsText(l) {
+  const can = (s) => !!s && !(l.viewOnly || []).some((v) => v.toLowerCase() === s.toLowerCase());
+  if (can(l.dropStatus)) return statusName(l.dropStatus);
+  const list = (l.statuses || []).filter(can);
+  return list.length === 1 ? statusName(list[0]) : list.length ? `a status of ${l.name}` : "";
+}
 /** The Jira statuses of the board's tickets that the user put in no lane and not in "No lane". */
 function unplacedStatuses(b) {
   const placed = new Set([...(b.noLane || []), ...(b.lanes || []).flatMap((l) => l.statuses || [])]);
@@ -805,7 +824,10 @@ function notifyChanges(prev, next) {
     if (!p || (p.phase === r.phase && p.pendingRequests === r.pendingRequests)) continue;
     const title = `${key}: ${runLine(r)}`;
     if (r.phase === "needsInput") say(key, title, r.pendingRequests > 0 ? "Answer the approval in T3 Code." : clip(r.question, 140), "warn", true);
-    else if (r.phase === "implDone") say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
+    else if (r.phase === "implDone") {
+      if (boardHasQa(r)) say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
+      else say(key, title, r.implThread?.branch || r.branch || "", "good");
+    }
     else if (r.phase === "qa" && p.phase !== "qa") say(key, title, `QA agent: ${harnessLabel(r.qa, r.environmentId)}`);
     else if (r.phase === "passed" && p.phase !== "passed") say(key, title, clip(r.qaSummary, 140), "good");
     else if (r.phase === "needsYou") say(key, title, r.question || "Send the findings back, or mark the ticket done.", "error", true);
@@ -837,7 +859,7 @@ function needsYouList() {
     .filter((x) => stageNeeds(x) && !snap.runs?.[x.key])
     .map((x) => [all.find((t) => t.key === x.key && t.board === x.board) || all.find((t) => t.key === x.key), { stage: x, key: x.key, board: x.board, phaseSince: x.finished }])
     .filter(([t]) => t);
-  return [...runCards().filter(([, r]) => NEEDS_YOU.has(r.phase)), ...stages].sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
+  return [...runCards().filter(([, r]) => needsYou(r)), ...stages].sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
 }
 /** The window title shows the count: "(2) Prompt Factory". */
 function syncAttention() {
@@ -935,7 +957,7 @@ function runLook(r) {
     case "needsInput":
       return { tone: "wait", iconTone: "wait", icon: st(r.pendingRequests > 0 ? "alert" : "help") };
     case "implDone":
-      return { tone: "wait", iconTone: "wait", icon: st("shield") };
+      return boardHasQa(r) ? { tone: "wait", iconTone: "wait", icon: st("shield") } : { tone: "pass", iconTone: "pass", icon: st("checkCircle") };
     case "passed":
       return { tone: "pass", iconTone: "pass", icon: st("checkCircle") };
     case "needsYou":
@@ -1005,7 +1027,7 @@ function runLine(r) {
       if (r.noChange) return "No code change needed";
       return r.pendingRequests > 0 ? "Waits for approval in T3 Code" : r.waitingOn === "qa" ? "QA agent waits for your answer" : "Waits for your answer";
     case "implDone":
-      return "Ready for QA";
+      return boardHasQa(r) ? "Ready for QA" : "Agent finished";
     case "passed":
       return doneByYou(r) ? "Marked done" : "QA passed";
     case "needsYou":
@@ -1218,7 +1240,7 @@ function renderShell() {
 
   const withRun = all.map((t) => [t, run(t.key)]).filter(([, r]) => r);
   const needs = needsYouList();
-  const working = runCards().filter(([, r]) => isBusy(r) && !NEEDS_YOU.has(r.phase));
+  const working = runCards().filter(([, r]) => isBusy(r) && !needsYou(r));
 
   const group = (label, count, rows, empty, hot) =>
     `<section class="sb-group"><div class="sb-label">${label}${count ? `<span class="n ${hot ? "tone-wait" : ""}">${count}</span>` : ""}</div>${rows || `<div class="sb-empty">${empty}</div>`}</section>`;
@@ -1742,7 +1764,7 @@ function dropHint(l, from) {
   const first = stepInfo(steps[0].action).hint || `Move to ${l.name}`;
   return steps.length > 1 ? `${first} + ${steps.length - 1} more` : first;
 }
-const waits = (t) => NEEDS_YOU.has(run(t.key)?.phase);
+const waits = (t) => needsYou(run(t.key));
 
 function renderBoard() {
   const tickets = visibleTickets();
@@ -1860,7 +1882,7 @@ function questionsHtml(v) {
 
 function cardHtml(t) {
   const r = run(t.key);
-  const needs = (r && NEEDS_YOU.has(r.phase)) || (!r && stageNeeds(stageNow(t)));
+  const needs = needsYou(r) || (!r && stageNeeds(stageNow(t)));
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
@@ -1971,7 +1993,7 @@ function agentRow(r) {
       detail = clip(r.question, 120) || "Open the ticket to answer.";
       break;
     case "implDone":
-      detail = "Automatic QA is off. Open the ticket to start QA.";
+      detail = boardHasQa(r) ? "Automatic QA is off. Open the ticket to start QA." : r.implThread?.branch || r.branch;
       break;
     case "passed":
       if (r.mrStep === "pushing") detail = "Opening the merge request…";
@@ -1992,8 +2014,8 @@ function agentRow(r) {
 const mrLineHtml = (mr) => `<div class="l2 mr"><span class="tone-${mrTone(mr)}">${ic("gitMerge")}${esc(mrLine(mr))}</span></div>`;
 function agentRowHtml(r, look, l2) {
   // How long it works, or how long it waits for you.
-  const timed = (isBusy(r) && ACTIVE.has(r.phase)) || NEEDS_YOU.has(r.phase);
-  const since = timed ? `<span class="since" title="${NEEDS_YOU.has(r.phase) ? "Waits for you since" : "Works since"} ${esc(clock(r.phaseSince))}">${ago(r.phaseSince)}</span>` : "";
+  const timed = (isBusy(r) && ACTIVE.has(r.phase)) || needsYou(r);
+  const since = timed ? `<span class="since" title="${needsYou(r) ? "Waits for you since" : "Works since"} ${esc(clock(r.phaseSince))}">${ago(r.phaseSince)}</span>` : "";
   return `<div class="card-agent"><span class="tone-${look.iconTone}">${look.icon}</span><div class="tx"><div class="l1 tone-${look.tone}">${esc(runLine(r))}${since}</div>${l2}</div></div>`;
 }
 
@@ -2548,14 +2570,14 @@ function renderComposer(t, r) {
     box.placeholder = answer ? "Answer the agent…" : "Message the implementation agent…";
     box.setAttribute("aria-label", answer ? "Answer the agent" : "Message the implementation agent");
   }
-  const qaAfter = r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
+  const qaAfter = !boardHasQa(r) ? "" : r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
   let hint = "";
   if (answer) hint = "Enter sends. Shift+Enter adds a line.";
   else if (r.phase === "passed") hint = `The agent continues on its branch. ${qaAfter}${r.mr ? " The merge request changes only when the agent pushes again." : ""}`;
   else if (r.phase === "needsYou") hint = `The agent works on your message. ${qaAfter}`;
-  else if (r.phase === "implDone") hint = "The agent continues on its branch. QA does not start by itself.";
+  else if (r.phase === "implDone") hint = `The agent continues on its branch. ${qaAfter}`;
   else if (r.phase === "failed") hint = "The agent gets your message and continues.";
-  $("#composer-hint").textContent = hint;
+  $("#composer-hint").textContent = hint.trim();
   $("#composer-send").disabled = !box.value.trim() || !!box.dataset.sending;
 }
 
@@ -2574,7 +2596,7 @@ function stateCard(t, r) {
     if (other) {
       const b = boardById(other.board);
       return {
-        tone: NEEDS_YOU.has(other.phase) ? "wait" : "idle",
+        tone: needsYou(other) ? "wait" : "idle",
         icon: st("kanban"),
         title: `An agent works on it on ${b?.name || "another board"}`,
         text: `${runLine(other)}. A ticket has one agent run at a time.`,
@@ -2637,7 +2659,7 @@ function stateCard(t, r) {
       tone: "idle",
       icon: st("bot"),
       title: "No agent works on this ticket",
-      text: "An agent implements it on a new branch. Then a second agent checks the work.",
+      text: `An agent implements it on a new branch. ${afterAgentText(boardById(t.board) || curBoard())}`.trim(),
       actions: [{ act: "dispatch", label: "Start agent", icon: "play" }],
     };
   }
@@ -2695,14 +2717,25 @@ function stateCard(t, r) {
         actions: [],
       };
     }
-    case "implDone":
+    case "implDone": {
+      if (boardHasQa(r))
+        return {
+          tone: "wait",
+          icon: st("shield"),
+          title: runLine(r),
+          text: "The agent finished. Automatic QA is off for this run.",
+          actions: [{ act: "qa", label: "Start QA", icon: "shield" }, ...branchActs()],
+        };
+      // A board with no QA step: the agent's result ends the agent work.
+      const mr = r.mr ? [{ act: "tab-mr", label: `Merge request !${r.mr.iid}`, icon: "gitMerge", kind: "outline" }] : snap.gitlab && r.implThread?.id ? [{ act: "mr", label: "Open merge request", icon: "gitMerge" }] : [];
       return {
-        tone: "wait",
-        icon: st("shield"),
+        tone: "pass",
+        icon: st("checkCircle"),
         title: runLine(r),
-        text: "The agent finished. Automatic QA is off for this run.",
-        actions: [{ act: "qa", label: "Start QA", icon: "shield" }, ...branchActs()],
+        text: `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`,
+        actions: [...mr, ...branchActs()],
       };
+    }
     case "passed": {
       const branchText = `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`;
       const title = `${runLine(r)}${r.round > 1 ? ` in round ${r.round}` : ""}`;
@@ -2780,7 +2813,7 @@ function menuItems(t, r) {
   else if (r) {
     if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
     if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)
-      items.push({ act: "done", icon: "checkCircle", label: "Mark as done", hint: "No more QA rounds. The ticket moves to Done." });
+      items.push({ act: "done", icon: "checkCircle", label: "Mark as done", hint: boardHasQa(r) ? "No more QA rounds." : `The ticket moves to ${lane(doneLaneOf(curBoard()))?.name || "the last lane"}.` });
     if (!inDoneLane(t) && r.phase !== "needsInput")
       items.push({ act: "dispatch", icon: "rotate", label: "Start over with a new agent", hint: "New thread and new branch. The old ones stay." });
   }
@@ -4120,13 +4153,21 @@ function envStatus(e) {
 async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const t = ticket(key);
   if (!t) return;
+  // The lane where the agent works (a drop, else the board's agent lane), and the Jira status that the move sets.
+  const startNote = () => {
+    const to = lane(dropLane || agentLaneOf(curBoard()));
+    if (!to || to.id === t.column) return "";
+    const s = t.local ? "" : laneSetsText(to);
+    return `The ${t.local ? "task" : "card"} moves to ${to.name}${s ? `, and Jira to ${s},` : ""} when the agent starts.`;
+  };
+  const hasQa = !!qaLaneOf(curBoard());
   let dirty = () => null;
   const modal = openModal(
     `
     <div class="mh sep"><div><h2>Start an agent on ${esc(key)}</h2><p>${esc(t.summary)}</p></div><button class="btn ghost-muted icon-sm" id="d-close" aria-label="Close">${ic("x")}</button></div>
     <div class="mb" id="d-body"><div class="loading">${spinner()}Reading the ticket and T3 Code…</div></div>
     <div id="d-error" class="alert error mf-alert hidden" role="alert"></div>
-    <div class="mf"><span class="note" id="d-note">${t.local ? "The task moves to In Progress when the agent starts." : "Jira moves to In Progress when the agent starts."}</span><span class="spacer"></span>
+    <div class="mf"><span class="note" id="d-note">${esc(startNote())}</span><span class="spacer"></span>
       <button class="btn ghost" id="d-cancel">Cancel</button><button class="btn primary" id="d-start" disabled>${ic("play")}Start agent</button></div>`,
     { guard: () => dirty() }
   );
@@ -4197,11 +4238,11 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       <div class="field" id="d-base-field"><label>Worktree from</label><select class="input mono" id="d-base"><option>…</option></select></div>
     </div>
     <p class="help" id="d-repo-hint"></p>
-    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(lanes().find((l) => l.id === laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard()))), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
+    <div class="qa-row${hasQa ? "" : " hidden"}"><label class="check"><input type="checkbox" id="d-qa" ${hasQa && hasStep(lanes().find((l) => l.id === laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard()))), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
       <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
     <div id="d-qa-picker" class="qa-picker hidden"></div>
-    <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>Open a draft merge request before QA</span></label></div>
-    <p class="help mr-help">Off: the merge request opens after QA passes. On: it opens as a draft when the agent finishes, gets each fix, and becomes ready when QA passes.</p>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>${hasQa ? "Open a draft merge request before QA" : "Open a merge request when the agent finishes"}</span></label></div>
+    ${hasQa ? `<p class="help mr-help">Off: the merge request opens after QA passes. On: it opens as a draft when the agent finishes, gets each fix, and becomes ready when QA passes.</p>` : ""}
     ${note ? `<p class="help with-icon">${ic("message")}<span>The instructions include the comment from ${esc(note.author)}. Open "Instructions and branch" to read them.</span></p>` : ""}
     <details class="more" id="d-more" ${ui.moreOpen ? "open" : ""}><summary>${ic("chevronDown", "chev")}Instructions and branch</summary>
       <div class="stack">
@@ -4316,11 +4357,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     else if (env && !envOnline(env)) block = `${envName(env)} does not answer (${envStatus(env)}). Choose another machine, or try again later.`;
     $("#d-offline", modal).innerHTML = block ? `<div class="alert warning">${ic("alert")}<div class="alert-body">${esc(block)}</div></div>` : "";
     startBtn.disabled = !!block || startBtn.dataset.busy === "1";
-    $("#d-note", modal).textContent = reading
-      ? "If you start now, the agent uses the harness that is selected now."
-      : t.local
-        ? "The task moves to In Progress when the agent starts."
-        : "Jira moves to In Progress when the agent starts.";
+    $("#d-note", modal).textContent = reading ? "If you start now, the agent uses the harness that is selected now." : startNote();
   }
 
   const sel = $("#d-project", modal);
@@ -5351,7 +5388,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.innerHTML = `<div><h3>Stages</h3><p class="d">The agent steps of this board. A lane step starts a stage when a card enters the lane, and the ticket panel can run one. The outcome that the agent chooses moves the card, or makes it wait for you.</p></div>
         <div class="stg">
           <div class="stg-list">${bd.stages.map(item).join("")}
-            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Their lanes are in the Agent pipeline on the Lanes page.</span></span></button>
+            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Add them as steps of a lane on the Lanes page; each step says where the card goes next.</span></span></button>
             <button type="button" class="btn ghost sm stg-add" data-stg-add>${ic("plus")}Add a stage</button></div>
           ${st ? editor(st) : `<div class="stg-ed stg-none"><p class="help">No stage yet. A stage can review a merge request, plan the tests for a ticket, explore a web page for bugs, or anything that you can write as a prompt.</p><div><button type="button" class="btn primary sm" data-stg-add>${ic("plus")}Add a stage</button></div></div>`}
         </div>`;
