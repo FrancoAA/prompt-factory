@@ -596,7 +596,7 @@ impl Shared {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| anyhow!("Jira is not connected."))
+            .ok_or_else(|| anyhow!("Jira is not connected. Connect it in Settings → Jira."))
     }
 
     pub fn snapshot(&self) -> Snapshot {

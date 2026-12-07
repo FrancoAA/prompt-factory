@@ -947,6 +947,38 @@ body.resizing .drawer { animation: none; }
 .sr-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 12px; color: var(--text-muted); }
 .sr-meta b { font-weight: 600; }
 .ev-body .stage-res { margin-top: 6px; }
+/* Stage effects: the items to send, each with its check box, then what was sent. */
+.fx { display: grid; gap: 8px; margin-top: 10px; font-size: 13px; }
+.fx-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.fx-h svg.i, .fx-h .st { flex: none; }
+.fx.done .fx-h { color: var(--success-fg); }
+.fx-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
+.fx-items li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 8px; border-radius: 6px; }
+.fx-items li:hover { background: var(--row-hover); }
+.fx-items input[type="checkbox"] { margin: 3px 0 0; }
+.fx-items li:has(input:not(:checked)) .fx-body { opacity: 0.55; }
+.fx-items li.sent .fx-body { opacity: 0.8; }
+.fx-mark { display: grid; place-items: center; height: 18px; color: var(--text-muted); }
+.fx-mark.sent { color: var(--success-fg); }
+.fx-items li.unsent .fx-body { opacity: 0.55; }
+.fx-body { min-width: 0; }
+.fx-link { margin-top: 2px; }
+.fx-ask { display: flex; gap: 6px; align-items: flex-start; margin: 0; }
+.fx-ask svg.i { flex: none; margin-top: 2px; }
+/* Settings → Stages → Effects: when, what, which list, ask; then the item fields. */
+.stg-es { display: grid; gap: 8px; margin-bottom: 6px; }
+.stg-e { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.stg-e-r { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; grid-template-areas: "kind kind del" "when list list" "ask ask ask"; gap: 6px; align-items: center; }
+.stg-e-r > [data-ef="when"] { grid-area: when; }
+.stg-e-r > [data-ef="kind"] { grid-area: kind; }
+.stg-e-r > [data-ef="list"] { grid-area: list; }
+.stg-e-r > .check { grid-area: ask; white-space: nowrap; font-size: 12.5px; }
+.stg-e-r > [data-e-del] { grid-area: del; }
+.stg-e-r.more { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); grid-template-areas: none; padding-top: 6px; border-top: 1px solid var(--border); }
+.stg-e-r select, .stg-e-l > .input { min-width: 0; width: 100%; }
+.stg-e-l { display: grid; gap: 3px; font-size: 12px; color: var(--text-muted); min-width: 0; }
+.stg-e .warn-help { color: var(--warning-fg); display: flex; gap: 6px; align-items: flex-start; margin: 0; }
+.stg-e .warn-help svg.i { flex: none; margin-top: 2px; }
 /* Settings → Stages: the list, and the editor of the chosen stage. */
 .stg { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: start; }
 .stg-list { display: grid; gap: 4px; }

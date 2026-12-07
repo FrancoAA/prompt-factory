@@ -11,6 +11,7 @@ mod gitlab;
 mod jira;
 mod prompts;
 mod setup;
+mod effects;
 mod sources;
 mod stages;
 mod stats;
@@ -427,6 +428,14 @@ fn run_stage(sh: State<'_, S>, key: String, stage: String, board: Option<String>
 #[tauri::command]
 fn stage_done(sh: State<'_, S>, id: String) -> Res<Snapshot> {
     stages::done(&sh, &id).map_err(err)?;
+    Ok(sh.snapshot())
+}
+
+/// Sends the chosen items of a stage result's effect: merge request comments
+/// or Jira issues. Items that fail stay in the effect's error.
+#[tauri::command]
+async fn stage_effect_send(sh: State<'_, S>, id: String, effect: String, items: Vec<usize>) -> Res<Snapshot> {
+    effects::send(&sh, &id, &effect, &items).await.map_err(err)?;
     Ok(sh.snapshot())
 }
 
@@ -1170,6 +1179,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "run_action" => out(run_action(st(), key()?, arg(&a, "action")?)?),
         "run_stage" => out(run_stage(st(), key()?, arg(&a, "stage")?, arg(&a, "board")?)?),
         "stage_done" => out(stage_done(st(), arg(&a, "id")?)?),
+        "stage_effect_send" => out(stage_effect_send(st(), arg(&a, "id")?, arg(&a, "effect")?, arg(&a, "items")?).await?),
         "answer_questions" => out(answer_questions(
             st(),
             key()?,
@@ -1293,6 +1303,7 @@ fn main() {
             run_action,
             run_stage,
             stage_done,
+            stage_effect_send,
             answer_questions,
             action_info,
             set_action_secret,

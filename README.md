@@ -193,11 +193,14 @@ A stage is an agent step that you make for a board: a code review, an explorator
 | **Prompt** | What to do. Placeholders such as `{{key}}`, `{{summary}}`, `{{description}}`, `{{mr_url}}` and `{{mr_branch}}` work. |
 | **Outcomes** | The ends that the agent can choose, each with **When** (for the agent) and **Then**: move the card to a lane, or **wait for you**. With no outcome, the stage has one: `done`, which waits. |
 | **Result fields** | What the agent must fill in: text, a number, a choice, a yes/no flag, or a list of items with their own fields (for example findings with file, line and severity). |
+| **Effects** | What Prompt Factory does with the items of a List field when the stage ends: after any outcome, or after one outcome. **Comment on the merge request** posts each item on the card's merge request, on its file and line (from the item fields that you choose). **Create Jira issues** makes a Jira issue (a Bug by default) from each item, in the project of the effect or of the card, and links it to the card's ticket. With **Ask me first** (on by default), nothing goes out until you click. |
 
 - A lane step starts a stage when a card enters the lane: in **Settings → Lanes**, **Add a step…** lists the stages of the board, and **New stage…**. The **⋯** menu of a ticket has **Run a stage**.
 - The agent gets the card, its merge request (when it has one), where it works, the results of the earlier stages on the card, and an output schema with `summary`, `outcome` and the fields. The implementation agent also gets the earlier stage results of its board.
 - An outcome with a lane moves the card there, and that lane's steps run. An outcome that waits, a question and a failure show on the card and in **Needs you**. The status card shows the summary and the fields, with **Done** (or **Dismiss** for a failure or a question), **Run again** and **Open the thread**. A new run of the same stage ends the older result that waits.
 - The log of a ticket (**Stages and lane actions**) keeps each run with its outcome and fields.
+- **Effects that ask** make the result wait in **Needs you** ("3 findings to post"). The status card lists the items, each with a check box. Untick the items that must not go out, then click **Post 2 comments to !482** (or **Create 2 Jira bugs**). **Done, send nothing** ends the result and sends nothing. The comments and issues go out with your GitLab token and your Jira account, as you. When GitLab does not accept a comment on a line (for example, the line is not in the diff), the comment goes on the merge request, with the file and line at its start. When a send fails, the error shows and the button tries again; items that went out are not sent again. Each sent item shows its link (`src/auth.rs:42`, `PF-12`). A new run of the stage ends the older result's effects that still wait.
+- An effect without **Ask me first** sends all items as soon as the stage ends. Use it only for a stage that you trust.
 
 ## Lanes
 
@@ -467,6 +470,7 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
 | `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
+| `src/effects.rs` | Stage effects: the items of a result list as merge request comments or Jira issues, after the user's click |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |

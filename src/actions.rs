@@ -61,6 +61,35 @@ pub struct ActionRun {
     /// The user dismissed a stage run that failed or asked a question. The log keeps it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cleared: bool,
+    /// A stage's effects for this result (see stages.rs and effects.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectRun>,
+}
+
+/// One effect of a stage result.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectRun {
+    /// The stage's effect id.
+    pub effect: String,
+    /// asks (waits for the user to choose and click) | sending | done | failed | skipped
+    pub state: String,
+    /// The list items that went out.
+    pub sent: Vec<SentItem>,
+    /// Why the last send failed, item by item.
+    pub error: String,
+}
+
+/// A list item that an effect sent.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SentItem {
+    /// The item's place in the list (0 = first).
+    pub item: usize,
+    /// The comment or the issue: a web link.
+    pub link: String,
+    /// What to show: a Jira key, or "file:line".
+    pub label: String,
 }
 
 /// The questions of readiness checks that the user answered in Prompt Factory, for

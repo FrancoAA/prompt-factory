@@ -300,6 +300,104 @@ pub struct Stage {
     pub prompt: String,
     pub fields: Vec<ResultField>,
     pub outcomes: Vec<Outcome>,
+    /// What the result does outside Prompt Factory, after an outcome.
+    pub effects: Vec<Effect>,
+}
+
+/// What an effect sends: one thing for each item of a result list.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectKind {
+    /// A comment on the card's merge request, on the item's file and line.
+    #[default]
+    MrComments,
+    /// A Jira issue (for example a bug) for each item.
+    JiraIssues,
+}
+
+/// What a stage result does outside Prompt Factory: for each item of a
+/// result list, a merge request comment or a Jira issue. With `ask`, nothing
+/// goes out until the user chooses the items and clicks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Effect {
+    pub id: String,
+    /// The outcome that sends it. Empty: any outcome.
+    pub when: String,
+    pub kind: EffectKind,
+    /// The result list whose items it sends.
+    pub list: String,
+    /// Ask me first: the user chooses the items and clicks. On by default.
+    pub ask: bool,
+    /// MrComments: the item fields with the file path and the line.
+    pub file_field: String,
+    pub line_field: String,
+    /// JiraIssues: the project key (empty: the card's Jira project), the
+    /// issue type name, and the item field for the issue title.
+    pub project: String,
+    pub issue_type: String,
+    pub title_field: String,
+}
+
+impl Default for Effect {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            when: String::new(),
+            kind: EffectKind::MrComments,
+            list: String::new(),
+            ask: true,
+            file_field: String::new(),
+            line_field: String::new(),
+            project: String::new(),
+            issue_type: String::new(),
+            title_field: String::new(),
+        }
+    }
+}
+
+impl Effect {
+    /// Valid against the stage's fields and outcomes. False: drop it.
+    fn normalize(&mut self, fields: &[ResultField], outcomes: &[Outcome]) -> bool {
+        self.when = field_name(&self.when);
+        if !self.when.is_empty() && !outcomes.iter().any(|o| o.name == self.when) {
+            self.when.clear();
+        }
+        let Some(list) = fields.iter().find(|f| f.name == self.list && f.kind == FieldKind::List) else {
+            // No list (yet): the first list field, if any.
+            let Some(first) = fields.iter().find(|f| f.kind == FieldKind::List) else { return false };
+            self.list = first.name.clone();
+            return self.normalize(fields, outcomes);
+        };
+        // An item field by name, else the first one the test accepts.
+        let pick = |cur: &str, names: &[&str], ok: &dyn Fn(&ResultField) -> bool| -> String {
+            let items = &list.items;
+            if items.iter().any(|f| f.name == cur) {
+                return cur.to_string();
+            }
+            names
+                .iter()
+                .find_map(|n| items.iter().find(|f| f.name == *n))
+                .or_else(|| items.iter().find(|f| ok(f)))
+                .map(|f| f.name.clone())
+                .unwrap_or_default()
+        };
+        self.file_field = pick(&self.file_field, &["file", "path", "file_path"], &|_| false);
+        self.line_field = pick(&self.line_field, &["line", "line_number"], &|f| f.kind == FieldKind::Number);
+        // No title field: the summary is the first line of the item's main text.
+        self.title_field = pick(&self.title_field, &["title", "summary", "name"], &|_| false);
+        self.project = self.project.trim().to_uppercase();
+        self.issue_type = self.issue_type.trim().to_string();
+        if self.issue_type.is_empty() {
+            self.issue_type = "Bug".into();
+        }
+        true
+    }
+
+    /// True when the outcome sends it.
+    pub fn applies(&self, outcome: &str) -> bool {
+        self.when.is_empty() || self.when == outcome
+    }
 }
 
 /// Field and outcome names the result always has.
@@ -373,6 +471,20 @@ impl Stage {
         if self.outcomes.is_empty() {
             self.outcomes.push(Outcome { name: "done".into(), when: "You finished the task.".into(), lane: String::new(), wait: true });
         }
+        let (fields, outcomes) = (&self.fields, &self.outcomes);
+        let mut ids = std::collections::HashSet::new();
+        self.effects.retain_mut(|e| {
+            e.id = board_id(&e.id);
+            if e.id.is_empty() || ids.contains(&e.id) {
+                e.id = (1..).map(|i| format!("effect-{i}")).find(|x| !ids.contains(x)).unwrap();
+            }
+            ids.insert(e.id.clone());
+            e.normalize(fields, outcomes)
+        });
+    }
+
+    pub fn effect(&self, id: &str) -> Option<&Effect> {
+        self.effects.iter().find(|e| e.id == id)
     }
 }
 
@@ -1407,6 +1519,38 @@ pub fn delete_secret(v: Vault, site: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effects_stay_valid() {
+        let item = |name: &str, kind: FieldKind| ResultField { name: name.into(), kind, ..Default::default() };
+        let mut st = Stage {
+            fields: vec![ResultField {
+                name: "findings".into(),
+                kind: FieldKind::List,
+                items: vec![item("path", FieldKind::Text), item("at", FieldKind::Number), item("title", FieldKind::Text)],
+                ..Default::default()
+            }],
+            outcomes: vec![Outcome { name: "changes".into(), ..Default::default() }],
+            effects: vec![
+                // An effect from the UI: only its kind and outcome.
+                serde_json::from_str(r#"{"when":"changes","kind":"jiraIssues"}"#).unwrap(),
+                Effect { when: "gone".into(), list: "nope".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        st.normalize(&[]);
+        let (a, b) = (&st.effects[0], &st.effects[1]);
+        assert!(a.ask, "Ask me first is on by default");
+        assert_eq!((a.list.as_str(), a.file_field.as_str(), a.line_field.as_str(), a.title_field.as_str()), ("findings", "path", "at", "title"));
+        assert_eq!(a.issue_type, "Bug");
+        assert_ne!(a.id, b.id);
+        // An unknown outcome means any outcome; an unknown list takes the first list.
+        assert_eq!((b.when.as_str(), b.list.as_str()), ("", "findings"));
+        // With no list field, an effect has nothing to send: it goes.
+        st.fields.clear();
+        st.normalize(&[]);
+        assert!(st.effects.is_empty());
+    }
 
     #[test]
     fn parallel_atomic_writes_all_land() {

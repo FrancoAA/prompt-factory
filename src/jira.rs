@@ -581,6 +581,12 @@ impl Jira {
         Ok(key)
     }
 
+    /// Links two issues with Jira's "Relates" link type.
+    pub async fn relate(&self, a: &str, b: &str) -> Result<()> {
+        let body = json!({ "type": { "name": "Relates" }, "inwardIssue": { "key": a }, "outwardIssue": { "key": b } });
+        self.send(self.http.post(self.api("issueLink")).json(&body)).await.map(|_| ())
+    }
+
     /// Assigns the issue to me. For a create screen with no assignee field.
     pub async fn assign(&self, key: &str, me: &Me) -> Result<()> {
         let body = if self.cloud { json!({ "accountId": me.account_id }) } else { json!({ "name": me.account_id }) };

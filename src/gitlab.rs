@@ -537,6 +537,51 @@ impl GitLab {
         on
     }
 
+    /// The MR's diff versions (base, start, head), for comments on a line.
+    pub async fn diff_refs(&self, mr: &MergeRequest) -> Result<DiffRefs> {
+        let v = self.send(self.http.get(self.mr_api(mr, ""))).await?;
+        let r = &v["diff_refs"];
+        let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+        let refs = DiffRefs { base: s("base_sha"), start: s("start_sha"), head: s("head_sha") };
+        if refs.head.is_empty() {
+            bail!("GitLab gave no diff for merge request !{}.", mr.iid);
+        }
+        Ok(refs)
+    }
+
+    /// Starts a discussion on a line of the MR's new version. Returns the
+    /// comment's web link. GitLab refuses a line that is not in the diff.
+    pub async fn comment_on_line(&self, mr: &MergeRequest, refs: &DiffRefs, path: &str, line: u64, body: &str) -> Result<String> {
+        let v = self
+            .send(self.http.post(self.mr_api(mr, "/discussions")).json(&json!({
+                "body": body,
+                "position": {
+                    "position_type": "text",
+                    "base_sha": refs.base,
+                    "start_sha": refs.start,
+                    "head_sha": refs.head,
+                    "old_path": path,
+                    "new_path": path,
+                    "new_line": line,
+                },
+            })))
+            .await?;
+        Ok(self.note_link(mr, &v["notes"][0]["id"]))
+    }
+
+    /// A comment on the MR, not on a line. Returns its web link.
+    pub async fn comment(&self, mr: &MergeRequest, body: &str) -> Result<String> {
+        let v = self.send(self.http.post(self.mr_api(mr, "/notes")).json(&json!({ "body": body }))).await?;
+        Ok(self.note_link(mr, &v["id"]))
+    }
+
+    fn note_link(&self, mr: &MergeRequest, id: &Value) -> String {
+        match id.as_u64() {
+            Some(n) if !mr.web_url.is_empty() => format!("{}#note_{n}", mr.web_url),
+            _ => mr.web_url.clone(),
+        }
+    }
+
     /// Reads the MR, its head pipeline, its approvals and its merge train car.
     pub async fn refresh(&self, mr: &MergeRequest) -> Result<MergeRequest> {
         let v = self
@@ -573,6 +618,14 @@ impl GitLab {
         }
         Ok(out)
     }
+}
+
+/// The commits of an MR's diff: GitLab needs them for a comment on a line.
+#[derive(Debug, Clone, Default)]
+pub struct DiffRefs {
+    pub base: String,
+    pub start: String,
+    pub head: String,
 }
 
 /// A merge request that a board source found, with the text for its card.

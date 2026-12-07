@@ -266,20 +266,27 @@ pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
         actions::finish(sh, &id, "failed", "Skipped: this stage was still running for the card.".into(), String::new());
         return;
     }
-    // A new run replaces the stage's older result that waited for the user.
+    // A new run replaces the stage's older result that waited for the user,
+    // and what it waited to send.
     for r in sh.action_runs.lock().unwrap().iter_mut() {
         if r.key == key && r.board == b.id && r.action == action && r.state == "waits" && r.id != id {
             r.state = "ok".into();
+            crate::effects::skip_waiting(r);
         }
     }
-    let (state, detail, link, outcome) = match go(sh, &id, &st, key, mv).await {
+    let (mut state, detail, link, outcome) = match go(sh, &id, &st, key, mv).await {
         Ok(x) => x,
         Err(e) => ("failed", e.to_string(), String::new(), String::new()),
     };
+    // Effects that ask first make the result wait for the user.
+    if (state == "ok" || state == "waits") && crate::effects::prepare(sh, &id, &st, &outcome) {
+        state = "waits";
+    }
     actions::finish(sh, &id, state, detail, link);
     if state == "failed" || state == "input" {
         return;
     }
+    crate::effects::launch(sh, &id, &st);
     // Then the outcome's lane, with its steps (which can start the next stage).
     let Some(o) = st.outcome(&outcome).cloned() else { return };
     if !o.lane.is_empty()
@@ -361,7 +368,10 @@ pub fn done(sh: &S, run_id: &str) -> Result<()> {
         let r = log.iter_mut().find(|r| r.id == run_id).ok_or_else(|| anyhow!("The result is gone."))?;
         // A result that waits is done. A failure or a question is only dismissed, so the log keeps it.
         match r.state.as_str() {
-            "waits" => r.state = "ok".into(),
+            "waits" => {
+                r.state = "ok".into();
+                crate::effects::skip_waiting(r);
+            }
             "failed" | "input" => r.cleared = true,
             _ => {}
         }

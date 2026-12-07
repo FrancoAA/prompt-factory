@@ -188,6 +188,11 @@ const doneLaneOf = (b) => {
 };
 /** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
 const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
+/** True when the card is in its board's done lane. */
+function inDoneLane(t) {
+  const b = boardById(t.board) || curBoard();
+  return (b.lanes || []).length > 1 && t.column === doneLaneOf(b);
+}
 /** new | work | qa | done | "" — for the lane's icon and colour. */
 function laneRole(l, b = curBoard()) {
   const L = b.lanes || [];
@@ -255,6 +260,8 @@ const ui = {
   answers: {},
   /** "Also add my answers to Jira", per action run id. */
   answersToJira: {},
+  // Effect items the user unticked: "runId:effectId" → Set of item indexes.
+  fxOff: {},
   /** The finding the user dismisses now: { key, i, text }. */
   dismiss: null,
   project: "all",
@@ -2347,7 +2354,8 @@ function renderDrawer() {
   // Closed by default on small screens; the user's choice stays for this ticket and state.
   const foldable = !!card.html;
   const ck = `${t.key}|${r ? r.phase : readiness(t.key)?.verdict || "none"}`;
-  const open = !foldable || (ui.stateOpen.get(ck) ?? !smallPanel());
+  // Items to send stay in view: the user sees them before the send button.
+  const open = !foldable || (ui.stateOpen.get(ck) ?? (card.keepOpen || !smallPanel()));
   const menu = menuItems(t, r);
   if (!menu.length) ui.menuOpen = false;
   const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
@@ -2370,7 +2378,7 @@ function renderDrawer() {
   const actionBtn = (a, i) => {
     const kind = a.kind || (i === 0 ? "primary" : "outline");
     const pending = a.act && busyBtn(a.act);
-    return `<button class="btn sm ${kind}" ${a.act ? `data-act="${a.act}"` : `data-url="${esc(a.url)}"`} ${pending ? "disabled" : ""}>${
+    return `<button class="btn sm ${kind}" ${a.act ? `data-act="${a.act}"` : `data-url="${esc(a.url)}"`} ${pending || a.disabled ? "disabled" : ""}>${
       pending ? spinner() : a.icon ? ic(a.icon) : ""
     }${esc(a.label)}</button>`;
   };
@@ -2420,7 +2428,7 @@ function renderDrawer() {
     </div>`);
   $("#drawer-head").querySelectorAll(".q-answer").forEach(growTextarea);
   // An open card that leaves the tabs too little room starts closed (until the user opens it).
-  if (foldable && open && !ui.stateOpen.has(ck) && $("#drawer-body").clientHeight < 240) {
+  if (foldable && open && !card.keepOpen && !ui.stateOpen.has(ck) && $("#drawer-body").clientHeight < 240) {
     ui.stateOpen.set(ck, false);
     return renderDrawer();
   }
@@ -2515,7 +2523,7 @@ function stateCard(t, r) {
     }
     const sx = stageNow(t);
     if (sx) return stageCard(t, sx);
-    if (t.column === "done") return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
+    if (inDoneLane(t)) return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
     const v = readiness(t.key);
     const thread = v?.link ? [{ url: v.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
     if (v?.verdict === "checking")
@@ -2713,7 +2721,7 @@ function menuItems(t, r) {
     if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
     if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)
       items.push({ act: "done", icon: "checkCircle", label: "Mark as done", hint: "No more QA rounds. The ticket moves to Done." });
-    if (t.column !== "done" && r.phase !== "needsInput")
+    if (!inDoneLane(t) && r.phase !== "needsInput")
       items.push({ act: "dispatch", icon: "rotate", label: "Start over with a new agent", hint: "New thread and new branch. The old ones stay." });
   }
   // The keyboard path for a drag: move the ticket in Jira.
@@ -2803,7 +2811,8 @@ function stageNow(t) {
 /** Stage states that need the user: a result that waits, a question, a failure. */
 const STAGE_NEEDS = new Set(["waits", "input", "failed"]);
 /** The short line of a stage run that needs the user. */
-const stageNeedLine = (x) => (x.state === "failed" ? `${x.name} failed` : x.state === "input" ? `${x.name} asks you` : x.outcome ? `${x.name}: ${x.outcome}` : x.name);
+const stageNeedLine = (x) =>
+  x.state === "failed" ? `${x.name} failed` : x.state === "input" ? `${x.name} asks you` : fxNeedLine(x) || (x.outcome ? `${x.name}: ${x.outcome}` : x.name);
 /** The stage of a stage run, from its board. */
 const stageOf = (x) => (boardById(x.board)?.stages || curBoard().stages || []).find((s) => `stage:${s.id}` === x.action) || null;
 /** A field value as text. */
@@ -2820,32 +2829,124 @@ const fieldLabel = (n) => (n.charAt(0).toUpperCase() + n.slice(1)).replace(/_/g,
  * each list as numbered items. In an item, the longest text is the main line
  * and the other values go under it.
  */
-function resultHtml(x) {
+/** One item of a result list: short values as badges, the main text, the other values under it. */
+function itemHtml(it) {
+  if (it == null || typeof it !== "object") return `<span class="sr-main">${esc(fieldText(it))}</span>`;
+  const entries = Object.entries(it);
+  const MAIN = ["text", "description", "problem", "message", "finding", "body", "comment"];
+  const texts = entries.filter(([, y]) => typeof y === "string");
+  const main = MAIN.map((n) => texts.find(([k]) => k === n)).find(Boolean) || texts.sort((a, b) => b[1].length - a[1].length)[0];
+  const rest = entries.filter((e) => e !== main);
+  // A short choice-like value (for example severity) shows as a badge.
+  const badges = rest.filter(([, y]) => typeof y === "string" && y.length <= 14 && !/[/.:]/.test(y));
+  const meta = rest.filter((e) => !badges.includes(e));
+  return `${badges.map(([k, y]) => `<span class="badge outline sr-badge" title="${esc(fieldLabel(k))}">${esc(y)}</span>`).join("")}<span class="sr-main">${esc(main ? main[1] : "")}</span>${
+    meta.length ? `<span class="sr-meta">${meta.map(([k, y]) => `<span><b>${esc(fieldLabel(k))}</b> <span class="mono">${esc(fieldText(y))}</span></span>`).join("")}</span>` : ""
+  }`;
+}
+/** A stage result's fields. `skip`: list fields that an effect shows (with check boxes). */
+function resultHtml(x, skip = new Set()) {
   const res = x.result && typeof x.result === "object" ? x.result : {};
   const defs = stageOf(x)?.fields?.length ? stageOf(x).fields : Object.keys(res).map((name) => ({ name, kind: Array.isArray(res[name]) ? "list" : "text" }));
   const single = [];
   const lists = [];
   for (const d of defs) {
     const v = res[d.name];
-    if (v === undefined) continue;
+    if (v === undefined || skip.has(d.name)) continue;
     if (Array.isArray(v)) {
-      const items = v.map((it) => {
-        if (it == null || typeof it !== "object") return `<li><span class="sr-main">${esc(fieldText(it))}</span></li>`;
-        const entries = Object.entries(it);
-        const main = entries.filter(([, y]) => typeof y === "string").sort((a, b) => b[1].length - a[1].length)[0];
-        const rest = entries.filter((e) => e !== main);
-        // A short choice-like value (for example severity) shows as a badge.
-        const badges = rest.filter(([, y]) => typeof y === "string" && y.length <= 14 && !/[/.:]/.test(y));
-        const meta = rest.filter((e) => !badges.includes(e));
-        return `<li>${badges.map(([k, y]) => `<span class="badge outline sr-badge" title="${esc(fieldLabel(k))}">${esc(y)}</span>`).join("")}<span class="sr-main">${esc(main ? main[1] : "")}</span>${
-          meta.length ? `<span class="sr-meta">${meta.map(([k, y]) => `<span><b>${esc(fieldLabel(k))}</b> <span class="mono">${esc(fieldText(y))}</span></span>`).join("")}</span>` : ""
-        }</li>`;
-      });
+      const items = v.map((it) => `<li>${itemHtml(it)}</li>`);
       lists.push(`<div class="sr-list"><div class="sr-h">${esc(fieldLabel(d.name))} · ${v.length}</div>${v.length ? `<ol class="sr-items">${items.join("")}</ol>` : `<p class="help">None.</p>`}</div>`);
     } else single.push(`<dt>${esc(fieldLabel(d.name))}</dt><dd>${esc(fieldText(v))}</dd>`);
   }
   if (!single.length && !lists.length) return "";
   return `<div class="stage-res">${single.length ? `<dl class="kv sr-kv">${single.join("")}</dl>` : ""}${lists.join("")}</div>`;
+}
+// ------------------------------------------------------------ stage effects
+
+/** The stage effect of an effect run. */
+const fxOf = (x, er) => (stageOf(x)?.effects || []).find((e) => e.id === er.effect) || null;
+/** The items of the effect's list in the result. */
+const fxItems = (x, e) => (Array.isArray(x.result?.[e.list]) ? x.result[e.list] : []);
+/** The effects of a result that wait for the user: asks, or failed. */
+const fxOpen = (x) => (x.effects || []).filter((er) => er.state === "asks" || er.state === "failed" || er.state === "sending");
+/** "2 comments", "1 bug". */
+function fxNoun(e, n) {
+  const w = e.kind === "jiraIssues" ? (e.issueType || "Bug").toLowerCase() : "comment";
+  return `${n} ${w}${n === 1 ? "" : "s"}`;
+}
+/** The card's merge request as "!482", for the button. */
+function fxMrRef(t) {
+  const m = ticketMr(t.key);
+  return m ? `!${m.iid}` : isMrCard(t) ? mrRef(t).iid : "the merge request";
+}
+/** The items the user chose: not sent yet, and not unticked. */
+function fxChosen(x, e, er) {
+  const off = ui.fxOff[`${x.id}:${er.effect}`] || new Set();
+  return fxItems(x, e)
+    .map((_, i) => i)
+    .filter((i) => !off.has(i) && !(er.sent || []).some((s) => s.item === i));
+}
+/** The short line of a result that waits for its effects: "3 findings to post". */
+function fxNeedLine(x) {
+  const er = fxOpen(x)[0];
+  const e = er && fxOf(x, er);
+  if (!e) return "";
+  const n = fxItems(x, e).length - (er.sent || []).length;
+  return e.kind === "jiraIssues" ? `${fxNoun(e, n)} to create` : `${n} ${fieldLabel(e.list).toLowerCase()} to post`;
+}
+/** A Jira effect with no project of its own needs a Jira ticket: it uses the ticket's project. */
+const fxNoProject = (t, e) => e.kind === "jiraIssues" && !e.project && (t.local || isMrCard(t));
+/** The send button of an effect that waits. */
+function fxAction(t, x, er) {
+  const e = fxOf(x, er);
+  if (!e || er.state === "sending") return null;
+  const n = fxChosen(x, e, er).length;
+  const label = e.kind === "jiraIssues" ? `Create ${n} Jira ${fxNoun(e, n).replace(/^\d+ /, "")}` : `Post ${fxNoun(e, n)} to ${fxMrRef(t)}`;
+  return { act: `fx-send:${x.id}:${er.effect}`, label, icon: e.kind === "jiraIssues" ? "plus" : "send", disabled: !n || fxNoProject(t, e) };
+}
+/** What the effects of a result did, or the items to choose. */
+function effectsHtml(t, x) {
+  return (x.effects || [])
+    .map((er) => {
+      const e = fxOf(x, er);
+      if (!e) return "";
+      const items = fxItems(x, e);
+      const sentAt = (i) => (er.sent || []).find((s) => s.item === i);
+      const off = ui.fxOff[`${x.id}:${er.effect}`] || new Set();
+      const open = er.state === "asks" || er.state === "failed" || er.state === "sending";
+      const where =
+        e.kind === "jiraIssues"
+          ? fxNoProject(t, e)
+            ? `This card is not a Jira ticket, so it has no Jira project. Set the project of the effect in Settings → Stages.`
+            : `Each item becomes a Jira ${esc(e.issueType || "Bug")} in ${e.project ? `project <b>${esc(e.project)}</b>` : `the ${esc(t.projectKey || "card's")} project`}${t.local || isMrCard(t) ? "" : `, linked to ${esc(t.key)}`}.`
+          : `Each item becomes a comment on ${esc(fxMrRef(t))}, on its file and line when it has them. The comments go out with your GitLab token, as you.`;
+      const rows = items
+        .map((it, i) => {
+          const s = sentAt(i);
+          // Sent: a check. Waits: a check box. Closed and not sent: a dash.
+          const box = s
+            ? `<span class="fx-mark sent" title="Sent">${ic("check")}</span>`
+            : open
+              ? `<input type="checkbox" data-fx-item="${i}" data-fx="${esc(x.id)}:${esc(er.effect)}" ${off.has(i) ? "" : "checked"} ${er.state === "sending" ? "disabled" : ""} aria-label="Send item ${i + 1}">`
+              : `<span class="fx-mark" title="Not sent">–</span>`;
+          const link = s ? `<button class="btn ghost xs fx-link" data-url="${esc(s.link)}">${esc(s.label)}${ic("external")}</button>` : "";
+          return `<li class="${s ? "sent" : open ? "" : "unsent"}">${box}<div class="fx-body">${itemHtml(it)}${link}</div></li>`;
+        })
+        .join("");
+      const head =
+        er.state === "done"
+          ? `${ic("checkCircle")}${e.kind === "jiraIssues" ? `Created ${fxNoun(e, (er.sent || []).length)}` : `Posted ${fxNoun(e, (er.sent || []).length)} to ${esc(fxMrRef(t))}`}`
+          : er.state === "skipped"
+            ? `${ic("x")}Not sent`
+            : er.state === "sending"
+              ? `${spinner()}${e.kind === "jiraIssues" ? "Creating the issues…" : "Posting the comments…"}`
+              : `${ic(e.kind === "jiraIssues" ? "bug" : "message")}${esc(fieldLabel(e.list))} · choose what goes out`;
+      return `<div class="fx ${er.state}"><div class="fx-h">${head}</div>
+        <ul class="fx-items">${rows}</ul>
+        ${er.error ? `<div class="alert error">${ic("alert")}<div class="alert-body">${esc(er.error)}</div></div>` : ""}
+        ${open ? `<p class="help fx-ask">${ic("info")}<span>Prompt Factory sends nothing until you click. ${where}</span></p>` : ""}</div>`;
+    })
+    .join("");
 }
 /** The stages that ran on the card, as a row of chips: the newest run of each stage. */
 function stageBarHtml(t) {
@@ -2866,7 +2967,7 @@ function stageRow(t) {
     x.state === "running"
       ? ["run", spinner(), `${x.name} · ${ago(x.started)}`, WORKSPACES[stageOf(x)?.workspace]?.short || ""]
       : x.state === "waits"
-        ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, "Waits for you"]
+        ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, fxNeedLine(x) || "Waits for you"]
         : x.state === "input"
           ? ["wait", ic("help"), `${x.name} asks you`, "Answer in T3 Code"]
           : ["fail", ic("alert"), `${x.name} failed`, clip(x.detail || "", 80)];
@@ -2886,14 +2987,23 @@ function stageCard(t, x) {
     return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name} asks you a question`, text: x.detail || "Answer it in T3 Code.", html: bar, actions: [...thread, dismiss] };
   if (x.state === "failed")
     return { tone: "fail", icon: `<span class="st">${ic("alert")}</span>`, title: `${x.name} failed`, text: x.detail, html: bar, actions: [...again, ...thread, dismiss] };
+  // Lists that an effect sends show once, with their check boxes.
+  const fxLists = new Set((x.effects || []).map((er) => fxOf(x, er)?.list).filter(Boolean));
+  const sends = fxOpen(x).map((er) => fxAction(t, x, er)).filter(Boolean);
   return {
     tone: "wait",
     icon: `<span class="st">${ic("help")}</span>`,
     title: x.outcome ? `${x.name}: ${x.outcome}` : `${x.name} gave no known outcome`,
     text: x.detail,
-    html: bar + resultHtml(x),
-    sum: clip(x.detail || "", 90),
-    actions: [{ act: `stage-done:${x.id}`, label: "Done", icon: "check" }, ...again, ...thread],
+    html: bar + resultHtml(x, fxLists) + effectsHtml(t, x),
+    sum: fxNeedLine(x) || clip(x.detail || "", 90),
+    keepOpen: sends.length > 0,
+    actions: [
+      ...sends,
+      { act: `stage-done:${x.id}`, label: sends.length ? "Done, send nothing" : "Done", icon: "check", kind: sends.length ? "outline" : undefined },
+      ...again,
+      ...thread,
+    ],
   };
 }
 /** The lane steps and custom actions that ran for the ticket, newest first. */
@@ -2909,7 +3019,7 @@ function actionRunsHtml(t) {
       : "";
     const link = x.link ? `<div><button class="btn ghost xs" data-url="${esc(x.link)}">${ic("thread")}Open the agent thread${ic("external")}</button></div>` : "";
     return `<div class="ev"><div class="ic ${cls}">${ic(icon, x.state === "running" ? "spin" : "")}</div><div class="ev-body"><div class="what"><span>${esc(x.name)}</span><span class="when">${clock(x.started)}</span></div>
-      <div class="when">${esc(why)} · ${esc(label)}</div>${detail}${x.kind === "stage" && x.state !== "waits" ? resultHtml(x) : ""}${link}</div></div>`;
+      <div class="when">${esc(why)} · ${esc(label)}</div>${detail}${x.kind === "stage" && x.state !== "waits" ? resultHtml(x, new Set((x.effects || []).map((er) => fxOf(x, er)?.list).filter(Boolean))) + effectsHtml(t, x) : ""}${link}</div></div>`;
   });
   return `<div class="act-runs"><h4 class="sec-h">${ic("zap")}Stages and lane actions</h4><div class="tl">${rows.join("")}</div></div>`;
 }
@@ -3438,6 +3548,15 @@ $("#drawer-head").addEventListener("input", (e) => {
   }
 });
 $("#drawer-head").addEventListener("change", (e) => {
+  if (e.target.matches("[data-fx-item]")) {
+    const k = e.target.dataset.fx;
+    const off = (ui.fxOff[k] ||= new Set());
+    const i = Number(e.target.dataset.fxItem);
+    if (e.target.checked) off.delete(i);
+    else off.add(i);
+    // The button counts the chosen items.
+    return renderDrawer();
+  }
   if (!e.target.matches("[data-answers-jira]")) return;
   const id = e.target.closest(".state")?.querySelector("[data-run]")?.dataset.run;
   if (id) ui.answersToJira[id] = e.target.checked;
@@ -3549,6 +3668,16 @@ $("#drawer-head").addEventListener("click", async (e) => {
     return act(() => invoke("run_stage", { key, stage: x.id, board: t.board }), { ok: `${key}: ${x.name} started`, err: `Could not run ${x.name} for ${key}` });
   }
   if (what.startsWith("stage-done:")) return act(() => invoke("stage_done", { id: what.slice(11) }), { err: "Could not mark the result as done" });
+  if (what.startsWith("fx-send:")) {
+    const [id, effect] = what.slice(8).split(":");
+    const x = (snap.actionRuns || []).find((y) => y.id === id);
+    const er = x?.effects?.find((y) => y.effect === effect);
+    const e = er && fxOf(x, er);
+    if (!e) return;
+    const items = fxChosen(x, e, er);
+    if (!items.length) return;
+    return act(() => invoke("stage_effect_send", { id, effect, items }), { err: e.kind === "jiraIssues" ? "Could not create the issues" : "Could not post the comments" });
+  }
   if (what.startsWith("run-action:")) {
     const a = (snap.config.actions || []).find((x) => x.id === what.slice(11));
     if (!a) return;
@@ -4712,6 +4841,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       prompt: "",
       fields: [],
       outcomes: [{ name: "done", when: "You finished the task.", lane: "", wait: true }],
+      effects: [],
     };
     (bd.stages ||= []).push(st);
     touched = true;
@@ -4767,6 +4897,63 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <label class="check"><input type="checkbox" data-of="wait" data-oi="${i}" ${o.wait ? "checked" : ""}><span>Waits for you</span></label>
         <button type="button" class="btn ghost-muted icon-xs" data-o-del="${i}" aria-label="Delete ${esc(o.name)}" title="Delete" ${stage().outcomes.length < 2 ? "disabled" : ""}>${ic("trash")}</button>
       </div>`;
+    // Effects: what Prompt Factory does with the items of a list field.
+    const listFields = (st) => st.fields.filter((f) => f.kind === "list" && f.name.trim());
+    const itemFields = (st, e) => st.fields.find((f) => f.name === e.list)?.items || [];
+    /** The item field for a role, by its name, like the app does. */
+    const pickItem = (st, e, names, kinds) => {
+      const items = itemFields(st, e);
+      return (items.find((f) => names.includes(f.name.toLowerCase())) || items.find((f) => kinds.includes(f.kind)))?.name || "";
+    };
+    const fitEffect = (st, e) => {
+      const lists = listFields(st);
+      if (!lists.some((f) => f.name === e.list)) e.list = lists[0]?.name || "";
+      const names = itemFields(st, e).map((f) => f.name);
+      if (!names.includes(e.fileField)) e.fileField = pickItem(st, e, ["file", "path", "file_path"], []);
+      if (!names.includes(e.lineField)) e.lineField = pickItem(st, e, ["line", "line_number"], ["number"]);
+      if (!names.includes(e.titleField)) e.titleField = pickItem(st, e, ["title", "summary", "name"], []);
+    };
+    const FX_KINDS = { mrComments: "Comment on the merge request", jiraIssues: "Create Jira issues" };
+    const itemSel = (st, e, i, key, none) =>
+      `<select class="input" data-ef="${key}" data-ei="${i}"><option value="">${none}</option>${itemFields(st, e)
+        .filter((f) => f.name.trim())
+        .map((f) => `<option value="${esc(f.name)}" ${e[key] === f.name ? "selected" : ""}>${esc(f.name)}</option>`)
+        .join("")}</select>`;
+    const effectRow = (st, e, i) => {
+      fitEffect(st, e);
+      const when = `<select class="input" data-ef="when" data-ei="${i}" aria-label="When"><option value="">Any outcome</option>${st.outcomes
+        .filter((o) => o.name.trim())
+        .map((o) => `<option value="${esc(o.name)}" ${e.when === o.name ? "selected" : ""}>When ${esc(o.name)}</option>`)
+        .join("")}</select>`;
+      const kind = `<select class="input" data-ef="kind" data-ei="${i}" aria-label="What it does">${Object.entries(FX_KINDS)
+        .map(([k, n]) => `<option value="${k}" ${e.kind === k ? "selected" : ""}>${n}</option>`)
+        .join("")}</select>`;
+      const list = `<select class="input" data-ef="list" data-ei="${i}" aria-label="List field">${listFields(st)
+        .map((f) => `<option value="${esc(f.name)}" ${e.list === f.name ? "selected" : ""}>Items of ${esc(f.name)}</option>`)
+        .join("")}</select>`;
+      const more =
+        e.kind === "jiraIssues"
+          ? `<label class="stg-e-l"><span>Project</span><input class="input mono" data-ef="project" data-ei="${i}" value="${esc(e.project)}" placeholder="Same as the card" spellcheck="false"></label>
+             <label class="stg-e-l"><span>Issue type</span><input class="input" data-ef="issueType" data-ei="${i}" value="${esc(e.issueType)}" placeholder="Bug"></label>
+             <label class="stg-e-l"><span>Title from</span>${itemSel(st, e, i, "titleField", "The item's first line")}</label>`
+          : `<label class="stg-e-l"><span>File from</span>${itemSel(st, e, i, "fileField", "No file: a general comment")}</label>
+             <label class="stg-e-l"><span>Line from</span>${itemSel(st, e, i, "lineField", "No line")}</label>`;
+      return `<div class="stg-e" data-erow="${i}">
+        <div class="stg-e-r">${when}${kind}${list}
+          <label class="check"><input type="checkbox" data-ef="ask" data-ei="${i}" ${e.ask ? "checked" : ""}><span>Ask me first</span></label>
+          <button type="button" class="btn ghost-muted icon-xs" data-e-del="${i}" aria-label="Delete the effect" title="Delete">${ic("trash")}</button></div>
+        <div class="stg-e-r more">${more}</div>
+        ${e.ask ? "" : `<p class="help warn-help">${ic("alert")}<span>Prompt Factory sends the items with no check by you, as soon as the stage ends.</span></p>`}
+      </div>`;
+    };
+    const effectsField = (st) => {
+      const lists = listFields(st);
+      return `<div class="field"><label>Effects</label><p class="help">What Prompt Factory does with the items of a list field when the stage ends. With "Ask me first", the card waits in Needs you, and you choose the items to send.</p>
+          <div class="stg-es">${(st.effects || []).map((e, i) => effectRow(st, e, i)).join("")}</div>
+          <div><button type="button" class="btn ghost xs" data-e-add ${lists.length ? "" : "disabled"}>${ic("plus")}Add an effect</button>${
+            lists.length ? "" : `<p class="help">Add a List result field first, for example findings. An effect sends its items.</p>`
+          }</div></div>`;
+    };
     const insertMenu = () =>
       `<select class="input st-add ins-sel" data-stg-ins aria-label="Insert a placeholder"><option value="">Insert a placeholder…</option>${info.placeholders
         .map((v) => `<option value="{{${esc(v.name)}}}">{{${esc(v.name)}}} · ${esc(v.help)}</option>`)
@@ -4798,6 +4985,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <div class="field"><label>Result fields</label><p class="help">What the agent must give back, besides its summary. The card shows them, and the next stages get them.</p>
           <div class="stg-fs">${st.fields.map((f, i) => fieldRow(f, String(i))).join("")}</div>
           <div><button type="button" class="btn ghost xs" data-f-add="">${ic("plus")}Add a field</button></div></div>
+        ${effectsField(st)}
         <div class="stg-foot"><p class="help">${
           used.length ? `Starts when a card enters ${used.map((n) => `<b>${esc(n)}</b>`).join(", ")}.` : "No lane starts it yet. Add it to a lane in Settings → Lanes, or run it from the ticket panel."
         }</p><span class="spacer"></span><button type="button" class="btn danger-outline sm" data-stg-del>${ic("trash")}Delete stage</button></div>
@@ -4841,6 +5029,10 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         }
       }
       if (t.dataset.of && t.type !== "checkbox" && t.tagName !== "SELECT") st.outcomes[Number(t.dataset.oi)][t.dataset.of] = t.value;
+      if (t.dataset.ef && t.tagName === "INPUT" && t.type !== "checkbox") {
+        const e = st.effects[Number(t.dataset.ei)];
+        e[t.dataset.ef] = t.dataset.ef === "project" ? t.value.toUpperCase() : t.value;
+      }
       if (t.dataset.ff && t.tagName !== "SELECT") {
         const f = fieldAt(t.dataset.fpath);
         if (!f) return;
@@ -4863,6 +5055,17 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         return;
       }
       if (t.dataset.sf === "projectId") st.projectId = t.value;
+      if (t.dataset.ef && (t.tagName === "SELECT" || t.type === "checkbox")) {
+        const e = st.effects[Number(t.dataset.ei)];
+        e[t.dataset.ef] = t.type === "checkbox" ? t.checked : t.value;
+        touched = true;
+        // The kind and the list change the other selects; "ask" shows or hides the warning.
+        if (["kind", "list", "ask"].includes(t.dataset.ef)) {
+          draw();
+          main.querySelector(`[data-ef="${t.dataset.ef}"][data-ei="${t.dataset.ei}"]`)?.focus();
+        }
+        return;
+      }
       if (t.dataset.of === "lane") st.outcomes[Number(t.dataset.oi)].lane = t.value;
       if (t.dataset.of === "wait") st.outcomes[Number(t.dataset.oi)].wait = t.checked;
       if (t.dataset.ff === "kind") {
@@ -4908,6 +5111,16 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       }
       if (t.dataset.oDel != null) {
         st.outcomes.splice(Number(t.dataset.oDel), 1);
+        return draw();
+      }
+      if (t.matches("[data-e-add]")) {
+        const e = { id: `effect-${Date.now().toString(36)}`, when: "", kind: "mrComments", list: "", ask: true, fileField: "", lineField: "", project: "", issueType: "Bug", titleField: "" };
+        (st.effects ||= []).push(e);
+        draw();
+        return main.querySelector(`[data-ef="kind"][data-ei="${st.effects.length - 1}"]`)?.focus();
+      }
+      if (t.dataset.eDel != null) {
+        st.effects.splice(Number(t.dataset.eDel), 1);
         return draw();
       }
       if (t.dataset.fAdd != null) {
