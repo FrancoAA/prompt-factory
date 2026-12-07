@@ -317,6 +317,7 @@ pub fn collect(sh: &S) -> StatsData {
         }
     }
     let action_runs = sh.action_runs.lock().unwrap().clone();
+    let cfg = sh.config();
     let mut keys: HashSet<String> = runs.iter().map(|(r, _)| r.key.clone()).collect();
     keys.extend(action_runs.iter().filter(|a| a.kind == "agent").map(|a| a.key.clone()));
 
@@ -347,7 +348,7 @@ pub fn collect(sh: &S) -> StatsData {
     for key in &keys {
         let names = action_names(key);
         let list = by_key.get(key).cloned().unwrap_or_default();
-        let mut tasks: Vec<Task> = list.iter().map(|(r, archived)| task_of(r, *archived)).collect();
+        let mut tasks: Vec<Task> = list.iter().map(|(r, archived)| task_of(r, *archived, cfg.board(&r.board).qa_lane().is_empty())).collect();
         if tasks.is_empty() {
             // Lane actions only: one task for the ticket.
             let first = action_runs.iter().filter(|a| &a.key == key).map(|a| a.started.clone()).min().unwrap_or_default();
@@ -446,8 +447,9 @@ pub fn cost_on_day(sh: &S, day: chrono::NaiveDate) -> f64 {
         .sum()
 }
 
-fn task_of(r: &Run, archived: bool) -> Task {
-    let state = phase_state(r.phase);
+/// `no_qa`: the run's board has no QA step, so the agent's result is the end of the agent work.
+fn task_of(r: &Run, archived: bool, no_qa: bool) -> Task {
+    let state = if no_qa && r.phase == Phase::ImplDone { "done" } else { phase_state(r.phase) };
     let pass_at = r.events.iter().rev().find(|e| e.kind == "pass").map(|e| e.at.clone());
     let mr = r.mr.as_ref().map(|m| MrInfo {
         iid: m.iid,
@@ -1436,7 +1438,7 @@ fn opt_message(sh: &S, scope: &str) -> Result<(String, String)> {
         )
     };
     let msg = format!(
-        "You are the Optimize agent of Prompt Factory. Prompt Factory takes Jira tickets and gives them to agents in T3 Code: a developer agent implements the ticket, a QA agent checks it, and failed QA findings go back to the developer for a new round. A finding reviewer can check QA blockers first. When the agents work on a linked machine, a coordinator thread on this machine drives them.
+        "You are the Optimize agent of Prompt Factory. Prompt Factory takes Jira tickets and gives them to agents in T3 Code: a developer agent implements the ticket. On a board with a QA step, a QA agent checks it, and failed QA findings go back to the developer for a new round. A finding reviewer can check QA blockers first. When the agents work on a linked machine, a coordinator thread on this machine drives them.
 
 Find why the agents used so many tokens, and suggest changes that use fewer tokens without worse work.
 

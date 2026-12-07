@@ -8,7 +8,7 @@
  * - Tokens: T3 Code's token numbers of each turn (the sum of its requests).
  * - Prices: T3 Code's price list. A subscription does not pay them.
  * A linked machine's agents are not here: only the coordinator threads that drive them.
- * Uses app.js globals: $, esc, ic, ui, setHtml, invoke, openDrawer, ticket, toast.
+ * Uses app.js globals: $, esc, ic, ui, setHtml, invoke, openDrawer, ticket, toast, boards, qaLaneOf.
  */
 
 const STEP_NAMES = { implement: "Developer", qa: "QA", review: "Finding review", action: "Lane action" };
@@ -59,7 +59,7 @@ const fmtCost = (n) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`);
 const fmtMinutes = (m) => (m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, "0")} min`);
 const fmtPct = (x) => `${Math.round(x * 100)}%`;
 
-/** The numbers of one time window [a, b): done tickets, MRs, tokens, cost, QA rounds, agent time. */
+/** The numbers of one time window [a, b): done and started tickets, MRs, tokens, cost, QA rounds, agent time. */
 function statsWindow(data, a, b) {
   const inWin = (iso) => iso && ms(iso) >= a && ms(iso) < b;
   const steps = data.tasks.flatMap((t) => t.steps.filter((s) => inWin(s.started)));
@@ -73,6 +73,7 @@ function statsWindow(data, a, b) {
     steps,
     total: sumSteps(steps),
     done: data.tasks.filter((t) => inWin(t.doneAt)).length,
+    started: data.tasks.filter((t) => inWin(t.started)).length,
     mrs: withMr.length,
     merged: withMr.filter((t) => t.mr.state === "merged").length,
     qaTasks: rounds.length,
@@ -188,6 +189,10 @@ function renderStats() {
   const perDonePrev = p.prev.done ? p.prev.total.cost / p.prev.done : 0;
   const share = p.total.tokens ? p.total.cacheRead / p.total.tokens : 0;
   const before = `the ${p.days} days before`;
+  // "Done" follows each board's lanes: a QA pass, or the agent's result on a board with no QA step.
+  const qaAll = boards().every((b) => qaLaneOf(b));
+  const qaAny = boards().some((b) => qaLaneOf(b));
+  const doneSub = qaAll ? "QA passed or marked done" : qaAny ? "QA passed, or the agent finished" : "Agent finished or marked done";
   // good: up is good (more done work). neutral: up is not good or bad by itself (more work uses more tokens).
   const tile = ({ label, value, sub, title = "", get, cur, prev, fmt, good = "neutral", pts = false }) =>
     `<div class="sx-tile"${title ? ` title="${esc(title)}"` : ""}>
@@ -210,11 +215,15 @@ function renderStats() {
     </div>
     ${notes.length ? `<div class="sx-notes">${notes.map((n) => `<div>${n}</div>`).join("")}</div>` : ""}
     <div class="sx-tiles">
-      ${tile({ label: "Tickets done", value: fmtInt(p.done), sub: p.hasPrev ? `${fmtInt(p.prev.done)} in ${before}` : "QA passed or marked done", get: (w) => w.done, cur: p.done, prev: p.prev.done, fmt: fmtInt, good: "up" })}
+      ${tile({ label: "Tickets done", value: fmtInt(p.done), sub: p.hasPrev ? `${fmtInt(p.prev.done)} in ${before}` : doneSub, get: (w) => w.done, cur: p.done, prev: p.prev.done, fmt: fmtInt, good: "up" })}
       ${tile({ label: "Merge requests", value: fmtInt(p.mrs), sub: `${fmtInt(p.merged)} merged`, get: (w) => w.mrs, cur: p.mrs, prev: p.prev.mrs, fmt: fmtInt, good: "up" })}
       ${tile({ label: "Tokens", value: fmtCompact(p.total.tokens), sub: `${fmtCompact(p.total.output)} output · ${fmtPct(share)} cache reads`, title: `${fmtInt(p.total.tokens)} tokens: ${fmtInt(p.total.input)} input, ${fmtInt(p.total.cacheWrite)} cache writes, ${fmtInt(p.total.cacheRead)} cache reads, ${fmtInt(p.total.output)} output`, get: (w) => w.total.tokens, cur: p.total.tokens, prev: p.prev.total.tokens, fmt: fmtCompact })}
       ${tile({ label: "Estimated cost", value: fmtCost(p.total.cost), sub: p.done ? `${fmtCost(perDone)} per ticket done${p.hasPrev && perDonePrev ? `, was ${fmtCost(perDonePrev)}` : ""}` : "No ticket done", get: (w) => w.total.cost, cur: p.total.cost, prev: p.prev.total.cost, fmt: fmtCost })}
-      ${tile({ label: "QA first pass", value: p.firstPass == null ? "–" : fmtPct(p.firstPass), sub: p.qaTasks ? `${p.avgRounds.toFixed(1)} rounds on average` : "No QA in this period", get: (w) => w.firstPass, cur: p.firstPass, prev: p.prev.firstPass, fmt: fmtPct, good: "up", pts: true })}
+      ${
+        qaAny || p.qaTasks
+          ? tile({ label: "QA first pass", value: p.firstPass == null ? "–" : fmtPct(p.firstPass), sub: p.qaTasks ? `${p.avgRounds.toFixed(1)} rounds on average` : "No QA in this period", get: (w) => w.firstPass, cur: p.firstPass, prev: p.prev.firstPass, fmt: fmtPct, good: "up", pts: true })
+          : tile({ label: "Tickets started", value: fmtInt(p.started), sub: p.hasPrev ? `${fmtInt(p.prev.started)} in ${before}` : "An agent started on them", get: (w) => w.started, cur: p.started, prev: p.prev.started, fmt: fmtInt, good: "up" })
+      }
       ${tile({ label: "Agent time", value: fmtMinutes(p.total.minutes), sub: `${fmtInt(p.total.turns)} agent turns`, get: (w) => w.total.minutes, cur: p.total.minutes, prev: p.prev.total.minutes, fmt: fmtMinutes })}
     </div>
     <section class="sx-card">
@@ -233,7 +242,7 @@ function renderStats() {
     <section class="sx-about">
       <h3>${ic("info")}Where the numbers come from</h3>
       <ul>
-        <li><b>Tasks</b>: the runs, the runs that you forgot or started again (Prompt Factory keeps a copy), and the lane actions. Done: QA passed, or you marked it done.</li>
+        <li><b>Tasks</b>: the runs, the runs that you forgot or started again (Prompt Factory keeps a copy), and the lane actions. Done: QA passed, you marked it done, or the agent finished on a board with no QA step.</li>
         <li><b>Tokens</b>: each agent turn of each T3 Code thread whose title starts with the ticket key. T3 Code adds up the tokens of all the requests of a turn; they are the same numbers as the agent's own log.</li>
         <li><b>Estimated cost</b> uses T3 Code's price list. A subscription plan does not pay these prices.</li>
         <li><b>Not counted</b>: agents on a linked machine (only their coordinator threads on this computer are here), and agent work outside Prompt Factory.</li>
@@ -293,10 +302,13 @@ function statsSpark(values, withPrev = true) {
 
 /** A bar chart with one series. Each bar has a hit target the full height of the plot. */
 function statsChart(buckets, fmt, size) {
+  if (!buckets.some((b) => b.value)) return `<div class="sx-empty">No agent work in this period.</div>`;
   const max = niceMax(Math.max(0, ...buckets.map((b) => b.value)));
   const every = Math.max(1, Math.ceil(buckets.length / (size === "big" ? 8 : 4)));
+  // A small maximum can round the middle label to the same text as a neighbour: then it shows no text.
+  const labels = [fmt(max), fmt(max * 0.5), "0"];
   const grid = [1, 0.5, 0]
-    .map((f) => `<div class="sx-gl" style="--y:${(1 - f) * 100}%"><span>${f === 0 ? "0" : fmt(max * f)}</span></div>`)
+    .map((f, i) => `<div class="sx-gl" style="--y:${(1 - f) * 100}%"><span>${i === 1 && (labels[1] === labels[0] || labels[1] === fmt(0)) ? "" : labels[i]}</span></div>`)
     .join("");
   const bars = buckets
     .map(
