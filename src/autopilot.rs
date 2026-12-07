@@ -362,10 +362,7 @@ static LOG: Mutex<Option<Vec<LogEntry>>> = Mutex::new(None);
 pub fn read_log() -> Vec<LogEntry> {
     let mut g = LOG.lock().unwrap();
     g.get_or_insert_with(|| {
-        std::fs::read_to_string(log_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        crate::store::load_json(&log_path())
     })
     .clone()
 }

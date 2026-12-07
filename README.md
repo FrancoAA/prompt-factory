@@ -489,6 +489,8 @@ The CLI has no `project list`, so the app reads projects from T3 Code's state da
 
 Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an agent works, the agent continues in T3 Code. When the app starts again, it checks each thread. When a thread is done, the app asks that agent for its result in the required format and continues the workflow. If you answer an agent inside T3 Code, the app sees the new run and follows it.
 
+When a saved file (settings, runs, tasks or a log) has an error, for example after a hand edit, Prompt Factory does not overwrite it. It moves the file to `<name>.bad-<date-time>` in the same folder, starts without it, and shows the path in a red banner. Correct the file and put it back while the app is closed.
+
 ## Code
 
 | File | What it does |

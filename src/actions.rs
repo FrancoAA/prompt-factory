@@ -155,10 +155,7 @@ pub(crate) fn log_path() -> std::path::PathBuf {
 
 /// The saved log. Runs that were at work when Prompt Factory stopped have no waiter now.
 pub fn load_log() -> Vec<ActionRun> {
-    let mut log: Vec<ActionRun> = std::fs::read_to_string(log_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut log: Vec<ActionRun> = crate::store::load_json(&log_path());
     for r in log.iter_mut().filter(|r| r.state == "running") {
         r.state = "failed".into();
         r.finished = now();

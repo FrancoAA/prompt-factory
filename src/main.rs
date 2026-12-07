@@ -17,6 +17,7 @@ mod effects;
 mod sources;
 mod stages;
 mod stats;
+mod store;
 mod tasks;
 mod t3;
 mod themes;
