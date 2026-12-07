@@ -5,9 +5,6 @@
 const TASK_TYPES = ["Task", "Bug", "Story"];
 const TASK_PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
 
-/** True for a local task (it lives only in Prompt Factory). */
-const isLocal = (t) => !!t?.local;
-
 /**
  * Opens the dialog.
  * - `lane`: the lane of a new task (from a lane menu).

@@ -421,10 +421,10 @@ async function optDecide(scope, id, decision) {
     optUi.store = await invoke("optimize_decide", { scope, id, decision });
     if (decision === "approve") {
       const g = optUi.store.results[scope]?.suggestions.find((x) => x.id === id);
-      if (g && g.kind !== "advice") toast?.("Change applied", g.title, "good");
+      if (g && g.kind !== "advice") toast("Change applied", g.title, "good");
     }
   } catch (e) {
-    toast?.("Could not change the setting", String(e), "error");
+    toast("Could not change the setting", String(e), "error");
   }
   delete optUi.busy[sid];
   renderStats();
@@ -452,7 +452,7 @@ document.addEventListener("click", async (e) => {
     try {
       optUi.store = await invoke("optimize_start", { scope: optId(optUi.scope) });
     } catch (err) {
-      toast?.("Could not start the Optimize agent", String(err), "error");
+      toast("Could not start the Optimize agent", String(err), "error");
     }
     optWatch();
     renderStats();

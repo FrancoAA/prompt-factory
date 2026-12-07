@@ -18,6 +18,7 @@
 //!
 //! An MR found by two sources is one card, on the first board that finds it.
 
+use crate::actions::now;
 use crate::config::{Board, MrSource};
 use crate::engine::{FoundMr, S};
 use crate::gitlab::{MergeRequest, SourceMr};
@@ -44,10 +45,6 @@ pub struct SourceStatus {
 /// The status key of a source: `board|source`.
 pub fn status_key(board: &str, source: &str) -> String {
     format!("{board}|{source}")
-}
-
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// True when an agent or a stage works on the card or waits for the user:

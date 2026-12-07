@@ -6,6 +6,7 @@
 //! Each task is on one board (a task from before boards: the first board).
 //! The tasks are kept in `tasks.json` in the app data folder.
 
+use crate::actions::now;
 use crate::config::{Config, app_data_dir, write_atomic};
 use crate::engine::S;
 use crate::jira::{Comment, Details, Ticket};
@@ -78,10 +79,6 @@ pub fn load() -> Store {
 fn save(store: &Store) -> Result<()> {
     std::fs::create_dir_all(app_data_dir())?;
     write_atomic(&path(), serde_json::to_string_pretty(store)?.as_bytes())
-}
-
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// The board ticket of a task. Its status is its lane's name; the status

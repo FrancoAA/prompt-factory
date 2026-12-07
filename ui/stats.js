@@ -143,7 +143,7 @@ async function loadStats() {
   renderStats();
   try {
     statsUi.data = await invoke("stats_data");
-    await optLoadState?.();
+    await optLoadState();
   } catch (e) {
     statsUi.error = String(e);
   }
@@ -152,7 +152,7 @@ async function loadStats() {
 }
 
 function openStats() {
-  if (ui.drawerKey) closeDrawer?.();
+  if (ui.drawerKey) closeDrawer();
   ui.view = "stats";
   statsUi.page = "stats";
   document.body.classList.add("view-stats");
@@ -430,11 +430,11 @@ document.addEventListener("click", (e) => {
   const open = e.target.closest("[data-sx-open]");
   if (open) {
     const key = open.dataset.sxOpen;
-    if (typeof ticket === "function" && ticket(key)) {
+    if (ticket(key)) {
       closeStats();
       return openTicket(key);
     }
-    return toast?.("The ticket is not on the board", `${key} is not in the board's Jira query now.`, "");
+    return toast("The ticket is not on the board", `${key} is not in the board's Jira query now.`, "");
   }
   if (e.target.closest("button, a")) return;
   const row = e.target.closest(".sx-row");

@@ -14,7 +14,7 @@ const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
 // viewer looks at, unless the call names another board.
 const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "set_filter", "autopilot_pause", "draft_dispatch"]);
 const invoke = (cmd, args) => {
-  if (BOARD_CMDS.has(cmd) && args && args.board == null && typeof curBoard === "function") args = { ...args, board: curBoard().id };
+  if (BOARD_CMDS.has(cmd) && args && args.board == null) args = { ...args, board: curBoard().id };
   if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
   const t0 = performance.now();
   const ms = () => Math.round(performance.now() - t0);
@@ -497,9 +497,6 @@ const mrRef = (t) => {
 function typeIcon(t) {
   const c = typeClass(t);
   return `<span class="type-ic ${c}" title="${esc(t)}">${ic(TYPE_ICON[c])}</span>`;
-}
-function prioHigh(p) {
-  return /highest|high|critical|blocker|urgent/i.test(p || "");
 }
 /** Jira priority as an icon: red double chevron, amber chevron, blue chevron, or equal bars. */
 function prioIcon(p) {
@@ -1206,7 +1203,7 @@ function boardsNavHtml() {
   return `<div class="sb-label">Boards</div>${rows}
     <button class="sb-row sb-quiet" data-new-board>${ic("plus")}<span class="lbl">New board</span></button>
     <div class="sb-views-gap"></div>
-    <button class="sb-row ${stats ? "on" : ""}" data-view="stats" data-open-stats>${ic("chart")}<span class="lbl">Stats</span></button>`;
+    <button class="sb-row ${stats ? "on" : ""}" data-open-stats>${ic("chart")}<span class="lbl">Stats</span></button>`;
 }
 
 function renderShell() {
@@ -3958,8 +3955,6 @@ async function loadHarnesses() {
 }
 
 const OTHER = "__other";
-// Jira status categories as Jira names them.
-const CATEGORY_NAME = { new: "To Do", indeterminate: "In Progress", done: "Done" };
 
 /**
  * A harness picker: provider, model and option selects.
@@ -4437,7 +4432,6 @@ function sourceLine(s) {
 /** What a board file or template gives: its sources, lanes, stages and effects, and the notes. */
 function boardPreviewHtml(imp) {
   const b = imp.board;
-  const laneName = (id) => b.lanes.find((l) => l.id === id)?.name || "";
   const stageName = (a) => b.stages.find((s) => `stage:${s.id}` === a)?.name;
   const srcs = [b.jql ? `Jira: <code>${esc(clip(b.jql, 90))}</code>` : "", ...(b.sources || []).map((s) => `GitLab: ${esc(sourceLine(s))}`)].filter(Boolean);
   const lanes = b.lanes
@@ -5224,7 +5218,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         .filter(([k]) => !(nested && k === "list"))
         .map(([k, n]) => `<option value="${k}" ${f.kind === k ? "selected" : ""}>${n}</option>`)
         .join("")}</select>`;
-    const fieldRow = (f, path, nested = false) => `<div class="stg-f ${nested ? "sub" : ""}" data-frow="${path}">
+    const fieldRow = (f, path, nested = false) => `<div class="stg-f ${nested ? "sub" : ""}">
         <input class="input mono" data-ff="name" data-fpath="${path}" value="${esc(f.name)}" placeholder="name" spellcheck="false" aria-label="Field name">
         ${kindSel(f, path, nested)}
         <input class="input" data-ff="help" data-fpath="${path}" value="${esc(f.help)}" placeholder="What goes in it, for the agent" aria-label="What goes in ${esc(f.name || "the field")}">
@@ -5237,7 +5231,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
             }</div>`
           : ""
       }`;
-    const outcomeRow = (o, i) => `<div class="stg-o" data-orow="${i}">
+    const outcomeRow = (o, i) => `<div class="stg-o">
         <input class="input mono" data-of="name" data-oi="${i}" value="${esc(o.name)}" placeholder="name" spellcheck="false" aria-label="Outcome name">
         <input class="input" data-of="when" data-oi="${i}" value="${esc(o.when)}" placeholder="When the agent chooses it" aria-label="When the agent chooses ${esc(o.name)}">
         <select class="input" data-of="lane" data-oi="${i}" aria-label="Lane after ${esc(o.name)}"><option value="">Stays in its lane</option><option value="${TO_NEXT}" ${o.lane === TO_NEXT ? "selected" : ""}>Moves to the next lane</option>${bd.lanes
@@ -5287,7 +5281,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
              <label class="stg-e-l"><span>Title from</span>${itemSel(st, e, i, "titleField", "The item's first line")}</label>`
           : `<label class="stg-e-l"><span>File from</span>${itemSel(st, e, i, "fileField", "No file: a general comment")}</label>
              <label class="stg-e-l"><span>Line from</span>${itemSel(st, e, i, "lineField", "No line")}</label>`;
-      return `<div class="stg-e" data-erow="${i}">
+      return `<div class="stg-e">
         <div class="stg-e-r">${when}${kind}${list}
           <label class="check"><input type="checkbox" data-ef="ask" data-ei="${i}" ${e.ask ? "checked" : ""}><span>Ask me first</span></label>
           <button type="button" class="btn ghost-muted icon-xs" data-e-del="${i}" aria-label="Delete the effect" title="Delete">${ic("trash")}</button></div>
@@ -5310,7 +5304,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const editor = (st) => {
       const used = usedIn(st);
       const needsProject = st.workspace === "repository" || st.workspace === "branch";
-      return `<div class="stg-ed" data-stage="${esc(st.id)}">
+      return `<div class="stg-ed">
         <div class="field"><label for="stg-name">Name</label><input class="input" id="stg-name" data-sf="name" value="${esc(st.name)}" maxlength="60" style="max-width:320px"></div>
         <div class="field"><label>Agent</label><div data-stg-harness></div></div>
         <div class="field"><label>Works in</label><div class="seg stg-ws" role="radiogroup" aria-label="Works in">${Object.entries(WORKSPACES)
@@ -6534,7 +6528,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const range = (key, min, max, step, unit) =>
       `<output class="ap-out" id="ap-${key}-out">${a[key]}${unit}</output><input type="range" class="ap-range" data-ap="${key}" data-unit="${unit}" min="${min}" max="${max}" step="${step}" value="${a[key]}" aria-label="${key}">`;
     const row = (title, help, ctl) => `<div class="ap-row"><div><b>${title}</b>${help ? `<p class="help">${help}</p>` : ""}</div><div class="ap-ctl">${ctl}</div></div>`;
-    const fontHint = (mine, theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
+    const fontHint = (theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
 
     main.innerHTML = `
       <div><h3>Theme</h3><p class="d">Themes are JSON files. Add one, and it shows here: no update of Prompt Factory is necessary.</p>
@@ -6555,9 +6549,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         </div></div>
       <div><h3>Text</h3>
         <div class="ap-rows">
-        ${row("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(a.fontSans, t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
+        ${row("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
         ${row("Interface size", WEB ? "In the desktop app. In a browser, use the browser's zoom." : "16 is the normal size. The whole window grows or shrinks.", range("fontSize", 12, 20, 1, " px"))}
-        ${row("Code font", "Ticket keys, branches, paths and code. Empty: T3 Code's font.", `<input class="input" data-ap="fontMono" value="${esc(a.fontMono)}" placeholder="${esc(fontHint(a.fontMono, t3.fontMono, "JetBrains Mono"))}" spellcheck="false" autocomplete="off" aria-label="Code font">`)}
+        ${row("Code font", "Ticket keys, branches, paths and code. Empty: T3 Code's font.", `<input class="input" data-ap="fontMono" value="${esc(a.fontMono)}" placeholder="${esc(fontHint(t3.fontMono, "JetBrains Mono"))}" spellcheck="false" autocomplete="off" aria-label="Code font">`)}
         ${row("Code size", "13 is the normal size.", range("fontSizeMono", 10, 18, 1, " px"))}
         ${row("Font smoothing", "Thinner text. It changes the text on macOS only.", `<input type="checkbox" class="switch" data-ap="fontSmoothing" aria-label="Font smoothing" ${a.fontSmoothing ? "checked" : ""}>`)}
         ${row("Timestamp format", "The time in the timeline and the comments.", `<select class="input" data-ap="timestampFormat" aria-label="Timestamp format">${[["locale", "System default"], ["12-hour", "12-hour"], ["24-hour", "24-hour"]].map(([v, l]) => `<option value="${v}" ${a.timestampFormat === v ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
