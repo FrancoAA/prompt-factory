@@ -8,6 +8,7 @@ use crate::boardfile::{self, Imported, Note};
 use crate::config::{Board, Config};
 use crate::engine::S;
 use crate::jira::StatusInfo;
+use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
@@ -331,17 +332,11 @@ fn head(s: &str, n: usize) -> String {
 }
 
 fn schema() -> Value {
-    let s = |d: &str| json!({ "type": "string", "description": d });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["board", "summary", "assumptions"],
-        "properties": {
-            "board": s("The whole board file as JSON text."),
-            "summary": s("Two or three sentences for the user: the lanes and what happens in them."),
-            "assumptions": { "type": "array", "items": s("A choice that the description did not make, in one short sentence.") }
-        }
-    })
+    object(&[
+        ("board", text("The whole board file as JSON text.")),
+        ("summary", text("Two or three sentences for the user: the lanes and what happens in them.")),
+        ("assumptions", json!({ "type": "array", "items": text("A choice that the description did not make, in one short sentence.") })),
+    ])
 }
 
 #[cfg(test)]

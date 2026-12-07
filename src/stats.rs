@@ -16,6 +16,7 @@
 
 use crate::config::{Config, Harness, app_data_dir, write_atomic};
 use crate::engine::{Phase, Run, S};
+use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -1285,49 +1286,30 @@ async fn opt_run(sh: &S, scope: &str, harness: Harness) -> Result<OptOut> {
 }
 
 fn opt_schema() -> Value {
-    let s = |d: &str| json!({ "type": "string", "description": d });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["summary", "findings", "suggestions"],
-        "properties": {
-            "summary": s("Two or three sentences: where the tokens went, and the most important fix."),
-            "findings": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["title", "cost", "text", "evidence", "fixes"],
-                    "properties": {
-                        "title": s("One short sentence: the cause."),
-                        "cost": s("What it cost, short: \"≈ 4.8M cache reads\", \"1 QA round\"."),
-                        "text": s("What happened and why it costs tokens. 1 to 3 sentences."),
-                        "evidence": { "type": "array", "items": s("A fact from the digest or the log, with request numbers or file paths.") },
-                        "fixes": { "type": "array", "items": s("The id of a suggestion that fixes it.") }
-                    }
-                }
-            },
-            "suggestions": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["id", "kind", "target", "title", "effect", "text", "model", "value", "on"],
-                    "properties": {
-                        "id": s("A short id: s1, s2, …"),
-                        "kind": { "type": "string", "enum": ["prompt", "model", "rounds", "review", "advice"] },
-                        "target": { "type": "string", "enum": ["implement", "qa", "coordinator", "reviewer", ""] },
-                        "title": s("What to change, one short sentence."),
-                        "effect": s("The expected effect, short."),
-                        "text": s("kind prompt: the FULL new template, with all its placeholders. kind advice: what the user must do. Else empty."),
-                        "model": s("kind model: the new model id. Else empty."),
-                        "value": { "type": "integer", "description": "kind rounds: the new number of QA rounds. Else 0." },
-                        "on": { "type": "boolean", "description": "kind review: turn the finding review on or off. Else false." }
-                    }
-                }
-            }
-        }
-    })
+    let list = |items: Value| json!({ "type": "array", "items": items });
+    let finding = object(&[
+        ("title", text("One short sentence: the cause.")),
+        ("cost", text("What it cost, short: \"≈ 4.8M cache reads\", \"1 QA round\".")),
+        ("text", text("What happened and why it costs tokens. 1 to 3 sentences.")),
+        ("evidence", list(text("A fact from the digest or the log, with request numbers or file paths."))),
+        ("fixes", list(text("The id of a suggestion that fixes it."))),
+    ]);
+    let suggestion = object(&[
+        ("id", text("A short id: s1, s2, …")),
+        ("kind", json!({ "type": "string", "enum": ["prompt", "model", "rounds", "review", "advice"] })),
+        ("target", json!({ "type": "string", "enum": ["implement", "qa", "coordinator", "reviewer", ""] })),
+        ("title", text("What to change, one short sentence.")),
+        ("effect", text("The expected effect, short.")),
+        ("text", text("kind prompt: the FULL new template, with all its placeholders. kind advice: what the user must do. Else empty.")),
+        ("model", text("kind model: the new model id. Else empty.")),
+        ("value", json!({ "type": "integer", "description": "kind rounds: the new number of QA rounds. Else 0." })),
+        ("on", json!({ "type": "boolean", "description": "kind review: turn the finding review on or off. Else false." })),
+    ]);
+    object(&[
+        ("summary", text("Two or three sentences: where the tokens went, and the most important fix.")),
+        ("findings", list(finding)),
+        ("suggestions", list(suggestion)),
+    ])
 }
 
 /// The message for the Optimize agent: the digest, the settings, and the log paths.

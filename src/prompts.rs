@@ -73,208 +73,142 @@ fn numbered(findings: &[Finding], with_reply: bool) -> String {
     s
 }
 
+/// A JSON schema object with these properties, in this order. All of them
+/// are required, and the agent can give no other property.
+pub fn object(props: &[(&str, Value)]) -> Value {
+    let required: Vec<&str> = props.iter().map(|(k, _)| *k).collect();
+    let props: serde_json::Map<String, Value> = props.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+}
+
+/// A JSON schema string with this description.
+pub fn text(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
+}
+
 pub fn implement_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "result": {
+    let reply = object(&[
+        ("finding", json!({ "type": "integer", "description": "The finding's number." })),
+        ("status", json!({ "type": "string", "enum": ["fixed", "wont_fix"] })),
+        ("reason", text("For wont_fix: why, in one sentence. For fixed: empty or the commit.")),
+    ]);
+    object(&[
+        (
+            "result",
+            json!({
                 "type": "string",
                 "enum": ["done", "no_change", "needs_input"],
                 "description": "done: the ticket is implemented and committed. no_change: the code already does what the ticket asks, so you committed nothing. needs_input: you cannot continue without an answer from the user."
-            },
-            "summary": { "type": "string", "description": "What you changed and how you tested it, in 1 to 6 short sentences." },
-            "question": { "type": "string", "description": "When result is needs_input: one clear question for the user. Otherwise an empty string." },
-            "repository": { "type": "string", "description": "Absolute path of the main checkout of the repository you changed. Empty if you did not choose one yet." },
-            "worktree": { "type": "string", "description": "Absolute path of the git worktree where you made the change. Empty if none yet." },
-            "branch": { "type": "string", "description": "The branch that has your commits. Empty if none yet." },
-            "base_branch": { "type": "string", "description": "The branch or ref you started from, for example main or origin/main. Empty if none yet." },
-            "replies": {
-                "type": "array",
-                "description": "When you got QA findings: one reply for each finding, by its number. Empty otherwise.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "finding": { "type": "integer", "description": "The finding's number." },
-                        "status": { "type": "string", "enum": ["fixed", "wont_fix"] },
-                        "reason": { "type": "string", "description": "For wont_fix: why, in one sentence. For fixed: empty or the commit." }
-                    },
-                    "required": ["finding", "status", "reason"],
-                    "additionalProperties": false
-                }
-            }
-        },
-        "required": ["result", "summary", "question", "repository", "worktree", "branch", "base_branch", "replies"],
-        "additionalProperties": false
-    })
+            }),
+        ),
+        ("summary", text("What you changed and how you tested it, in 1 to 6 short sentences.")),
+        ("question", text("When result is needs_input: one clear question for the user. Otherwise an empty string.")),
+        ("repository", text("Absolute path of the main checkout of the repository you changed. Empty if you did not choose one yet.")),
+        ("worktree", text("Absolute path of the git worktree where you made the change. Empty if none yet.")),
+        ("branch", text("The branch that has your commits. Empty if none yet.")),
+        ("base_branch", text("The branch or ref you started from, for example main or origin/main. Empty if none yet.")),
+        (
+            "replies",
+            json!({ "type": "array", "description": "When you got QA findings: one reply for each finding, by its number. Empty otherwise.", "items": reply }),
+        ),
+    ])
 }
 
 pub fn qa_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "verdict": {
+    let finding = object(&[
+        ("text", text("The problem and what to change, in one concrete sentence.")),
+        ("severity", json!({ "type": "string", "enum": ["blocker", "minor"], "description": "See the rules for blockers in the message." })),
+        ("requirement", text("The ticket requirement or acceptance criterion that is not met, quoted or named. \"regression\" for a bug the change causes, \"tests\" for failing tests. Empty for most minor findings.")),
+        ("evidence", text("How you know: the command and its output, the steps and what happened, or file:line.")),
+        ("repeat_of", json!({ "type": "integer", "description": "From round 2: the number of the last round's finding that this one repeats. 0 for a new finding." })),
+    ]);
+    object(&[
+        (
+            "verdict",
+            json!({
                 "type": "string",
                 "enum": ["pass", "fail"],
                 "description": "fail when there is at least one blocker; else pass. Minor findings do not fail the ticket."
-            },
-            "summary": { "type": "string", "description": "What you checked and the result, in 1 to 5 short sentences." },
-            "reviewed_commit": { "type": "string", "description": "The full SHA of the branch head that you reviewed." },
-            "findings": {
-                "type": "array",
-                "description": "Each problem you found. Empty when there are none.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "text": { "type": "string", "description": "The problem and what to change, in one concrete sentence." },
-                        "severity": { "type": "string", "enum": ["blocker", "minor"], "description": "See the rules for blockers in the message." },
-                        "requirement": { "type": "string", "description": "The ticket requirement or acceptance criterion that is not met, quoted or named. \"regression\" for a bug the change causes, \"tests\" for failing tests. Empty for most minor findings." },
-                        "evidence": { "type": "string", "description": "How you know: the command and its output, the steps and what happened, or file:line." },
-                        "repeat_of": { "type": "integer", "description": "From round 2: the number of the last round's finding that this one repeats. 0 for a new finding." }
-                    },
-                    "required": ["text", "severity", "requirement", "evidence", "repeat_of"],
-                    "additionalProperties": false
-                }
-            }
-        },
-        "required": ["verdict", "summary", "reviewed_commit", "findings"],
-        "additionalProperties": false
-    })
+            }),
+        ),
+        ("summary", text("What you checked and the result, in 1 to 5 short sentences.")),
+        ("reviewed_commit", text("The full SHA of the branch head that you reviewed.")),
+        ("findings", json!({ "type": "array", "description": "Each problem you found. Empty when there are none.", "items": finding })),
+    ])
 }
 
 /// What the finding reviewer returns: a decision for each QA blocker.
 pub fn review_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "decisions": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "finding": { "type": "integer", "description": "The finding's number." },
-                        "decision": { "type": "string", "enum": ["send", "note", "drop"] },
-                        "reason": { "type": "string", "description": "One short sentence." }
-                    },
-                    "required": ["finding", "decision", "reason"],
-                    "additionalProperties": false
-                }
-            }
-        },
-        "required": ["decisions"],
-        "additionalProperties": false
-    })
+    let decision = object(&[
+        ("finding", json!({ "type": "integer", "description": "The finding's number." })),
+        ("decision", json!({ "type": "string", "enum": ["send", "note", "drop"] })),
+        ("reason", text("One short sentence.")),
+    ]);
+    object(&[("decisions", json!({ "type": "array", "items": decision }))])
 }
 
 /// The developer's output plus where the work runs, for a coordinator that
 /// works through a linked T3 Code environment.
 pub fn remote_schema(base: Value) -> Value {
     let mut v = base;
-    let props = v["properties"].as_object_mut().expect("schema has properties");
-    props.insert("remote_project_id".into(), json!({ "type": "string", "description": "The T3 project id in the linked environment. Empty if not known yet." }));
-    props.insert("remote_thread_id".into(), json!({ "type": "string", "description": "The id of the agent thread in the linked environment. Empty if none yet." }));
-    props.insert("remote_thread_link".into(), json!({ "type": "string", "description": "The `link` of that thread. Empty if none yet." }));
-    props.insert(
-        "remote_merge_requests".into(),
-        json!({
-            "type": "array",
-            "description": "The `pullRequests` of that thread, from `t3_thread_read`. Empty if none.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "url": { "type": "string" },
-                    "repository": { "type": "string", "description": "The project path, for example group/app." },
-                    "number": { "type": "integer" },
-                    "state": { "type": "string", "description": "open, merged or closed. Empty if not known." }
-                },
-                "required": ["url", "repository", "number", "state"],
-                "additionalProperties": false
-            }
-        }),
-    );
-    let req = v["required"].as_array_mut().expect("schema has required");
-    for k in ["remote_project_id", "remote_thread_id", "remote_thread_link", "remote_merge_requests"] {
-        req.push(json!(k));
+    let mr = object(&[
+        ("url", json!({ "type": "string" })),
+        ("repository", text("The project path, for example group/app.")),
+        ("number", json!({ "type": "integer" })),
+        ("state", text("open, merged or closed. Empty if not known.")),
+    ]);
+    let extra = [
+        ("remote_project_id", text("The T3 project id in the linked environment. Empty if not known yet.")),
+        ("remote_thread_id", text("The id of the agent thread in the linked environment. Empty if none yet.")),
+        ("remote_thread_link", text("The `link` of that thread. Empty if none yet.")),
+        (
+            "remote_merge_requests",
+            json!({ "type": "array", "description": "The `pullRequests` of that thread, from `t3_thread_read`. Empty if none.", "items": mr }),
+        ),
+    ];
+    for (k, schema) in extra {
+        v["properties"][k] = schema;
+        v["required"].as_array_mut().expect("schema has required").push(json!(k));
     }
     v
 }
 
 pub fn push_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "result": { "type": "string", "enum": ["pushed", "failed"] },
-            "remote_url": { "type": "string", "description": "Output of `git remote get-url origin` in the repository." },
-            "branch": { "type": "string", "description": "The branch you pushed." },
-            "detail": { "type": "string", "description": "For failed: the error, in one or two sentences. Otherwise empty." }
-        },
-        "required": ["result", "remote_url", "branch", "detail"],
-        "additionalProperties": false
-    })
+    object(&[
+        ("result", json!({ "type": "string", "enum": ["pushed", "failed"] })),
+        ("remote_url", text("Output of `git remote get-url origin` in the repository.")),
+        ("branch", text("The branch you pushed.")),
+        ("detail", text("For failed: the error, in one or two sentences. Otherwise empty.")),
+    ])
 }
 
 /// What a scout agent returns about the harnesses of a linked environment.
 pub fn harnesses_schema() -> Value {
-    let s = |d: &str| json!({ "type": "string", "description": d });
-    json!({
-        "type": "object",
-        "properties": {
-            "providers": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "instance_id": s("The provider instance id, as `modelSelection.instanceId` takes it."),
-                        "display_name": s("The name to show. The instance id when there is none."),
-                        "driver": s("The provider kind, for example codex or claudeAgent. The instance id when not shown."),
-                        "enabled": { "type": "boolean", "description": "false when the instance is disabled or cannot run." },
-                        "default_model": s("The default model slug of this instance. The first model when not shown."),
-                        "models": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "slug": s("The model id, as `modelSelection.model` takes it."),
-                                    "name": s("The model name to show. The slug when there is none."),
-                                    "options": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "object",
-                                            "properties": {
-                                                "id": s("The option id, as `modelSelection.options[].id` takes it."),
-                                                "label": s("The option name to show, for example Effort. The id when there is none."),
-                                                "values": {
-                                                    "type": "array",
-                                                    "items": {
-                                                        "type": "object",
-                                                        "properties": {
-                                                            "id": s("The value."),
-                                                            "label": s("The value to show, in Title Case."),
-                                                            "is_default": { "type": "boolean" }
-                                                        },
-                                                        "required": ["id", "label", "is_default"],
-                                                        "additionalProperties": false
-                                                    }
-                                                }
-                                            },
-                                            "required": ["id", "label", "values"],
-                                            "additionalProperties": false
-                                        }
-                                    }
-                                },
-                                "required": ["slug", "name", "options"],
-                                "additionalProperties": false
-                            }
-                        }
-                    },
-                    "required": ["instance_id", "display_name", "driver", "enabled", "default_model", "models"],
-                    "additionalProperties": false
-                }
-            },
-            "error": s("Empty when it worked. Otherwise the error, in one or two sentences.")
-        },
-        "required": ["providers", "error"],
-        "additionalProperties": false
-    })
+    let list = |items: Value| json!({ "type": "array", "items": items });
+    let value = object(&[
+        ("id", text("The value.")),
+        ("label", text("The value to show, in Title Case.")),
+        ("is_default", json!({ "type": "boolean" })),
+    ]);
+    let option = object(&[
+        ("id", text("The option id, as `modelSelection.options[].id` takes it.")),
+        ("label", text("The option name to show, for example Effort. The id when there is none.")),
+        ("values", list(value)),
+    ]);
+    let model = object(&[
+        ("slug", text("The model id, as `modelSelection.model` takes it.")),
+        ("name", text("The model name to show. The slug when there is none.")),
+        ("options", list(option)),
+    ]);
+    let provider = object(&[
+        ("instance_id", text("The provider instance id, as `modelSelection.instanceId` takes it.")),
+        ("display_name", text("The name to show. The instance id when there is none.")),
+        ("driver", text("The provider kind, for example codex or claudeAgent. The instance id when not shown.")),
+        ("enabled", json!({ "type": "boolean", "description": "false when the instance is disabled or cannot run." })),
+        ("default_model", text("The default model slug of this instance. The first model when not shown.")),
+        ("models", list(model)),
+    ]);
+    object(&[("providers", list(provider)), ("error", text("Empty when it worked. Otherwise the error, in one or two sentences."))])
 }
 
 /// Asks a local agent to read the harnesses of a linked environment. The
@@ -419,25 +353,23 @@ Do not change files on this machine. Use T3 Code's tools with `environmentId: \"
 
 /// What an agent of a custom action returns.
 pub fn action_schema(readiness: bool) -> Value {
-    let mut v = json!({
-        "type": "object",
-        "properties": {
-            "summary": { "type": "string", "description": "What you did and the result, in 1 to 6 short sentences." }
-        },
-        "required": ["summary"],
-        "additionalProperties": false
-    });
-    if readiness {
-        v["properties"]["ready"] = json!({ "type": "boolean", "description": "True when a developer agent can implement the ticket now. False when the code already does what the ticket asks." });
-        v["properties"]["already_done"] = json!({ "type": "boolean", "description": "True when the code on the default branch already does what the ticket asks (for example, another commit fixed the bug), so no code change is needed. Then `ready` is false and `missing` is empty." });
-        v["properties"]["missing"] = json!({
-            "type": "array",
-            "items": { "type": "string" },
-            "description": "When not ready: each question or piece of information that the reporter must give, one short item each. Empty when ready."
-        });
-        v["required"] = json!(["summary", "ready", "already_done", "missing"]);
+    let summary = ("summary", text("What you did and the result, in 1 to 6 short sentences."));
+    if !readiness {
+        return object(&[summary]);
     }
-    v
+    object(&[
+        summary,
+        ("ready", json!({ "type": "boolean", "description": "True when a developer agent can implement the ticket now. False when the code already does what the ticket asks." })),
+        ("already_done", json!({ "type": "boolean", "description": "True when the code on the default branch already does what the ticket asks (for example, another commit fixed the bug), so no code change is needed. Then `ready` is false and `missing` is empty." })),
+        (
+            "missing",
+            json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "When not ready: each question or piece of information that the reporter must give, one short item each. Empty when ready."
+            }),
+        ),
+    ])
 }
 
 /// Added to an agent action's message when the action is a readiness check.
@@ -1049,16 +981,11 @@ The user reads your answer later.\n\n",
 }
 
 pub fn standin_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "sure": { "type": "boolean", "description": "True only when the ticket or the code gives the answer." },
-            "answer": { "type": "string", "description": "The answer for the agent, in 1 to 4 sentences, with where you found it. Empty when not sure." },
-            "reason": { "type": "string", "description": "One sentence: why you are sure, or why the user must decide." }
-        },
-        "required": ["sure", "answer", "reason"],
-        "additionalProperties": false
-    })
+    object(&[
+        ("sure", json!({ "type": "boolean", "description": "True only when the ticket or the code gives the answer." })),
+        ("answer", text("The answer for the agent, in 1 to 4 sentences, with where you found it. Empty when not sure.")),
+        ("reason", text("One sentence: why you are sure, or why the user must decide.")),
+    ])
 }
 
 pub fn answer_message(text: &str) -> String {
