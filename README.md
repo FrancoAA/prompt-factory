@@ -215,11 +215,20 @@ A stage is an agent step that you make for a board: a code review, an explorator
 
 A new board starts with four lanes (To Do, In Progress, QA, Done). You can rename, move, add and delete any lane; a board keeps at least one. No lane is special: a lane's role comes from its place and its steps. The first lane is for new work, the lane that starts the agent is for work in progress, the lane that starts QA is for QA, and the lane after a QA pass (else the last lane) is for done work. When you delete a lane, its Jira tickets go to the lane of their Jira status, and its other cards go to the lane before it. Each board has its own lanes. Set them up in **Settings → Lanes**, or from the board: the **+** after the last lane adds one, and the **⋯** button on a lane head has **Edit lane**, **Move left**, **Move right** and **Delete lane**. Built-in lanes can change, but not go away.
 
+### Jira statuses
+
+Each company names and orders its Jira statuses in its own way, so Prompt Factory guesses nothing from a status name. The **Jira statuses** table at the top of Settings → Lanes lists the statuses of the board's Jira projects. For each status you choose:
+
+- **Lane**: the lane that shows its tickets, or **No lane (hide)**: its tickets do not show on the board (a ticket with work on the board still shows).
+- **A move sets it**: when it is off, the lane shows the status, but a move to the lane never sets it. A status in Jira's done category starts with this off, so Prompt Factory does not close a ticket unless you allow it.
+
+A status that you did not place yet shows by its Jira category only (new → the first lane, done → the done lane, the others → the lane that starts the agent), and a move never sets it. The board shows "N Jira statuses have no lane on this board" with **Choose lanes** until you place them. **Use the proposals** places all of them by their Jira category; check the result before you save.
+
 Each lane has:
 
 | Setting | What it does |
 |---|---|
-| **Jira statuses** | The statuses the lane shows. A status in no lane goes by its Jira category: new to the first lane; done to the lane after a QA pass (else the last lane); names like *QA*, *Review*, *Testing* or *Verify* to the lane that starts QA; the others to the lane that starts the implementation agent (else the second lane). |
+| **Jira statuses** | The statuses the lane shows. A move to the lane sets one of them: the drop status first, then the others in their order. A status with an eye icon only shows in the lane: a move never sets it. Set them here or in the **Jira statuses** table (below). |
 | **A drop sets the status** | The Jira status Prompt Factory sets when you drop a card on the lane. *Any status of this lane* uses the first one Jira allows. |
 | **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
 | **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
@@ -233,8 +242,8 @@ Each Jira workflow is different, and Jira often has no move from one status to a
 - If Jira has no move to a status of the lane, refuses the move, or does not answer, Jira keeps its status. A toast says why. The card shows a quiet line with the Jira status ("Jira: Eng Review").
 - The ticket panel shows "Jira says *Eng Review*. The board shows *In Progress*." with **Try Jira again** (moves the ticket in Jira to the card's lane) and **Set a Jira status…** (lists the moves that Jira allows now; Jira gets the status, and the card stays where it is).
 - A status change made in Jira wins: when the Jira status changes, the card follows Jira again.
-- A lane between the first lane and the done lane that names no status and no label (for example **Test plan** and **Bugs found** of the Exploratory testing template) takes a ticket that is in progress in Jira as it is. Many Jira projects have one In Progress status for all of these lanes, so the card moves with no toast and no warning.
-- Prompt Factory never closes a ticket by its own guess. It moves a ticket to a status in Jira's done category (for example *Done* or *Finalizada*) only when the lane lists that status or sets it on a drop. When Jira's only move to the lane closes the ticket, the ticket keeps its status and the message says which status to add to the lane.
+- A lane between the first lane and the done lane that names no status and no label (for example **Test plan** and **Bugs found** of the Exploratory testing template) takes a ticket that is in progress in Jira as it is, when you did not place its status in a lane. Many Jira projects have one In Progress status for all of these lanes, so the card moves with no toast and no warning.
+- Prompt Factory never moves a ticket by a guess. It sets only a status that the lane lists with **A move sets it** on, or the lane's drop status. When Jira has no move to one of them, the ticket keeps its status, and the message lists the moves that Jira allows now.
 - **Stop syncing the status** (in the ⋯ menu of a Jira ticket) turns the link off for one ticket. The card stays where you put it, whatever Jira says, and a move changes the board only. **Sync the status again** moves the ticket in Jira to the card's lane, when Jira can.
 
 The agent pipeline works the same way: when Jira cannot show the lane where the agent works, the card is held there. The run log shows the move that Jira refused, with Jira's reason (for example a required *Planned Fix version*). When QA passes and the card stays in its lane, Prompt Factory tries the refused move again. Prompt Factory keeps these holds in `holds.json` in its data folder.

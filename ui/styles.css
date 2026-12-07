@@ -422,7 +422,7 @@ body.sb-hidden .tb-tools { display: flex; }
 .fmenu .lbl { color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .fmenu .n { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .fempty { padding: 8px 10px; color: var(--text-muted); font-size: 12.5px; }
-#banner:not(:empty) { padding: 12px 20px 0; }
+#banner:not(:empty) { padding: 12px 20px 0; display: grid; gap: 8px; }
 
 /* ---------- board ---------- */
 /* The board and the ticket panel share the space under the filter bar. */
@@ -1383,6 +1383,33 @@ input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor
 .st-chip button { width: 20px; height: 20px; display: grid; place-items: center; border: 0; border-radius: 4px; background: none; color: var(--text-muted); cursor: pointer; }
 .st-chip button:hover { color: var(--text); background: var(--row-hover); }
 .st-chip svg.i { width: 12px; height: 12px; }
+.st-chip.view { color: var(--text-muted); border-style: dashed; }
+.st-chip.view > svg.i { margin-right: 4px; }
+.badge.warn { color: var(--warning-fg); background: var(--warning-surface); }
+.st-map { display: grid; gap: 8px; }
+.st-map-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.st-map-h h3 { margin: 0; }
+.st-map p.d { margin: 0; }
+.st-table { display: grid; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.st-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(150px, 1fr) auto minmax(0, 1.4fr); gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.st-row:first-child { border-top: 0; }
+.st-row.loose { background: color-mix(in srgb, var(--warning-surface) 55%, transparent); }
+.st-name { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.st-name b { font-weight: 600; overflow-wrap: anywhere; }
+.st-cat { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.st-row select.input { min-height: 28px; padding-top: 2px; padding-bottom: 2px; font-size: 12.5px; }
+.st-set { align-items: center; white-space: nowrap; font-size: 12px; }
+.st-set input { margin: 0; }
+.st-set:has(input:disabled) { opacity: 0.5; cursor: default; }
+.st-note { color: var(--text-muted); font-size: 12px; min-width: 0; }
+.st-note .warn { color: var(--warning-fg); display: inline-flex; gap: 5px; align-items: flex-start; }
+.st-note .warn svg.i { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+@media (max-width: 720px) {
+  .st-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+  .st-name { grid-column: 1 / -1; }
+  .st-note { grid-column: 1 / -1; }
+  .st-note:empty { display: none; }
+}
 select.input.st-add { width: auto; min-width: 170px; min-height: 26px; padding: 2px 28px 2px 8px; font-size: 12px; }
 /* Lane steps: what runs when a card enters, in order. */
 .steps { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 6px; }

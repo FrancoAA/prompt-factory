@@ -182,15 +182,16 @@ fn t3_theme(sh: State<'_, S>) -> serde_json::Value {
 }
 
 #[tauri::command]
-async fn jira_statuses(sh: State<'_, S>) -> Res<Vec<jira::StatusInfo>> {
+async fn jira_statuses(sh: State<'_, S>, board: Option<String>) -> Res<Vec<jira::StatusInfo>> {
     let jira = sh.jira().map_err(err)?;
-    let mut keys: Vec<String> = sh
-        .tickets
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|t| t.project_key.clone())
-        .collect();
+    // The projects of the board's tickets (else of all tickets): other projects have other workflows.
+    let on_board: Vec<String> = board
+        .and_then(|b| sh.board_keys.lock().unwrap().get(&b).cloned())
+        .unwrap_or_default();
+    let tickets = sh.tickets.lock().unwrap().clone();
+    let mine: Vec<&jira::Ticket> = tickets.iter().filter(|t| on_board.contains(&t.key)).collect();
+    let pool: Vec<&jira::Ticket> = if mine.is_empty() { tickets.iter().collect() } else { mine };
+    let mut keys: Vec<String> = pool.iter().map(|t| t.project_key.clone()).collect();
     keys.sort();
     keys.dedup();
     jira.statuses(&keys).await.map_err(err)
@@ -1233,7 +1234,7 @@ async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> 
         "list_harnesses" => out(list_harnesses(st())),
         "t3_theme" => out(t3_theme(st())),
         "list_themes" => out(list_themes(st())),
-        "jira_statuses" => out(jira_statuses(st()).await?),
+        "jira_statuses" => out(jira_statuses(st(), arg(&a, "board")?).await?),
         "draft_dispatch" => out(draft_dispatch(st(), key()?, arg(&a, "board")?).await?),
         "dispatch" => out(dispatch(st(), arg(&a, "req")?).await?),
         "answer_agent" => out(answer_agent(st(), key()?, arg(&a, "text")?).await?),

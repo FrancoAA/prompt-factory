@@ -652,6 +652,11 @@ impl Shared {
             let tasks = local.iter().filter(|(id, _)| *id == b.id).map(|(_, t)| t);
             for t in on_board.chain(tasks) {
                 let hold = holds.get(&hold_key(&b.id, &t.key));
+                // "No lane": the board leaves the ticket out, but not work on this board.
+                let worked = hold.is_some() || runs.get(&t.key).is_some_and(|r| r.board == b.id);
+                if !t.local && !worked && b.no_lane.contains(&t.status.to_lowercase()) {
+                    continue;
+                }
                 let column = board_lane(t, hold, b);
                 // Shown only when it changes something, or the sync is off.
                 let hold = hold.filter(|h| !t.local && h.applies(t, b) && (h.unsynced || lane_for(t, b) != column)).cloned();
@@ -901,26 +906,22 @@ fn trace_run(before: Phase, events_before: usize, r: &Run) {
 
 // ---------------------------------------------------------------- columns
 
-fn is_qa_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    n == "qa"
-        || n.starts_with("qa ")
-        || n.ends_with(" qa")
-        || n.contains("review")
-        || n.contains("testing")
-        || n.contains("verif")
-        || n.contains("validat")
-}
-
-/// The lane for a status that no lane lists, by its Jira category and the
-/// lanes' roles: new → the first lane; done → the done lane; a QA-like name
-/// → the lane that starts QA; other work → the work lane.
-fn auto_lane(status: &str, category: &str, b: &Board) -> String {
+/// Where a status that no lane lists shows until the user chooses its lane.
+/// Only Jira's category counts (no status names: each company names its
+/// statuses in its own way): new → the first lane; done → the done lane;
+/// the others → the work lane. A move never sets such a status.
+pub fn category_lane(category: &str, b: &Board) -> String {
     match category {
         "new" => b.first_lane(),
         "done" => b.done_lane(),
-        _ => Some(b.qa_lane()).filter(|l| !l.is_empty() && is_qa_name(status)).unwrap_or_else(|| b.work_lane()),
+        _ => b.work_lane(),
     }
+}
+
+/// True when the user chose a place for the status: a lane lists it, or it is in "no lane".
+pub fn status_placed(b: &Board, status: &str) -> bool {
+    let s = status.to_lowercase();
+    b.no_lane.contains(&s) || b.lanes.iter().any(|l| l.statuses.contains(&s))
 }
 
 /// The lane of a Jira status: the lane that lists it, else the automatic rules.
@@ -928,7 +929,7 @@ pub fn status_lane(status: &str, category: &str, b: &Board) -> String {
     b.lanes
         .iter()
         .find(|l| l.statuses.iter().any(|s| s.eq_ignore_ascii_case(status)))
-        .map_or_else(|| auto_lane(status, category, b), |l| l.id.clone())
+        .map_or_else(|| category_lane(category, b), |l| l.id.clone())
 }
 
 /// The lane of a ticket. A lane label wins over the status, but not for a
@@ -1000,105 +1001,57 @@ fn prune_holds(sh: &S) {
     }
 }
 
-/// A status that parks a ticket (blocked, on hold, waiting for someone) or
-/// closes it without the work (rejected, cancelled). The pipeline never picks
-/// one of these by itself; a lane must list it.
-fn is_parking_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [
-        "block", "hold", "pending", "wait", "need", "paus", "reject", "rechaz", "cancel",
-        "duplicate", "won't", "wont", "invalid", "backlog", "future", "abandon", "declin",
-    ]
-    .iter()
-    .any(|w| n.contains(w))
-}
-
-/// A status name that means the work is under way. The In Progress lane
-/// takes by its own rules only a status with such a name: in Jira, "in
-/// progress" is the category of nearly every status between To Do and Done.
-fn is_work_name(name: &str) -> bool {
-    let n = name.to_lowercase();
-    ["progress", "dev", "doing", "curso", "work", "implement", "coding", "build", "fix"]
-        .iter()
-        .any(|w| n.contains(w))
-}
-
 /// True when a ticket with this Jira status may stay in `lane` with no
 /// warning: the lane is between the first and the done lane, it names no
-/// status and no label, and Jira says the work is under way. Jira projects
-/// often have one In Progress status for all the middle lanes of a board
-/// (plan, test, review).
+/// status and no label, Jira says the work is under way, and the user put
+/// the status in no lane of its own. Jira projects often have one In
+/// Progress status for all the middle lanes of a board (plan, test, review).
 pub fn status_fits(b: &Board, lane: &str, status: &str, category: &str) -> bool {
     b.lane(lane).is_some_and(|l| {
         l.statuses.is_empty() && l.drop_status.is_empty() && l.label.is_empty()
     }) && category == "indeterminate"
-        && !is_parking_name(status)
+        && !status_placed(b, status)
         && lane != b.first_lane()
         && lane != b.done_lane()
 }
 
-/// The best Jira transition to put a ticket in `lane`, best first:
+/// The Jira transition to put a ticket in `lane`, best first:
 /// 1. the lane's drop status;
 /// 2. the status the ticket had the last time the pipeline put it in this lane;
-/// 3. a status that the lane lists;
-/// 4. a status that falls in the lane by the automatic rules, but not a
-///    parking status, and for the In Progress lane only a work name.
+/// 3. the other statuses that the lane lists, in their order.
 ///
-/// A status in Jira's done category closes the ticket. Only 1 and 3 pick
-/// one: Prompt Factory never closes a ticket by its own guess.
-fn pick_transition<'a>(
-    transitions: &'a [Transition],
-    lane: &Lane,
-    remembered: &str,
-    b: &Board,
-) -> Option<&'a Transition> {
+/// Only the statuses that the user put in the lane count, never a guess from
+/// a status name or category, and never a status that the lane only shows
+/// (`view_only`, for example a status that closes the ticket).
+fn pick_transition<'a>(transitions: &'a [Transition], lane: &Lane, remembered: &str) -> Option<&'a Transition> {
     let is = |t: &Transition, s: &str| !s.is_empty() && t.to_status.eq_ignore_ascii_case(s);
-    let open = |t: &&Transition| !closes(t);
+    let settable = |s: &String| !lane.view_only.iter().any(|v| v.eq_ignore_ascii_case(s));
+    let listed = |s: &str| lane.statuses.iter().filter(|x| settable(x)).any(|x| x.eq_ignore_ascii_case(s));
     transitions
         .iter()
         .find(|t| is(t, &lane.drop_status))
-        .or_else(|| transitions.iter().filter(open).find(|t| is(t, remembered)))
-        .or_else(|| transitions.iter().find(|t| lane.statuses.iter().any(|s| is(t, s))))
+        .or_else(|| transitions.iter().find(|t| listed(remembered) && is(t, remembered)))
         .or_else(|| {
-            let auto = |t: &&Transition| {
-                open(t)
-                    && status_lane(&t.to_status, &t.to_category, b) == lane.id
-                    && !is_parking_name(&t.to_status)
-            };
-            let named = |t: &&Transition| {
-                t.to_status.eq_ignore_ascii_case(&lane.name) || is_work_name(&t.to_status)
-            };
-            let in_progress = lane.id == b.agent_lane();
-            transitions
+            lane.statuses
                 .iter()
-                .filter(auto)
-                .find(named)
-                .or_else(|| transitions.iter().filter(auto).find(|_| !in_progress))
+                .filter(|s| settable(s))
+                .find_map(|s| transitions.iter().find(|t| is(t, s)))
         })
 }
 
-/// True when the transition goes to a status in Jira's done category.
-fn closes(t: &Transition) -> bool {
-    t.to_category == "done"
-}
-
-/// Why Jira did not move a ticket to `lane`. When the only moves to the lane
-/// close the ticket, says how to let Prompt Factory use one.
-fn no_move_text(transitions: &[Transition], lane: &Lane, status: &str, b: &Board) -> String {
-    let closing: Vec<&str> = transitions
-        .iter()
-        .filter(|t| closes(t) && status_lane(&t.to_status, &t.to_category, b) == lane.id && !is_parking_name(&t.to_status))
-        .map(|t| t.to_status.as_str())
-        .collect();
-    if closing.is_empty() {
-        format!("Jira has no move from {status} to a status of {}.", lane.name)
+/// Why Jira did not move a ticket from `status` to `lane`, with the moves that Jira allows now.
+fn no_move_text(transitions: &[Transition], lane: &Lane, status: &str) -> String {
+    let settable: Vec<&String> = lane.statuses.iter().filter(|s| !lane.view_only.contains(s)).collect();
+    let mut text = if settable.is_empty() && lane.drop_status.is_empty() {
+        format!("{} lists no Jira status that a move may set. Choose its statuses in Settings → Lanes.", lane.name)
     } else {
-        format!(
-            "Jira has no move from {status} to a status that {} lists. Prompt Factory does not close a ticket ({}) unless the lane lists that status (Settings → Lanes).",
-            lane.name,
-            closing.join(", ")
-        )
+        format!("Jira has no move from {status} to a status of {}.", lane.name)
+    };
+    if !transitions.is_empty() {
+        let allowed: Vec<&str> = transitions.iter().map(|t| t.to_status.as_str()).collect();
+        text.push_str(&format!(" From {status}, Jira allows: {}.", allowed.join(", ")));
     }
+    text
 }
 
 // ---------------------------------------------------------------- Jira sync
@@ -1518,12 +1471,12 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
 
     if current != target {
         let transitions = jira.transitions(key).await?;
-        let pick = pick_transition(&transitions, &lane, &remembered(target), b).or_else(|| {
+        let pick = pick_transition(&transitions, &lane, &remembered(target)).or_else(|| {
             // QA with no QA status: reach the agent's lane first, then the label marks QA.
             let agent = b.agent_lane();
             if target == b.qa_lane() && !lane.label.is_empty() && current != agent {
                 let ip = b.lane(&agent)?;
-                pick_transition(&transitions, ip, &remembered(&agent), b)
+                pick_transition(&transitions, ip, &remembered(&agent))
             } else {
                 None
             }
@@ -1539,7 +1492,7 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
             None if !lane.label.is_empty() => {}
             // Jira's status already fits the lane: `place` holds the card quietly.
             None if status_fits(b, target, &ticket.status, &ticket.status_category) => {}
-            None => problem = Some(no_move_text(&transitions, &lane, &ticket.status, b)),
+            None => problem = Some(no_move_text(&transitions, &lane, &ticket.status)),
         }
     }
 
@@ -4296,11 +4249,14 @@ mod tests {
     }
 
     #[test]
-    fn statuses_go_to_lanes_by_their_role() {
+    fn a_status_in_no_lane_shows_by_its_category_only() {
         let mut b = Board::default();
-        b.lanes.retain(|l| l.id != "qa");
-        // QA-like statuses go to In Progress when the board has no QA lane.
+        // No guess from the name: a review or QA status is work in progress.
         assert_eq!(status_lane("In Review", "indeterminate", &b), "inProgress");
+        assert_eq!(status_lane("QA", "indeterminate", &b), "inProgress");
+        assert_eq!(status_lane("Bloqueado", "indeterminate", &b), "inProgress");
+        assert_eq!(status_lane("Por hacer", "new", &b), "todo");
+        assert_eq!(status_lane("Finalizada", "done", &b), "done");
         // A review board with its own lane ids and no agent steps.
         b.automation.after_pass.clear();
         b.lanes = vec![
@@ -4310,16 +4266,11 @@ mod tests {
         ];
         assert_eq!(status_lane("To Do", "new", &b), "lane-a");
         assert_eq!(status_lane("In Progress", "indeterminate", &b), "lane-b");
-        assert_eq!(status_lane("QA", "indeterminate", &b), "lane-b");
         assert_eq!(status_lane("Closed", "done", &b), "lane-c");
-        // The roles follow the steps and the pipeline, not the ids.
-        b.lanes[2].actions.push(crate::config::LaneStep { action: step::START_QA.into(), ..Default::default() });
+        // The roles follow the pipeline, not the ids.
         b.lanes.push(Lane { id: "lane-d".into(), ..Default::default() });
         b.automation.after_pass = "lane-d".into();
-        assert_eq!(status_lane("In Review", "indeterminate", &b), "lane-c");
         assert_eq!(status_lane("Released", "done", &b), "lane-d");
-        assert_eq!(b.qa_lane(), "lane-c");
-        assert_eq!(b.agent_lane(), "");
         // Two lanes: new and work in the first, done in the last.
         b.automation.after_pass.clear();
         b.lanes = vec![Lane { id: "a".into(), ..Default::default() }, Lane { id: "b".into(), ..Default::default() }];
@@ -4333,19 +4284,23 @@ mod tests {
         let lane = |t: &Ticket, cfg: &Board| lane_for(t, cfg);
         assert_eq!(lane(&t("To Do", "new", &[]), &cfg), "todo");
         assert_eq!(lane(&t("In Progress", "indeterminate", &[]), &cfg), "inProgress");
-        assert_eq!(lane(&t("In Review", "indeterminate", &[]), &cfg), "qa");
-        assert_eq!(lane(&t("QA", "indeterminate", &[]), &cfg), "qa");
         assert_eq!(lane(&t("In Progress", "indeterminate", &["agent-qa"]), &cfg), "qa");
         // Done in Jira wins over a lane label.
         assert_eq!(lane(&t("Done", "done", &["agent-qa"]), &cfg), "done");
-        cfg.lanes[1].statuses.push("in review".into());
-        assert_eq!(lane(&t("In Review", "indeterminate", &[]), &cfg), "inProgress");
+        // A status that a lane lists goes there, whatever its name or category.
+        cfg.lanes[2].statuses.push("ready to test".into());
+        cfg.lanes[0].statuses.push("listo".into());
+        assert_eq!(lane(&t("Ready To Test", "indeterminate", &[]), &cfg), "qa");
+        assert_eq!(lane(&t("Listo", "done", &[]), &cfg), "todo");
         // A user lane with its own status, and one marked by a label.
         cfg.lanes.insert(1, Lane { id: "blocked".into(), name: "Blocked".into(), statuses: vec!["blocked".into()], ..Default::default() });
         cfg.lanes.insert(2, Lane { id: "wait".into(), name: "Waiting".into(), label: "waiting".into(), ..Default::default() });
         assert_eq!(lane(&t("Blocked", "indeterminate", &[]), &cfg), "blocked");
         assert_eq!(lane(&t("To Do", "new", &["Waiting"]), &cfg), "wait");
-        assert!(!is_qa_name("Quality gate"));
+        assert!(status_placed(&cfg, "BLOCKED"));
+        assert!(!status_placed(&cfg, "In Review"));
+        cfg.no_lane.push("in review".into());
+        assert!(status_placed(&cfg, "In Review"));
     }
 
     #[test]
@@ -4375,72 +4330,40 @@ mod tests {
     }
 
     #[test]
-    fn picks_a_work_status_not_a_parking_one() {
-        let cfg = Board::default();
-        let ip = cfg.lane("inProgress").unwrap();
-        let pick = |list: &[Transition], remembered: &str| {
-            pick_transition(list, ip, remembered, &cfg).map(|t| t.to_status.clone())
-        };
-        // A real workflow from a review status: no way back to In Dev.
-        let from_review = [
-            tr("Eng Review", "indeterminate"),
-            tr("Rechazado", "done"),
-            tr("Blocked", "indeterminate"),
-            tr("Pending Support", "indeterminate"),
-            tr("Ready for Release", "indeterminate"),
-            tr("Codegen Plan", "indeterminate"),
-            tr("Selected for Development", "new"),
-        ];
-        assert_eq!(pick(&from_review, "In Dev"), None);
-        // Blocked comes first, but In Dev is the work status.
-        let from_blocked = [tr("Blocked/Hold", "indeterminate"), tr("Pending Support", "indeterminate"), tr("In Dev", "indeterminate")];
-        assert_eq!(pick(&from_blocked, "").as_deref(), Some("In Dev"));
-        // The remembered status wins over another work status.
-        let two = [tr("In Progress", "indeterminate"), tr("Fixing", "indeterminate"), tr("In Dev", "indeterminate")];
-        assert_eq!(pick(&two, "In Dev").as_deref(), Some("In Dev"));
-        assert_eq!(pick(&two, "").as_deref(), Some("In Progress"));
-        // A status the lane lists is fine even when it parks.
-        let mut cfg2 = cfg.clone();
-        cfg2.lanes[1].statuses.push("blocked".into());
-        let ip2 = cfg2.lane("inProgress").unwrap();
-        assert_eq!(pick_transition(&from_review, ip2, "", &cfg2).map(|t| t.to_status.as_str()), Some("Blocked"));
-        // Done: not Rejected.
-        let done = cfg.lane("done").unwrap();
-        let to_done = [tr("Rechazado", "done"), tr("Finalizada", "done")];
-        assert_eq!(pick_transition(&to_done, done, "", &cfg).map(|t| t.to_status.as_str()), None);
-    }
-
-    #[test]
-    fn closes_a_ticket_only_into_a_status_the_lane_lists() {
-        // The Development board of a real setup: Done lists release statuses,
-        // but from In Dev Jira offers only its closing status.
+    fn a_move_sets_only_a_status_that_the_lane_lists() {
+        // The Development board of a real setup.
         let mut b = Board::default();
-        b.lanes[3].statuses = vec!["ready for release".into(), "release candidate".into()];
+        b.lanes[1].statuses = vec!["in dev".into()];
+        b.lanes[2].statuses = vec!["ready to test".into()];
+        b.lanes[3].statuses = vec!["ready for release".into(), "release candidate".into(), "finalizada".into()];
+        b.lanes[3].view_only = vec!["finalizada".into()];
+        let lane = |id: &str| b.lane(id).unwrap().clone();
+        let pick = |list: &[Transition], remembered: &str, l: &Lane| pick_transition(list, l, remembered).map(|t| t.to_status.clone());
         let from_dev = [tr("Ready To Test", "indeterminate"), tr("Finalizada", "done"), tr("Blocked", "indeterminate")];
-        let done = b.lane("done").unwrap().clone();
-        let pick = |list: &[Transition], remembered: &str, lane: &Lane| {
-            pick_transition(list, lane, remembered, &b).map(|t| t.to_status.clone())
-        };
-        assert_eq!(pick(&from_dev, "", &done), None);
-        // A closing status that the pipeline used before is not a reason to close again.
-        assert_eq!(pick(&from_dev, "Finalizada", &done), None);
-        // The message says why, and how to allow it.
-        let text = no_move_text(&from_dev, &done, "In Dev", &b);
-        assert!(text.contains("does not close a ticket (Finalizada)"), "{text}");
-        assert!(text.contains("Settings → Lanes"), "{text}");
-        // With no closing move, the plain message.
-        let plain = no_move_text(&from_dev[..1], &done, "In Dev", &b);
-        assert_eq!(plain, "Jira has no move from In Dev to a status of Done.");
-        // A status that the lane lists, or its drop status, may close the ticket.
-        let mut listed = done.clone();
-        listed.statuses.push("finalizada".into());
-        assert_eq!(pick(&from_dev, "", &listed).as_deref(), Some("Finalizada"));
-        let mut dropped = done.clone();
+        // Done shows Finalizada but never sets it, also when the pipeline used it before.
+        assert_eq!(pick(&from_dev, "", &lane("done")), None);
+        assert_eq!(pick(&from_dev, "Finalizada", &lane("done")), None);
+        assert_eq!(pick(&from_dev, "", &lane("qa")).as_deref(), Some("Ready To Test"));
+        // No status that the lane does not list, whatever its name: In Progress lists only In Dev.
+        let from_review = [tr("In Progress", "indeterminate"), tr("Fixing", "indeterminate")];
+        assert_eq!(pick(&from_review, "", &lane("inProgress")), None);
+        // From Ready To Test: the first listed status that Jira allows.
+        let from_test = [tr("Release Candidate", "indeterminate"), tr("Ready for Release", "indeterminate"), tr("Finalizada", "done")];
+        assert_eq!(pick(&from_test, "", &lane("done")).as_deref(), Some("Ready for Release"));
+        // The remembered status wins over the order, and the drop status over both.
+        assert_eq!(pick(&from_test, "Release Candidate", &lane("done")).as_deref(), Some("Release Candidate"));
+        let mut dropped = lane("done");
         dropped.drop_status = "Finalizada".into();
-        assert_eq!(pick(&from_dev, "", &dropped).as_deref(), Some("Finalizada"));
-        // From Ready To Test, the listed release status.
-        let from_test = [tr("Ready for Release", "indeterminate"), tr("Finalizada", "done")];
-        assert_eq!(pick(&from_test, "", &done).as_deref(), Some("Ready for Release"));
+        assert_eq!(pick(&from_test, "Release Candidate", &dropped).as_deref(), Some("Finalizada"));
+        // A status that a lane lists may close the ticket when the user did not mark it view only.
+        let mut open = lane("done");
+        open.view_only.clear();
+        assert_eq!(pick(&from_dev, "", &open).as_deref(), Some("Finalizada"));
+        // The message says why and lists the moves that Jira allows.
+        let text = no_move_text(&from_dev, &lane("done"), "In Dev");
+        assert_eq!(text, "Jira has no move from In Dev to a status of Done. From In Dev, Jira allows: Ready To Test, Finalizada, Blocked.");
+        let none = Board::default().lane("inProgress").unwrap().clone();
+        assert!(no_move_text(&[], &none, "To Do").starts_with("In Progress lists no Jira status that a move may set."));
     }
 
     #[test]
@@ -4452,11 +4375,16 @@ mod tests {
         for lane in ["plan", "testing", "bugs"] {
             assert!(status_fits(&b, lane, "In Progress", "indeterminate"), "{lane}");
         }
-        // Not the first or the done lane, not a status that is not under way, not a parking status.
+        // Not the first or the done lane, not a status that is not under way.
         assert!(!status_fits(&b, "todo", "In Progress", "indeterminate"));
         assert!(!status_fits(&b, "passed", "In Progress", "indeterminate"));
         assert!(!status_fits(&b, "bugs", "To Do", "new"));
-        assert!(!status_fits(&b, "bugs", "Blocked", "indeterminate"));
+        // Not a status that the user put in a lane, or in no lane.
+        let mut placed = b.clone();
+        placed.lanes[0].statuses.push("blocked".into());
+        placed.no_lane.push("on hold".into());
+        assert!(!status_fits(&placed, "bugs", "Blocked", "indeterminate"));
+        assert!(!status_fits(&placed, "bugs", "On Hold", "indeterminate"));
         // A lane that lists a status, or has a label, wants its own.
         let mut b2 = b.clone();
         b2.lanes[3].statuses.push("Bugs open".into());
@@ -4467,7 +4395,8 @@ mod tests {
 
     #[test]
     fn a_held_card_shows_in_its_lane_until_jira_changes() {
-        let cfg = Board::default();
+        let mut cfg = Board::default();
+        cfg.lanes[2].statuses = vec!["eng review".into(), "in testing".into()];
         let review = t("Eng Review", "indeterminate", &[]);
         let hold = Hold { lane: "inProgress".into(), status: "Eng Review".into(), ..Default::default() };
         assert_eq!(board_lane(&review, Some(&hold), &cfg), "inProgress");

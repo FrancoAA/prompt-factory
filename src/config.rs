@@ -515,9 +515,14 @@ impl LaneStep {
 pub struct Lane {
     pub id: String,
     pub name: String,
-    /// Jira statuses (lower case) shown in this lane. Statuses in no lane use
-    /// the automatic rules (status category, and QA-like names).
+    /// Jira statuses (lower case) shown in this lane. A move to the lane sets
+    /// one of them (the drop status first), except the `view_only` ones. A
+    /// status in no lane shows by its Jira category only, and a move never
+    /// sets it: the board asks the user to choose its lane.
     pub statuses: Vec<String>,
+    /// Statuses of this lane (lower case) that a move never sets: the lane
+    /// shows them only. For example a Jira status that closes the ticket.
+    pub view_only: Vec<String>,
     /// The Jira status to set when a card moves here. Empty: any status of the lane.
     pub drop_status: String,
     /// Tickets with this label show here. Prompt Factory adds it when it moves a card
@@ -837,6 +842,9 @@ pub struct Board {
     pub stages: Vec<Stage>,
     /// GitLab sources: each open merge request that one finds is a card.
     pub sources: Vec<MrSource>,
+    /// Jira statuses (lower case) that the user put in no lane: their tickets
+    /// do not show on the board, except a ticket with work on this board.
+    pub no_lane: Vec<String>,
 }
 
 impl Default for Board {
@@ -853,6 +861,7 @@ impl Default for Board {
             autopilot: Autopilot::default(),
             stages: Vec::new(),
             sources: Vec::new(),
+            no_lane: Vec::new(),
         }
     }
 }
@@ -949,6 +958,14 @@ impl Board {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty() && seen_status.insert(s.clone()))
                 .collect();
+            let listed = l.statuses.clone();
+            l.view_only = l
+                .view_only
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| listed.contains(s))
+                .collect();
+            l.view_only.dedup();
             l.drop_status = l.drop_status.trim().to_string();
             l.label = l.label.trim().to_string();
             // The first lanes version had one action per lane.
@@ -974,6 +991,13 @@ impl Board {
             }
         }
         self.lanes = lanes;
+        // A status in a lane is not also in "no lane".
+        let mut seen_none = std::collections::HashSet::new();
+        self.no_lane = std::mem::take(&mut self.no_lane)
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && !seen_status.contains(s) && seen_none.insert(s.clone()))
+            .collect();
         let a = &mut self.automation;
         for target in [&mut a.after_agent, &mut a.after_pass, &mut a.after_fail] {
             if !self.lanes.iter().any(|l| l.id == *target) {

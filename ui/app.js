@@ -188,6 +188,15 @@ const doneLaneOf = (b) => {
 };
 /** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
 const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
+/** The Jira statuses of the board's tickets that the user put in no lane and not in "No lane". */
+function unplacedStatuses(b) {
+  const placed = new Set([...(b.noLane || []), ...(b.lanes || []).flatMap((l) => l.statuses || [])]);
+  const out = new Map();
+  for (const t of snap?.tickets || []) {
+    if (t.board === b.id && !t.local && t.status && !placed.has(t.status.toLowerCase())) out.set(t.status.toLowerCase(), t.status);
+  }
+  return [...out.values()];
+}
 /** True when the card is in its board's done lane. */
 function inDoneLane(t) {
   const b = boardById(t.board) || curBoard();
@@ -1270,7 +1279,7 @@ function renderShell() {
 
   setHtml(
     $("#banner"),
-    snap.syncError
+    (snap.syncError
       ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div></div>`
       : !snap.t3Online
         ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
@@ -1279,9 +1288,23 @@ function renderShell() {
             snap.t3Installed && !WEB ? `<button class="btn outline sm" data-t3-start>${ic("play")}Start T3 Code</button>` : ""
           }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div></div>`
         : ""
+    ) + statusBanner(stats)
   );
   renderFilters();
 }
+
+/** The board's Jira statuses with no lane: they show by category, and a move does not set them. */
+function statusBanner(stats) {
+  const loose = snap.connected && !stats ? unplacedStatuses(curBoard()) : [];
+  if (!loose.length) return "";
+  const one = loose.length === 1;
+  return `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>${loose.length} Jira status${one ? " has" : "es have"} no lane on this board</b>${esc(loose.slice(0, 6).join(", "))}${
+    loose.length > 6 ? ", …" : ""
+  }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div></div>`;
+}
+$("#banner").addEventListener("click", (e) => {
+  if (e.target.closest("[data-open-lanes]")) openSettings("board");
+});
 
 // ------------------------------------------------------------ filter bar
 
@@ -4647,6 +4670,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   $("#s-cancel", modal).onclick = () => closeModal();
 
   let statuses = null;
+  // The Jira statuses of each board's projects (Settings → Lanes).
+  const statusesOf = {};
   let touched = false;
   const main = $("#s-main", modal);
   for (const ev of ["input", "change"]) main.addEventListener(ev, () => (touched = true));
@@ -5569,24 +5594,86 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     let err = "";
     try {
       // With no Jira there are no statuses: lanes hold local tasks only.
-      statuses = statuses || (snap.connected ? await invoke("jira_statuses") : []);
+      statusesOf[bd.id] ||= snap.connected ? await invoke("jira_statuses", { board: bd.id }) : [];
+      statuses = statusesOf[bd.id];
     } catch (e) {
       err = String(e);
       statuses = [];
     }
     if (tab !== "board") return;
-    // Same rule as engine::auto_lane: by the Jira category and the lanes' roles.
-    const autoLane = (st) =>
-      st.category === "new"
-        ? bd.lanes[0]?.id || ""
-        : st.category === "done"
-          ? doneLaneOf(bd)
-          : qaLaneOf(bd) && /(^qa$|^qa |\sqa$|review|testing|verif|validat)/i.test(st.name)
-            ? qaLaneOf(bd)
-            : workLaneOf(bd);
+    bd.noLane ||= [];
+    for (const l of bd.lanes) l.viewOnly ||= [];
+    // Same rule as engine::category_lane: only Jira's category, never the status name.
+    const categoryLane = (st) => (st.category === "new" ? bd.lanes[0]?.id || "" : st.category === "done" ? doneLaneOf(bd) : workLaneOf(bd));
     const owner = (name) => bd.lanes.find((l) => l.statuses.includes(name.toLowerCase()));
-    const laneOf = (st) => owner(st.name)?.id || autoLane(st);
+    const hidden = (name) => bd.noLane.includes(name.toLowerCase());
+    const laneOf = (st) => owner(st.name)?.id || (hidden(st.name) ? "" : categoryLane(st));
     const nameOf = (id) => bd.lanes.find((l) => l.id === id)?.name || id;
+    const whereNow = (st) => (owner(st.name) ? nameOf(owner(st.name).id) : hidden(st.name) ? "no lane" : "not chosen");
+    // The Jira statuses, and the statuses that the lanes name but Jira does not list now.
+    const allStatuses = () => {
+      const list = [...statuses];
+      const have = new Set(list.map((st) => st.name.toLowerCase()));
+      for (const k of [...bd.lanes.flatMap((l) => l.statuses), ...bd.noLane]) {
+        if (!have.has(k)) {
+          have.add(k);
+          list.push({ name: k, category: "" });
+        }
+      }
+      return list;
+    };
+    const unplaced = () => allStatuses().filter((st) => !owner(st.name) && !hidden(st.name));
+    /** Puts a status in a lane (`to` = lane id) or in "No lane" (`__none`). A status that closes the ticket starts as view only. */
+    const placeStatus = (k, to) => {
+      const st = allStatuses().find((x) => x.name.toLowerCase() === k);
+      for (const x of bd.lanes) {
+        x.statuses = x.statuses.filter((v) => v !== k);
+        x.viewOnly = x.viewOnly.filter((v) => v !== k);
+        if ((x.dropStatus || "").toLowerCase() === k) x.dropStatus = "";
+      }
+      bd.noLane = bd.noLane.filter((v) => v !== k);
+      if (to === "__none") return bd.noLane.push(k);
+      const x = bd.lanes.find((l) => l.id === to);
+      if (!x) return;
+      x.statuses.push(k);
+      if (st?.category === "done") x.viewOnly.push(k);
+    };
+    const CAT = { new: "To do", indeterminate: "In progress", done: "Done" };
+    const statusRow = (st) => {
+      const k = st.name.toLowerCase();
+      const l = owner(st.name);
+      const none = hidden(st.name);
+      const sets = !!l && !l.viewOnly.includes(k);
+      const note = l
+        ? (l.dropStatus || "").toLowerCase() === k
+          ? `A drop on ${esc(l.name)} sets it.`
+          : !sets
+            ? "Shows only. A move does not set it."
+            : st.category === "done"
+              ? `<span class="warn">${ic("alert")}A move closes the ticket.</span>`
+              : ""
+        : none
+          ? "Its tickets do not show on this board."
+          : `<span class="warn">${ic("alert")}No lane yet. It shows in ${esc(nameOf(categoryLane(st)) || "the first lane")} by its Jira category.</span>`;
+      return `<div class="st-row ${l || none ? "" : "loose"}" data-st="${esc(k)}" role="row">
+        <div class="st-name" role="cell"><b>${esc(st.name)}</b><span class="st-cat">${st.category ? esc(CAT[st.category] || st.category) : "Not in Jira now"}</span></div>
+        <div role="cell"><select class="input" data-st-lane aria-label="Lane of ${esc(st.name)}">${l || none ? "" : `<option value="" selected>Choose a lane…</option>`}${bd.lanes
+          .map((x) => `<option value="${esc(x.id)}" ${l === x ? "selected" : ""}>${esc(x.name)}</option>`)
+          .join("")}<option value="__none" ${none ? "selected" : ""}>No lane (hide)</option></select></div>
+        <label class="check st-set" role="cell"><input type="checkbox" data-st-set ${sets ? "checked" : ""} ${l ? "" : "disabled"}><span>A move sets it</span></label>
+        <div class="st-note" role="cell">${note}</div></div>`;
+    };
+    const statusTable = () => {
+      const list = allStatuses();
+      if (!list.length) return "";
+      const need = unplaced().length;
+      return `<section class="st-map" aria-label="Jira statuses">
+        <div class="st-map-h"><h3>Jira statuses</h3>${need ? `<span class="badge warn">${need} need${need === 1 ? "s" : ""} a lane</span>` : ""}<span class="spacer"></span>${
+          need ? `<button type="button" class="btn outline sm" id="s-st-propose" title="To do → ${esc(nameOf(bd.lanes[0]?.id))}, Done → ${esc(nameOf(doneLaneOf(bd)))} (shows only), In progress → ${esc(nameOf(workLaneOf(bd)))}">${ic("check")}Use the proposals (${need})</button>` : ""
+        }</div>
+        <p class="d">The statuses of this board's Jira projects. Choose the lane of each one. A move to a lane sets one of its statuses (its drop status first), but never a status that only shows there or that is in no lane. Prompt Factory guesses nothing from status names. The proposals use only Jira's category.</p>
+        <div class="st-table" role="table" aria-label="Jira statuses and their lanes">${list.map(statusRow).join("")}</div></section>`;
+    };
     const stepHelp = (s) => {
       if (s.action.startsWith("stage:")) {
         const st = (bd.stages || []).find((x) => `stage:${x.id}` === s.action);
@@ -5652,21 +5739,22 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       }${own ? `<optgroup label="Your actions">${own}</optgroup>` : ""}<option value="__newstage">New stage…</option><option value="__new">New action…</option></select>`;
     };
     const laneHtml = (l, i) => {
-      const mine = statuses.filter((st) => laneOf(st) === l.id);
+      const mine = allStatuses().filter((st) => laneOf(st) === l.id);
       const autoHere = mine.filter((st) => !owner(st.name));
       const free = statuses.filter((st) => !owner(st.name));
       const chips = l.statuses
         .map((k) => {
           const st = statuses.find((x) => x.name.toLowerCase() === k);
-          return `<span class="st-chip">${esc(st?.name || k)}<button type="button" data-st-del="${esc(k)}" aria-label="Remove ${esc(st?.name || k)}" title="Remove">${ic("x")}</button></span>`;
+          const view = l.viewOnly.includes(k);
+          return `<span class="st-chip ${view ? "view" : ""}" ${view ? 'title="Shows only. A move does not set it."' : ""}>${view ? ic("eye") : ""}${esc(st?.name || k)}<button type="button" data-st-del="${esc(k)}" aria-label="Remove ${esc(st?.name || k)}" title="Remove">${ic("x")}</button></span>`;
         })
         .join("");
       const add = free.length
         ? `<select class="input st-add" data-st-add aria-label="Add a Jira status to ${esc(l.name)}"><option value="">Add a status…</option>${free
-            .map((st) => `<option value="${esc(st.name.toLowerCase())}">${esc(st.name)} (now ${esc(nameOf(laneOf(st)))})</option>`)
+            .map((st) => `<option value="${esc(st.name.toLowerCase())}">${esc(st.name)} (${esc(whereNow(st))})</option>`)
             .join("")}</select>`
         : "";
-      const drops = mine.map((st) => `<option value="${esc(st.name)}" ${st.name.toLowerCase() === (l.dropStatus || "").toLowerCase() ? "selected" : ""}>${esc(st.name)}</option>`).join("");
+      const drops = mine.filter((st) => l.statuses.includes(st.name.toLowerCase()) && !l.viewOnly.includes(st.name.toLowerCase())).map((st) => `<option value="${esc(st.name)}" ${st.name.toLowerCase() === (l.dropStatus || "").toLowerCase() ? "selected" : ""}>${esc(st.name)}</option>`).join("");
       const missingDrop = l.dropStatus && !mine.some((st) => st.name.toLowerCase() === l.dropStatus.toLowerCase());
       return `<section class="lane-ed ${focusLane === l.id ? "focus" : ""}" data-lane="${esc(l.id)}" data-role="${laneRole(l, bd)}" aria-label="${esc(l.name)} lane">
         <div class="lane-ed-h">${ic(laneIcon(l, cfg.actions, bd))}<input class="input lane-name" data-f="name" value="${esc(l.name)}" aria-label="Lane name" spellcheck="false"><span class="spacer"></span>
@@ -5674,7 +5762,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <button type="button" class="btn ghost-muted icon-xs" data-mv="1" ${i === bd.lanes.length - 1 ? "disabled" : ""} aria-label="Move ${esc(l.name)} down" title="Move down">${ic("chevronDown")}</button>
           <button type="button" class="btn ghost-muted icon-xs" data-lane-del ${bd.lanes.length < 2 ? 'disabled title="A board keeps at least one lane"' : 'title="Delete lane"'} aria-label="Delete ${esc(l.name)}">${ic("trash")}</button></div>
         <div class="field"><label>Jira statuses</label><div class="st-chips">${chips}${add}${!chips && !add ? `<span class="hint">No statuses.</span>` : ""}</div>
-          ${autoHere.length ? `<p class="help">Also here by the automatic rules: ${autoHere.map((st) => esc(st.name)).join(", ")}.</p>` : ""}</div>
+          ${autoHere.length ? `<p class="help">Also here until you choose their lane: ${autoHere.map((st) => esc(st.name)).join(", ")}. A move does not set them.</p>` : ""}</div>
         <div class="row2">
           <div class="field"><label>A drop sets the status</label><select class="input" data-f="dropStatus"><option value="">Any status of this lane</option>${drops}${
             missingDrop ? `<option value="${esc(l.dropStatus)}" selected>${esc(l.dropStatus)}</option>` : ""
@@ -5699,8 +5787,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const act = document.activeElement;
       const actLane = act?.closest?.("[data-lane]")?.dataset.lane;
       const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
-      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets the Jira status and runs the lane's steps, one after the other. A status in no lane goes by its Jira category: new to the first lane, done to the lane after a QA pass (else the last lane), names like QA or Review to the lane that starts QA, and the others to the lane that starts the agent. Status changes made in Jira run nothing.</p>
+      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets one of the lane's statuses and runs the lane's steps, one after the other. Status changes made in Jira run nothing.</p>
           ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
+        ${statusTable()}
         <div class="lanes-ed">${bd.lanes.map(laneHtml).join("")}</div>
         <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
         <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Prompt Factory moves the ticket after each agent step. Then the lane's steps run.</p>
@@ -5750,6 +5839,20 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (t.id === "s-review") return (a.reviewFindings = t.checked);
       if (t.id === "s-rounds") return (a.maxRounds = Math.max(1, Math.min(9, parseInt(t.value, 10) || 1)));
       if (t.dataset.pipe) return (a[t.dataset.pipe] = t.value);
+      const row = t.closest("[data-st]");
+      if (row) {
+        const k = row.dataset.st;
+        if (t.matches("[data-st-lane]") && t.value) placeStatus(k, t.value);
+        if (t.matches("[data-st-set]")) {
+          const x = owner(k);
+          if (x) x.viewOnly = t.checked ? x.viewOnly.filter((v) => v !== k) : [...x.viewOnly, k];
+          if (x && !t.checked && (x.dropStatus || "").toLowerCase() === k) x.dropStatus = "";
+        }
+        const sel = t.matches("[data-st-set]") ? "[data-st-set]" : "[data-st-lane]";
+        draw();
+        main.querySelector(`[data-st="${CSS.escape(k)}"] ${sel}`)?.focus({ preventScroll: true });
+        return;
+      }
       const l = laneAt(t);
       if (!l) return;
       if (t.dataset.f === "dropStatus") l.dropStatus = t.value;
@@ -5776,12 +5879,18 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         draw();
         refocus(l, "[data-from-add]", j);
       } else if (t.matches("[data-st-add]") && t.value) {
-        l.statuses.push(t.value);
+        placeStatus(t.value, l.id);
         draw();
         main.querySelector(`[data-lane="${CSS.escape(l.id)}"] [data-st-add]`)?.focus();
       }
     };
     main.onclick = async (e) => {
+      if (e.target.closest("#s-st-propose")) {
+        for (const st of unplaced()) placeStatus(st.name.toLowerCase(), categoryLane(st) || "__none");
+        touched = true;
+        draw();
+        return main.querySelector(".st-map h3")?.scrollIntoView({ block: "nearest" });
+      }
       if (e.target.closest("#s-lane-add")) {
         addLane = true;
         touched = true;
@@ -5813,6 +5922,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         refocus(l, "[data-step-add]");
       } else if (b.dataset.stDel) {
         l.statuses = l.statuses.filter((k) => k !== b.dataset.stDel);
+        l.viewOnly = l.viewOnly.filter((k) => k !== b.dataset.stDel);
         if (l.dropStatus.toLowerCase() === b.dataset.stDel) l.dropStatus = "";
         draw();
       } else if (b.dataset.mv) {
