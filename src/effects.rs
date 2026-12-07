@@ -40,7 +40,7 @@ pub fn launch(sh: &S, run_id: &str, st: &Stage) {
         let n = items(&r.result, e).len();
         let (sh, run_id, effect) = (sh.clone(), run_id.to_string(), e.id.clone());
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = send(&sh, &run_id, &effect, &(0..n).collect::<Vec<_>>()).await {
+            if let Err(e) = send_as(&sh, &run_id, &effect, &(0..n).collect::<Vec<_>>(), true).await {
                 crate::debug::error("effects", &format!("{run_id}: {e:#}"));
             }
         });
@@ -50,6 +50,12 @@ pub fn launch(sh: &S, run_id: &str, st: &Stage) {
 /// Sends the chosen items (by place in the list). Items that went out before
 /// are not sent again. The result stops waiting when no effect waits any more.
 pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Result<()> {
+    send_as(sh, run_id, effect_id, chosen, false).await
+}
+
+/// `auto`: the send that starts by itself when the stage ends, for an effect
+/// that did not ask first when the stage started.
+async fn send_as(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize], auto: bool) -> Result<()> {
     // One send per effect at a time: a second click (or a second viewer)
     // would read the same `sent` list and send the same items again.
     let _claim = Claim::take(run_id, effect_id).ok_or_else(|| anyhow!("These items are being sent now."))?;
@@ -60,6 +66,19 @@ pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Re
     let er = run.effects.iter().find(|x| x.effect == effect_id).cloned().ok_or_else(|| anyhow!("This result has no such effect."))?;
     if er.state == "done" || er.state == "skipped" {
         bail!("This effect is finished.");
+    }
+    // The user turned on "Ask me first" while the stage ran: nothing goes out
+    // by itself. The result waits for the user's choice, as the setting says.
+    if auto && e.ask {
+        if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == run_id) {
+            r.state = "waits".into();
+            if let Some(x) = r.effects.iter_mut().find(|x| x.effect == effect_id) {
+                x.state = "asks".into();
+            }
+        }
+        actions::save_log(sh);
+        sh.emit();
+        return Ok(());
     }
     let all = items(&run.result, &e);
     let todo: Vec<usize> = chosen.iter().copied().filter(|i| *i < all.len() && !er.sent.iter().any(|s| s.item == *i)).collect();
@@ -358,12 +377,14 @@ async fn jira_issues(out: &Out<'_>, key: &str, st: &Stage, e: &Effect, all: &[Va
         };
         match jira.create_issue(&new, &screen, me.as_ref()).await {
             Ok(new_key) => {
+                // Saved before the link: the issue exists now, and a send
+                // again after a stop in the link must not make it twice.
+                out.sent(SentItem { item: i, link: jira.browse_url(&new_key), label: new_key.clone() });
                 if let Some(t) = jira_card
                     && let Err(err) = jira.relate(&new_key, &t.key).await
                 {
                     crate::debug::error("effects", &format!("Could not link {new_key} to {}: {err}", t.key));
                 }
-                out.sent(SentItem { item: i, link: jira.browse_url(&new_key), label: new_key });
             }
             Err(err) => errors.push(format!("Item {}: {err}", i + 1)),
         }

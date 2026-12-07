@@ -48,12 +48,18 @@ pub struct Draft {
     pub error: String,
 }
 
-static DRAFT: Mutex<Option<Draft>> = Mutex::new(None);
-static RUNNING: Mutex<bool> = Mutex::new(false);
+/// The draft, and whether an agent works on it now. One lock for both, so a
+/// read never sees a draft that runs with no agent at work.
+struct Slot {
+    draft: Option<Draft>,
+    running: bool,
+}
+static SLOT: Mutex<Slot> = Mutex::new(Slot { draft: None, running: false });
 
 pub fn state() -> Draft {
-    let mut d = DRAFT.lock().unwrap().clone().unwrap_or_default();
-    if d.state == "running" && !*RUNNING.lock().unwrap() {
+    let slot = SLOT.lock().unwrap();
+    let mut d = slot.draft.clone().unwrap_or_default();
+    if d.state == "running" && !slot.running {
         d.state = "failed".into();
         d.error = "Prompt Factory stopped while the agent worked. Try again.".into();
     }
@@ -61,10 +67,11 @@ pub fn state() -> Draft {
 }
 
 pub fn discard() -> Result<()> {
-    if *RUNNING.lock().unwrap() {
+    let mut slot = SLOT.lock().unwrap();
+    if slot.running {
         bail!("The agent still works on the board. Wait until it ends.");
     }
-    *DRAFT.lock().unwrap() = None;
+    slot.draft = None;
     Ok(())
 }
 
@@ -80,16 +87,13 @@ pub fn start(sh: &S, description: String, projects: Vec<String>, change: bool) -
     if !sh.t3.server_running() {
         bail!("T3 Code is not running. Start it, then try again.");
     }
-    let before = DRAFT.lock().unwrap().clone();
+    let mut slot = SLOT.lock().unwrap();
+    if slot.running {
+        bail!("The agent already works on a board. Wait until it ends.");
+    }
+    let before = slot.draft.clone();
     if change && before.as_ref().is_none_or(|d| d.thread_id.is_empty() || d.state != "done") {
         bail!("There is no draft to change. Describe the board first.");
-    }
-    {
-        let mut running = RUNNING.lock().unwrap();
-        if *running {
-            bail!("The agent already works on a board. Wait until it ends.");
-        }
-        *running = true;
     }
     let cfg = sh.config();
     let harness = cfg.agents.implement.clone();
@@ -104,15 +108,18 @@ pub fn start(sh: &S, description: String, projects: Vec<String>, change: bool) -
     d.state = "running".into();
     d.started = chrono::Utc::now().to_rfc3339();
     d.agent = if harness.model.is_empty() { "the default model".into() } else { harness.model.clone() };
-    *DRAFT.lock().unwrap() = Some(d.clone());
+    slot.draft = Some(d.clone());
+    slot.running = true;
+    drop(slot);
     let sh2 = sh.clone();
     tauri::async_runtime::spawn(async move {
         let res = run(&sh2, &text, change, harness).await;
-        let mut slot = DRAFT.lock().unwrap();
-        let d = slot.get_or_insert_with(Draft::default);
+        let mut slot = SLOT.lock().unwrap();
+        let d = slot.draft.get_or_insert_with(Draft::default);
         match res {
             Ok(r) => {
                 d.state = "done".into();
+                d.error.clear();
                 d.thread_id = r.thread_id;
                 d.link = r.link;
                 d.summary = r.summary;
@@ -120,13 +127,20 @@ pub fn start(sh: &S, description: String, projects: Vec<String>, change: bool) -
                 d.file = r.file;
                 d.imported = Some(r.imported);
             }
+            // A change that failed keeps the last good draft: the user can
+            // try another change or make the board as it was.
+            Err(e) if change && d.imported.is_some() => {
+                d.state = "done".into();
+                d.changes.pop();
+                d.error = e.to_string();
+            }
             Err(e) => {
                 d.state = "failed".into();
                 d.error = e.to_string();
             }
         }
+        slot.running = false;
         drop(slot);
-        *RUNNING.lock().unwrap() = false;
         crate::debug::log("board-draft", "finished");
         sh2.emit();
     });
@@ -144,7 +158,7 @@ struct Done {
 
 async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) -> Result<Done> {
     let cfg = sh.config();
-    let d = DRAFT.lock().unwrap().clone().unwrap_or_default();
+    let d = SLOT.lock().unwrap().draft.clone().unwrap_or_default();
     let statuses = jira_statuses(sh, &d.projects).await;
     let mut message = if change {
         format!(
@@ -268,7 +282,10 @@ fn status_notes(b: &Board, statuses: &[StatusInfo]) -> Vec<Note> {
     let known = |s: &str| statuses.iter().any(|x| x.name.eq_ignore_ascii_case(s));
     let mut notes = Vec::new();
     let named: Vec<&String> = b.lanes.iter().flat_map(|l| l.statuses.iter()).chain(b.no_lane.iter()).collect();
-    let unknown: Vec<&str> = named.iter().filter(|s| !known(s)).map(|s| s.as_str()).collect();
+    let drops = b.lanes.iter().map(|l| &l.drop_status).filter(|s| !s.is_empty());
+    let mut unknown: Vec<&str> = named.iter().copied().chain(drops).filter(|s| !known(s)).map(|s| s.as_str()).collect();
+    unknown.sort_unstable_by_key(|s| s.to_lowercase());
+    unknown.dedup_by_key(|s| s.to_lowercase());
     if !unknown.is_empty() {
         notes.push(Note { warn: true, text: format!("Jira has no status {}. Fix the lanes in Settings → Lanes after you make the board.", quoted(&unknown)), code: String::new() });
     }
@@ -280,13 +297,18 @@ fn status_notes(b: &Board, statuses: &[StatusInfo]) -> Vec<Note> {
     if !open.is_empty() {
         notes.push(Note { warn: false, text: format!("No lane has {}. Choose their lanes in Settings → Lanes.", quoted(&open)), code: String::new() });
     }
-    let closing: Vec<&str> = b
+    let mut closing: Vec<&str> = b
         .lanes
         .iter()
-        .flat_map(|l| l.statuses.iter().filter(|s| !l.view_only.contains(s)))
+        .flat_map(|l| {
+            let settable = |s: &&String| !l.view_only.iter().any(|v| v.eq_ignore_ascii_case(s));
+            l.statuses.iter().chain(std::iter::once(&l.drop_status)).filter(|s| !s.is_empty()).filter(settable)
+        })
         .filter(|s| statuses.iter().any(|x| x.name.eq_ignore_ascii_case(s) && x.category == "done"))
         .map(|s| s.as_str())
         .collect();
+    closing.sort_unstable_by_key(|s| s.to_lowercase());
+    closing.dedup_by_key(|s| s.to_lowercase());
     if !closing.is_empty() {
         notes.push(Note { warn: true, text: format!("A move on this board can close a ticket: {}.", quoted(&closing)), code: String::new() });
     }
@@ -358,6 +380,12 @@ mod tests {
         let text: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
         assert!(text.iter().any(|t| t.starts_with("No lane has \"Blocked\"")), "{text:?}");
         assert!(text.iter().any(|t| t == &"A move on this board can close a ticket: \"done\"."), "{text:?}");
+        // A drop status closes a ticket too, unless the lane only shows it.
+        let drop = r#"{"promptFactory":"board","version":1,"board":{"name":"D","lanes":[{"id":"a","name":"A","statuses":["to do"],"dropStatus":"Closed"},
+            {"id":"b","name":"B","statuses":["done"],"viewOnly":["done"],"dropStatus":"Done"}]}}"#;
+        let notes = check(&cfg, drop, &statuses).unwrap().notes;
+        let text: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+        assert!(text.iter().any(|t| t == &"A move on this board can close a ticket: \"Closed\"."), "{text:?}");
         let wrong = r#"{"promptFactory":"board","version":1,"board":{"name":"X","lanes":[{"id":"a","name":"A","statuses":["in qa"]}]}}"#;
         let notes = check(&cfg, wrong, &statuses).unwrap().notes;
         assert!(notes.iter().any(|n| n.warn && n.text.starts_with("Jira has no status \"in qa\"")));

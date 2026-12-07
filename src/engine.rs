@@ -1016,7 +1016,7 @@ pub fn status_fits(b: &Board, lane: &str, status: &str, category: &str) -> bool 
 }
 
 /// The Jira transition to put a ticket in `lane`, best first:
-/// 1. the lane's drop status;
+/// 1. the lane's drop status, unless the lane only shows it;
 /// 2. the status the ticket had the last time the pipeline put it in this lane;
 /// 3. the other statuses that the lane lists, in their order.
 ///
@@ -1029,7 +1029,7 @@ fn pick_transition<'a>(transitions: &'a [Transition], lane: &Lane, remembered: &
     let listed = |s: &str| lane.statuses.iter().filter(|x| settable(x)).any(|x| x.eq_ignore_ascii_case(s));
     transitions
         .iter()
-        .find(|t| is(t, &lane.drop_status))
+        .find(|t| settable(&lane.drop_status) && is(t, &lane.drop_status))
         .or_else(|| transitions.iter().find(|t| listed(remembered) && is(t, remembered)))
         .or_else(|| {
             lane.statuses
@@ -1472,9 +1472,13 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
     if current != target {
         let transitions = jira.transitions(key).await?;
         let pick = pick_transition(&transitions, &lane, &remembered(target)).or_else(|| {
-            // QA with no QA status: reach the agent's lane first, then the label marks QA.
+            // QA with no QA status: a ticket before the agent's lane (To Do)
+            // reaches the agent's lane first, then the label marks QA. Never
+            // from a lane after it: that would move the ticket back in Jira.
             let agent = b.agent_lane();
-            if target == b.qa_lane() && !lane.label.is_empty() && current != agent {
+            let pos = |id: &str| b.lanes.iter().position(|l| l.id == id);
+            let before = matches!((pos(&current), pos(&agent)), (Some(c), Some(a)) if c < a);
+            if target == b.qa_lane() && !lane.label.is_empty() && before {
                 let ip = b.lane(&agent)?;
                 pick_transition(&transitions, ip, &remembered(&agent))
             } else {
@@ -1788,11 +1792,37 @@ pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
     }
 }
 
+/// The tickets whose implementation run is starting. The start awaits Git and
+/// T3 Code before the run exists, so two starts of one ticket (two boards, two
+/// viewers) could both pass the "already at work" check without it.
+static STARTING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Starting(String);
+
+impl Starting {
+    fn take(key: &str) -> Option<Starting> {
+        let mut list = STARTING.lock().unwrap();
+        if list.iter().any(|k| k == key) {
+            return None;
+        }
+        list.push(key.to_string());
+        Some(Starting(key.to_string()))
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.lock().unwrap().retain(|k| *k != self.0);
+    }
+}
+
 pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
     let board = match req.board.as_deref().map(str::trim) {
         Some(b) if !b.is_empty() => sh.config().board_or_first(b),
         _ => sh.board_of(&req.key),
     };
+    // Kept until the start ends; then the run exists, and the check below sees it.
+    let _starting = Starting::take(&req.key).ok_or_else(|| anyhow!("{} has an agent that starts now.", req.key))?;
     if let Some(r) = sh.get_run(&req.key) {
         let there = if r.board == board { String::new() } else { format!(" on the board {}", sh.board(&r.board).name) };
         if matches!(r.phase, Phase::Implementing | Phase::Qa) || sh.is_live(&req.key) {
@@ -4353,8 +4383,11 @@ mod tests {
         // The remembered status wins over the order, and the drop status over both.
         assert_eq!(pick(&from_test, "Release Candidate", &lane("done")).as_deref(), Some("Release Candidate"));
         let mut dropped = lane("done");
+        dropped.drop_status = "Ready for Release".into();
+        assert_eq!(pick(&from_test, "Release Candidate", &dropped).as_deref(), Some("Ready for Release"));
+        // A drop status that the lane only shows is never set (an imported file can have both).
         dropped.drop_status = "Finalizada".into();
-        assert_eq!(pick(&from_test, "Release Candidate", &dropped).as_deref(), Some("Finalizada"));
+        assert_eq!(pick(&from_test, "Release Candidate", &dropped).as_deref(), Some("Release Candidate"));
         // A status that a lane lists may close the ticket when the user did not mark it view only.
         let mut open = lane("done");
         open.view_only.clear();

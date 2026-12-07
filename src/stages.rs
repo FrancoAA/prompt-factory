@@ -311,6 +311,12 @@ pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
     if state == "failed" || state == "input" {
         return;
     }
+    // The board was deleted while the agent worked: keep the result, but send
+    // nothing and move nothing. `sh.board` gives the first board for an id
+    // that is gone, and its lanes and effects are not the ones of this stage.
+    if !sh.config().boards.iter().any(|x| x.id == b.id) {
+        return;
+    }
     crate::effects::launch(sh, &id, &st);
     // Then the outcome's lane, with its steps (which can start the next stage).
     let Some(o) = st.outcome(&outcome).cloned() else { return };

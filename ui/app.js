@@ -4462,7 +4462,7 @@ function boardPreviewHtml(imp) {
  */
 function openNewBoard() {
   const list = boards();
-  const st = { from: "ai", copy: curBoard().id, imp: null, file: "", seq: 0, draft: null, timer: 0 };
+  const st = { from: "ai", copy: curBoard().id, imp: null, file: "", seq: 0, draft: null, timer: 0, busy: false };
   const TPL = {
     ai: { icon: "sparkles", name: "Describe it", text: "Say what the board must do. An agent writes it, and you check it before it is made." },
     dev: { icon: "kanban", name: "Development", text: "Your Jira tickets → implementation agent → QA → merge request." },
@@ -4544,6 +4544,8 @@ function openNewBoard() {
   };
   const aiDone = () => st.draft?.state === "done" && st.draft.imported;
   const syncOk = () => {
+    // One operation at a time: a save or an agent start keeps its button state.
+    if (st.busy) return;
     const ai = st.from === "ai";
     const write = ai && !aiDone();
     okBtn.innerHTML = write ? `${ic("sparkles")}Write the board` : `${ic("plus")}Make the board`;
@@ -4589,6 +4591,8 @@ function openNewBoard() {
       prev.innerHTML = "";
     }
     if (d?.state === "failed") showErr(d.changes?.length ? "The agent could not change the board" : "The agent could not write the board", d.error);
+    // A change that failed: the last good draft stays, with the error.
+    else if (done && d.error) showErr("The agent could not change the board", d.error);
     clearTimeout(st.timer);
     if (running) st.timer = setTimeout(poll, 1500);
     syncOk();
@@ -4605,13 +4609,20 @@ function openNewBoard() {
   };
   const writeDraft = async (change) => {
     const text = (change ? $("#nb-change", modal).value : $("#nb-desc", modal).value).trim();
-    if (!text) return;
+    if (!text || st.busy) return;
     errBox.classList.add("hidden");
     const projects = ($("#nb-proj", modal)?.value || "").split(/[\s,;]+/).filter(Boolean);
+    st.busy = true;
+    okBtn.disabled = true;
     try {
-      st.draft = await invoke("board_draft_start", { description: text, projects, change });
+      const d = await invoke("board_draft_start", { description: text, projects, change });
+      st.busy = false;
+      if (!modal.isConnected) return;
+      st.draft = d;
       showDraft();
     } catch (err) {
+      st.busy = false;
+      syncOk();
       showErr(change ? "Could not change the board" : "Could not start the agent", err);
     }
   };
@@ -4663,6 +4674,7 @@ function openNewBoard() {
       return openUrl(st.draft?.link);
     }
     if (e.target.closest("#nb-change-go")) return writeDraft(true);
+    if (st.busy && e.target.closest("#nb-discard, [data-from], #nb-ok")) return;
     if (e.target.closest("#nb-discard")) {
       try {
         await invoke("board_draft_discard");
@@ -4717,6 +4729,8 @@ function openNewBoard() {
         automation: { afterAgent: "", afterPass: "", afterFail: "", maxRounds: 2, reviewFindings: true },
       };
     const before = new Set(list.map((b) => b.id));
+    const fromAi = st.from === "ai";
+    st.busy = true;
     okBtn.disabled = true;
     okBtn.innerHTML = `${spinner()}Making…`;
     try {
@@ -4725,7 +4739,7 @@ function openNewBoard() {
       config.actions = [...(config.actions || []), ...actions];
       applySnapshot(await invoke("save_settings", { config }));
       // The draft is a board now.
-      if (st.from === "ai") invoke("board_draft_discard").catch(() => {});
+      if (fromAi) invoke("board_draft_discard").catch(() => {});
       const made = boards().find((b) => !before.has(b.id));
       closeModal(true);
       if (made) {
@@ -4736,9 +4750,9 @@ function openNewBoard() {
         toast(`${made.name} is ready`, src ? "Its cards load now." : "Add a source in Settings → Sources, or make local tasks.", "good");
       }
     } catch (err) {
+      st.busy = false;
       showErr("Could not make the board", err);
-      okBtn.disabled = false;
-      okBtn.innerHTML = `${ic("plus")}Make the board`;
+      syncOk();
     }
   });
   $("#nb-name", modal).addEventListener("keydown", (e) => {
@@ -5733,15 +5747,19 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     }
     main.innerHTML = `<div class="loading">${spinner()}Reading statuses from Jira…</div>`;
     let err = "";
+    // The user can choose another board while Jira answers: only the page of
+    // the board that is still chosen draws.
+    const forBoard = bd;
+    let read = [];
     try {
       // With no Jira there are no statuses: lanes hold local tasks only.
-      statusesOf[bd.id] ||= snap.connected ? await invoke("jira_statuses", { board: bd.id }) : [];
-      statuses = statusesOf[bd.id];
+      statusesOf[forBoard.id] ||= snap.connected ? await invoke("jira_statuses", { board: forBoard.id }) : [];
+      read = statusesOf[forBoard.id] || [];
     } catch (e) {
       err = String(e);
-      statuses = [];
     }
-    if (tab !== "board") return;
+    if (tab !== "board" || bd !== forBoard) return;
+    statuses = read;
     bd.noLane ||= [];
     for (const l of bd.lanes) l.viewOnly ||= [];
     // Same rule as engine::category_lane: only Jira's category, never the status name.

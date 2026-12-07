@@ -151,8 +151,11 @@ async fn save_settings(sh: State<'_, S>, config: Config) -> Res<Snapshot> {
         let sh2 = sh.inner().clone();
         tauri::async_runtime::spawn(async move { sources::sync(&sh2).await });
     }
+    // The settings are saved now. A sync that fails (Jira cannot be reached,
+    // a JQL that Jira refuses) shows as "Jira sync failed" on the board; it
+    // does not make the save look failed, which made a second click save twice.
     if jql_changed && sh.jira.lock().unwrap().is_some() {
-        engine::sync(&sh).await.map_err(err)?;
+        let _ = engine::sync(&sh).await;
     }
     if autopilot_changed {
         let sh2 = sh.inner().clone();

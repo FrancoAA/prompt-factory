@@ -1377,7 +1377,16 @@ impl Config {
             }
             if id.is_empty() || seen_boards.contains(&id) {
                 let base = if id.is_empty() { "board".to_string() } else { id.clone() };
-                id = (2..).map(|i| format!("{base}-{i}")).find(|x| !seen_boards.contains(x)).unwrap();
+                // The id with its number fits in 40 characters, so the next
+                // normalize keeps it as it is (`board_id` cuts at 40).
+                id = (2..)
+                    .map(|i| {
+                        let n = format!("-{i}");
+                        let head: String = base.chars().take(40 - n.len()).collect();
+                        format!("{}{n}", head.trim_end_matches('-'))
+                    })
+                    .find(|x| !seen_boards.contains(x))
+                    .unwrap();
             }
             seen_boards.insert(id.clone());
             b.id = id;
@@ -1543,6 +1552,20 @@ pub fn delete_secret(v: Vault, site: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_board_id_stays_the_same() {
+        let long = "Merge requests of the platform team that wait for review";
+        let mut cfg = Config { boards: vec![Board { name: long.into(), ..Default::default() }, Board { name: long.into(), ..Default::default() }], ..Default::default() };
+        cfg.normalize();
+        let second = cfg.boards[1].id.clone();
+        assert!(second.len() <= 40 && second.ends_with("-2"), "{second}");
+        assert_ne!(cfg.boards[0].id, second);
+        // The first board goes: the second keeps its id, so its runs stay on it.
+        cfg.boards.remove(0);
+        cfg.normalize();
+        assert_eq!(cfg.boards[0].id, second);
+    }
 
     #[test]
     fn effects_stay_valid() {

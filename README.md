@@ -513,6 +513,8 @@ Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an 
 ## Limits
 
 - The app cannot stop an agent. The T3 CLI has no interrupt command. Stop it in T3 Code.
+- **Describe it** runs your implementation agent with its usual access. The T3 CLI cannot start a thread with no tools, so the agent can run commands while it writes the board. The board itself does nothing before **Make the board**. Do not paste text that you do not trust into the description.
+- An effect that sends to GitLab or Jira and loses the answer (the comment or issue was made, but the network failed) shows as failed. A send again can make that item twice. Check the merge request or the Jira project first.
 - An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waits for approval in T3 Code".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.
 - In *Agent finds it* mode, the agent's worktree stays in its scratch folder after the work. Remove it with `git worktree remove` when you merged or dropped the branch.
