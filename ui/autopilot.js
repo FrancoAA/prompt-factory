@@ -358,8 +358,13 @@ function showAutopilotPage(main, cfg, b, changed) {
             }`,
             seg("questions", [["wait", "Wait for me"], ["standin", "Stand-in answers"]], ap.questions || "wait")
           )}
-          ${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is on the Board page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
-          ${ap.qaFail === "lane" ? row("Lane", b.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Board page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}
+          ${
+            // Only a board with a QA step has QA rounds.
+            b.lanes.some((l) => laneHas(l, "startQa"))
+              ? `${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is in the QA step on the Lanes page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
+          ${ap.qaFail === "lane" ? row("Lane", b.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Lanes page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}`
+              : ""
+          }
           ${row("A run fails", "When T3 Code or its CLI failed, for example T3 Code stopped. A failure of the agent's work is not tried again.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
         </div>
       </div>
