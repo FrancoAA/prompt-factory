@@ -18,6 +18,7 @@ use crate::config::{Config, Harness, app_data_dir, write_atomic};
 use crate::engine::{Phase, Run, S};
 use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -649,7 +650,7 @@ fn parse_claude(text: &str) -> Parsed {
         match e["type"].as_str().unwrap_or_default() {
             "assistant" => {
                 let m = &e["message"];
-                for b in m["content"].as_array().into_iter().flatten() {
+                for b in json_list(&m["content"]) {
                     if b["type"] == "tool_use" {
                         let tool = b["name"].as_str().unwrap_or_default().to_string();
                         let what = what_of(&tool, &b["input"]);
@@ -671,7 +672,7 @@ fn parse_claude(text: &str) -> Parsed {
                 if let Some(s) = c.as_str() {
                     p.prompt_chars += s.len() as u64;
                 }
-                for b in c.as_array().into_iter().flatten() {
+                for b in json_list(c) {
                     if b["type"] == "tool_result" {
                         let id = b["tool_use_id"].as_str().unwrap_or_default();
                         let (tool, what) = calls.get(id).cloned().unwrap_or_else(|| ("Tool".into(), String::new()));
@@ -729,7 +730,7 @@ fn parse_codex(text: &str) -> Parsed {
                 p.results.push((at, tool, what, len));
             }
             ("response_item", "message") => {
-                let len: u64 = pl["content"].as_array().into_iter().flatten().map(|c| c["text"].as_str().map(|t| t.len() as u64).unwrap_or(0)).sum();
+                let len: u64 = json_list(&pl["content"]).map(|c| c["text"].as_str().map(|t| t.len() as u64).unwrap_or(0)).sum();
                 if pl["role"] == "user" {
                     p.prompt_chars += len;
                 } else {

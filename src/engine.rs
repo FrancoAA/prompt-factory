@@ -2,11 +2,12 @@
 //! or back to the implementation agent with the QA findings.
 
 use crate::actions::{self, ActionRun, now};
-use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
+use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
 use crate::jira::{Jira, Me, Ticket, Transition};
 use crate::prompts;
 use crate::t3::{T3, ThreadState, TurnResult, TurnTarget};
+use crate::store::{json_list, save_json};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -510,10 +511,7 @@ fn added_card_is_old(t: &Ticket, b: &Board) -> bool {
 }
 
 fn save_added(added: &BTreeMap<String, Vec<String>>) {
-    let _ = std::fs::create_dir_all(app_data_dir());
-    if let Ok(text) = serde_json::to_string_pretty(added) {
-        let _ = write_atomic(&added_path(), text.as_bytes());
-    }
+    save_json(&added_path(), added);
 }
 
 fn runs_path() -> std::path::PathBuf {
@@ -544,11 +542,8 @@ impl Shared {
         }
         if changed {
             // Both files at once, so the runs and the holds agree after a restart.
-            for (path, text) in [(holds_path(), serde_json::to_string_pretty(&holds)), (runs_path(), serde_json::to_string_pretty(&runs))] {
-                if let Ok(text) = text {
-                    let _ = write_atomic(&path, text.as_bytes());
-                }
-            }
+            save_json(&holds_path(), &holds);
+            save_json(&runs_path(), &runs);
         }
         // A push that was in progress when the app stopped has no waiter now.
         for r in runs.values_mut() {
@@ -718,20 +713,13 @@ impl Shared {
             None => holds.remove(&k).is_some(),
         };
         if changed {
-            let _ = std::fs::create_dir_all(app_data_dir());
-            if let Ok(text) = serde_json::to_string_pretty(&*holds) {
-                let _ = write_atomic(&holds_path(), text.as_bytes());
-            }
+            save_json(&holds_path(), &*holds);
         }
     }
 
     pub fn save_runs(&self) {
         // Write while the lock is held: else a save with an older copy can end last.
-        let runs = self.runs.lock().unwrap();
-        let _ = std::fs::create_dir_all(app_data_dir());
-        if let Ok(text) = serde_json::to_string_pretty(&*runs) {
-            let _ = write_atomic(&runs_path(), text.as_bytes());
-        }
+        save_json(&runs_path(), &*self.runs.lock().unwrap());
     }
 
     pub fn get_run(&self, key: &str) -> Option<Run> {
@@ -2199,10 +2187,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
             }
         });
         // The thread there links its merge requests; the coordinator copies them.
-        let prs: Vec<crate::t3::ThreadPr> = out["remote_merge_requests"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let prs: Vec<crate::t3::ThreadPr> = json_list(&out["remote_merge_requests"])
             .map(|p| crate::t3::ThreadPr {
                 host: String::new(),
                 repository: str_field(p, "repository"),
@@ -2344,7 +2329,7 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
         // The developer's reply to each finding of the last round.
         let mut disputed = 0;
-        for item in out["replies"].as_array().into_iter().flatten() {
+        for item in json_list(&out["replies"]) {
             let n = item["finding"].as_u64().unwrap_or(0) as usize;
             let Some(f) = n.checked_sub(1).and_then(|i| r.finding_info.get_mut(i)) else { continue };
             let reason = item["reason"].as_str().unwrap_or_default().trim();
@@ -2590,10 +2575,7 @@ async fn on_qa_result(sh: &S, key: &str, out: &Value, reply: &str) {
         }
     };
     let commit = str_field(out, "reviewed_commit");
-    let found: Vec<prompts::Finding> = out["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let found: Vec<prompts::Finding> = json_list(&out["findings"])
         .filter_map(prompts::Finding::from_json)
         .collect();
     let board = sh.board_of(key);
@@ -2773,10 +2755,7 @@ async fn review_findings(
     let Some(out) = res.output else {
         return fail(res.why("no answer"));
     };
-    let map: BTreeMap<usize, (String, String)> = out["decisions"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let map: BTreeMap<usize, (String, String)> = json_list(&out["decisions"])
         .filter_map(|d| {
             let n = d["finding"].as_u64()? as usize;
             let decision = d["decision"].as_str()?.to_string();

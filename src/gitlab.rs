@@ -3,6 +3,7 @@
 //! request of a ticket, to show its state, pipeline and approvals, and to
 //! merge, rebase or add it to the merge train.
 
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -444,7 +445,7 @@ impl GitLab {
                     mr,
                     description: text("description"),
                     created: text("created_at"),
-                    labels: raw["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
+                    labels: json_list(&raw["labels"]).filter_map(|l| l.as_str().map(String::from)).collect(),
                 });
             }
         }
@@ -527,7 +528,7 @@ impl GitLab {
             )
             .await?;
         let mut out = Vec::new();
-        for j in v.as_array().into_iter().flatten() {
+        for j in json_list(&v) {
             // A job that may fail does not make the pipeline fail.
             if j["allow_failure"].as_bool() == Some(true) {
                 continue;
@@ -727,9 +728,7 @@ pub fn log_tail(log: &str, lines: usize, max: usize) -> String {
 
 /// Merge requests from a GitLab list, with their project path.
 fn list_mrs(v: &Value, keep: impl Fn(&Value) -> bool) -> Vec<MergeRequest> {
-    v.as_array()
-        .into_iter()
-        .flatten()
+    json_list(v)
         .filter(|m| keep(m))
         .map(|m| {
             let path = m["references"]["full"]

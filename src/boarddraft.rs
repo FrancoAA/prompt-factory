@@ -10,6 +10,7 @@ use crate::engine::S;
 use crate::jira::StatusInfo;
 use crate::prompts::{object, text};
 use crate::t3::TurnTarget;
+use crate::store::json_list;
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -314,9 +315,7 @@ fn quoted(list: &[&str]) -> String {
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
+    json_list(v)
         .filter_map(|x| x.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())

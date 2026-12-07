@@ -3,6 +3,7 @@
 //! which talks to the same running server.
 
 use crate::config::{Harness, provider_display_name};
+use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -170,34 +171,22 @@ fn store_env_harnesses(env_id: &str, v: &EnvHarnesses) -> Result<()> {
 
 /// Reads the scout's output into the same shape as the local harness list.
 fn parse_scout(out: &Value) -> Vec<HarnessInfo> {
-    let mut list: Vec<HarnessInfo> = out["providers"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut list: Vec<HarnessInfo> = json_list(&out["providers"])
         .filter_map(|p| {
             let id = str_of(&p["instance_id"]).trim().to_string();
             if id.is_empty() {
                 return None;
             }
-            let models: Vec<ModelInfo> = p["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let models: Vec<ModelInfo> = json_list(&p["models"])
                 .filter_map(|m| {
                     let slug = str_of(&m["slug"]).trim().to_string();
                     if slug.is_empty() {
                         return None;
                     }
-                    let options = m["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    let options = json_list(&m["options"])
                         .filter_map(|o| {
                             let oid = str_of(&o["id"]);
-                            let choices: Vec<Choice> = o["values"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
+                            let choices: Vec<Choice> = json_list(&o["values"])
                                 .filter_map(|c| {
                                     let cid = str_of(&c["id"]);
                                     (!cid.is_empty()).then(|| Choice {
@@ -670,7 +659,7 @@ impl T3 {
             let p = &providers[&driver];
             let profiles = &p["profiles"];
             let mut models = Vec::new();
-            for m in p["models"].as_array().into_iter().flatten() {
+            for m in json_list(&p["models"]) {
                 if m["status"].as_str().is_some_and(|s| s != "current") {
                     continue;
                 }
@@ -680,18 +669,12 @@ impl T3 {
                 }
                 let mut options = Vec::new();
                 if let Some(profile) = m["profile"].as_str() {
-                    for d in profiles[profile]["capabilities"]["optionDescriptors"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    for d in json_list(&profiles[profile]["capabilities"]["optionDescriptors"])
                     {
                         if d["type"].as_str() != Some("select") {
                             continue;
                         }
-                        let choices: Vec<Choice> = d["options"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
+                        let choices: Vec<Choice> = json_list(&d["options"])
                             .map(|o| Choice {
                                 id: o["id"].as_str().unwrap_or_default().into(),
                                 label: o["label"].as_str().unwrap_or_default().into(),
@@ -753,19 +736,14 @@ impl T3 {
         let out = self.run(&["environment", "list", "--json"]).await?;
         let v: Value = serde_json::from_str(out.trim())
             .context("t3 environment list returned bad JSON")?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
+        Ok(json_list(&v)
             .map(|e| Environment {
                 id: str_of(&e["environmentId"]),
                 label: str_of(&e["label"]),
                 status: str_of(&e["status"]),
                 access: str_of(&e["access"]),
                 expires_at: str_of(&e["expiresAt"]),
-                urls: e["urls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                urls: json_list(&e["urls"])
                     .filter_map(|u| u.as_str().map(String::from))
                     .collect(),
                 last_error: str_of(&e["lastError"]),
@@ -871,10 +849,7 @@ impl T3 {
             .await?;
         let v: Value = serde_json::from_str(&out).context("t3 thread show returned bad JSON")?;
         let t = &v["thread"];
-        let last_assistant = v["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let last_assistant = json_list(&v["messages"])
             .rev()
             .find(|m| m["role"].as_str() == Some("assistant"))
             .and_then(|m| m["text"].as_str())
@@ -891,10 +866,7 @@ impl T3 {
             worktree_path: str_of(&t["worktreePath"]),
             link: str_of(&t["link"]),
             last_assistant,
-            pull_requests: t["pullRequests"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            pull_requests: json_list(&t["pullRequests"])
                 .map(|p| ThreadPr {
                     host: str_of(&p["host"]),
                     repository: str_of(&p["repository"]),
@@ -933,9 +905,7 @@ impl T3 {
             .run(&["thread", "list", "--json", "--project", project_id])
             .await?;
         let v: Value = serde_json::from_str(&out).context("t3 thread list returned bad JSON")?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
+        Ok(json_list(&v)
             .map(|t| ThreadSummary {
                 id: str_of(&t["threadId"]),
                 title: str_of(&t["title"]),

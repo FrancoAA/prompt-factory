@@ -2,11 +2,12 @@
 //! a shell command, or a webhook. Lanes run them when a card enters; the
 //! ticket panel can run one by hand. Every run goes in a short log.
 
-use crate::config::{ActionKind, CustomAction, Vault, app_data_dir, load_secret, write_atomic};
+use crate::config::{ActionKind, CustomAction, Vault, app_data_dir, load_secret};
 use crate::engine::{self, Run, S};
 use crate::jira::Ticket;
 use crate::prompts;
 use crate::t3::{TurnResult, TurnTarget};
+use crate::store::json_list;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,11 +168,7 @@ pub fn load_log() -> Vec<ActionRun> {
 
 pub(crate) fn save_log(sh: &S) {
     // Write while the lock is held: else a save with an older copy can end last.
-    let log = sh.action_runs.lock().unwrap();
-    let _ = std::fs::create_dir_all(app_data_dir());
-    if let Ok(text) = serde_json::to_string_pretty(&*log) {
-        let _ = write_atomic(&log_path(), text.as_bytes());
-    }
+    crate::store::save_json(&log_path(), &*sh.action_runs.lock().unwrap());
 }
 
 pub(crate) fn now() -> String {
@@ -695,10 +692,7 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
         && res.exit_code == 0
         && let Some(ready) = out["ready"].as_bool()
     {
-        let missing = out["missing"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let missing = json_list(&out["missing"])
             .filter_map(|m| m.as_str().map(|m| m.trim().to_string()))
             .filter(|m| !m.is_empty())
             .collect();
