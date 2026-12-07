@@ -70,17 +70,19 @@ pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Re
         x.state = "sending".into();
         x.error.clear();
     });
+    // Each item that goes out is saved at once: when the app stops in the
+    // middle, a send again does not repeat it.
+    let out = Out { sh, run_id, effect_id };
     let res = match e.kind {
-        EffectKind::MrComments => mr_comments(sh, &run.key, &e, &all, &todo).await,
-        EffectKind::JiraIssues => jira_issues(sh, &run.key, &st, &e, &all, &todo).await,
+        EffectKind::MrComments => mr_comments(&out, &run, &e, &all, &todo).await,
+        EffectKind::JiraIssues => jira_issues(&out, &run.key, &st, &e, &all, &todo).await,
     };
-    let (sent, errors) = match res {
+    let errors = match res {
         Ok(x) => x,
-        Err(err) => (vec![], vec![err.to_string()]),
+        Err(err) => vec![err.to_string()],
     };
-    crate::debug::log("effects", &format!("{}: {} sent {}, {} failed", run.key, effect_id, sent.len(), errors.len()));
+    crate::debug::log("effects", &format!("{}: {} sent, {} failed", run.key, effect_id, errors.len()));
     set(sh, run_id, effect_id, |x| {
-        x.sent.extend(sent);
         x.state = if errors.is_empty() { "done" } else { "failed" }.into();
         x.error = errors.join("\n");
     });
@@ -252,14 +254,41 @@ fn item_plain(item: &Value, skip: &[&str]) -> String {
 
 // ---------------------------------------------------------------- merge request comments
 
-type Sent = (Vec<SentItem>, Vec<String>);
+/// Where a send saves each item that went out.
+struct Out<'a> {
+    sh: &'a S,
+    run_id: &'a str,
+    effect_id: &'a str,
+}
 
-async fn mr_comments(sh: &S, key: &str, e: &Effect, all: &[Value], todo: &[usize]) -> Result<Sent> {
-    let mr = engine::ticket_mr(sh, key).ok_or_else(|| anyhow!("{key} has no merge request to comment on."))?;
+impl Out<'_> {
+    fn sent(&self, item: SentItem) {
+        set(self.sh, self.run_id, self.effect_id, |x| x.sent.push(item));
+    }
+}
+
+/// The errors of the items that did not go out.
+type Errors = Vec<String>;
+
+async fn mr_comments(out: &Out<'_>, run: &actions::ActionRun, e: &Effect, all: &[Value], todo: &[usize]) -> Result<Errors> {
+    let (sh, key) = (out.sh, run.key.as_str());
+    // The merge request that the stage looked at. Results from before this
+    // was saved use the card's merge request.
+    let mr = run.mr.clone().or_else(|| engine::ticket_mr(sh, key)).ok_or_else(|| anyhow!("{key} has no merge request to comment on."))?;
+    let same = |a: &crate::gitlab::MergeRequest| a.iid == mr.iid && (a.project_path == mr.project_path || (mr.project_id > 0 && a.project_id == mr.project_id));
+    if let Some(now) = engine::ticket_mr(sh, key)
+        && !same(&now)
+    {
+        bail!("The card's merge request is !{} now; the stage looked at !{}. Nothing was posted. Run the stage again.", now.iid, mr.iid);
+    }
     let gl = sh.gitlab()?;
     let refs = gl.diff_refs(&mr).await?;
+    // New commits since the stage looked: the line numbers can be wrong now,
+    // so each item goes on the merge request and names its place and commit.
+    let moved = !mr.sha.is_empty() && !refs.head.is_empty() && refs.head != mr.sha;
+    let short = mr.sha.chars().take(8).collect::<String>();
     let credit = if sh.config().git.attribution { "\n\n<sub>Posted with Prompt Factory</sub>" } else { "" };
-    let (mut sent, mut errors) = (Vec::new(), Vec::new());
+    let mut errors = Vec::new();
     for &i in todo {
         let item = &all[i];
         let path = text(&item[&e.file_field]);
@@ -270,26 +299,31 @@ async fn mr_comments(sh: &S, key: &str, e: &Effect, all: &[Value], todo: &[usize
             (false, None) => path.clone(),
             _ => String::new(),
         };
-        // On its line when GitLab accepts it, else a comment that names the place.
+        let named = if moved { format!("`{at}` (at commit {short})\n\n{body}") } else { format!("`{at}`\n\n{body}") };
+        // On its line when GitLab accepts it. When GitLab refuses the line
+        // (a clear 400 or 422), a comment that names the place. On any other
+        // error GitLab may have made the comment: nothing more is sent.
         let res = match (path.is_empty(), line) {
-            (false, Some(n)) => match gl.comment_on_line(&mr, &refs, &path, n, &body).await {
+            (false, Some(n)) if !moved => match gl.comment_on_line(&mr, &refs, &path, n, &body).await {
                 Ok(link) => Ok(link),
-                Err(_) => gl.comment(&mr, &format!("`{at}`\n\n{body}")).await,
+                Err(err) if crate::gitlab::is_refusal(&err) => gl.comment(&mr, &named).await,
+                Err(err) => Err(err),
             },
-            (false, None) => gl.comment(&mr, &format!("`{at}`\n\n{body}")).await,
+            (false, _) => gl.comment(&mr, &named).await,
             _ => gl.comment(&mr, &body).await,
         };
         match res {
-            Ok(link) => sent.push(SentItem { item: i, link, label: if at.is_empty() { format!("!{}", mr.iid) } else { at } }),
+            Ok(link) => out.sent(SentItem { item: i, link, label: if at.is_empty() { format!("!{}", mr.iid) } else { at } }),
             Err(err) => errors.push(format!("Item {}: {err}", i + 1)),
         }
     }
-    Ok((sent, errors))
+    Ok(errors)
 }
 
 // ---------------------------------------------------------------- Jira issues
 
-async fn jira_issues(sh: &S, key: &str, st: &Stage, e: &Effect, all: &[Value], todo: &[usize]) -> Result<Sent> {
+async fn jira_issues(out: &Out<'_>, key: &str, st: &Stage, e: &Effect, all: &[Value], todo: &[usize]) -> Result<Errors> {
+    let sh = out.sh;
     let jira = sh.jira()?;
     let card = sh.ticket(key);
     let jira_card = card.as_ref().filter(|t| !t.local);
@@ -308,7 +342,7 @@ async fn jira_issues(sh: &S, key: &str, st: &Stage, e: &Effect, all: &[Value], t
     let url = card.as_ref().map(|t| t.url.clone()).unwrap_or_default();
     let found = if url.is_empty() { format!("Found by the {} stage on {key}.", st.name) } else { format!("Found by the {} stage on {key}: {url}", st.name) };
     let credit = if sh.config().git.attribution { "\n\nCreated with Prompt Factory." } else { "" };
-    let (mut sent, mut errors) = (Vec::new(), Vec::new());
+    let mut errors = Vec::new();
     for &i in todo {
         let item = &all[i];
         let mut summary = item_title(item, &e.title_field);
@@ -329,12 +363,12 @@ async fn jira_issues(sh: &S, key: &str, st: &Stage, e: &Effect, all: &[Value], t
                 {
                     crate::debug::error("effects", &format!("Could not link {new_key} to {}: {err}", t.key));
                 }
-                sent.push(SentItem { item: i, link: jira.browse_url(&new_key), label: new_key });
+                out.sent(SentItem { item: i, link: jira.browse_url(&new_key), label: new_key });
             }
             Err(err) => errors.push(format!("Item {}: {err}", i + 1)),
         }
     }
-    Ok((sent, errors))
+    Ok(errors)
 }
 
 #[cfg(test)]

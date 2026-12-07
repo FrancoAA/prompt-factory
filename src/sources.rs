@@ -195,6 +195,17 @@ pub async fn sync(sh: &S) {
             }
         }
     }
+    // A source that changed or went while GitLab answered: its result is
+    // from the old settings (it could run steps that are off now). Use none
+    // of it this time, and keep its cards as they are.
+    let now_cfg = sh.config();
+    found.retain(|(b, src, _)| {
+        let same = now_cfg.boards.iter().find(|x| &x.id == b).and_then(|x| x.sources.iter().find(|s| s.id == src.id)).is_some_and(|s| s == src);
+        if !same {
+            failed.insert(status_key(b, &src.id));
+        }
+        same
+    });
     *sh.source_status.lock().unwrap() = status;
 
     // 2. New and changed cards.
@@ -262,8 +273,15 @@ pub async fn sync(sh: &S) {
     }
     sh.emit();
 
-    // 4. The steps of the lanes where new cards arrived.
+    // 4. The steps of the lanes where new cards arrived, when the source
+    // still runs them (the settings can change while the cards are saved).
+    let now_cfg = sh.config();
     for (board, key, lane) in arrivals {
+        let src_id = sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).map(|t| t.source.clone()).unwrap_or_default();
+        let still = now_cfg.boards.iter().find(|b| b.id == board).and_then(|b| b.sources.iter().find(|s| s.id == src_id)).is_some_and(|s| s.run_steps && s.lane == lane);
+        if !still {
+            continue;
+        }
         crate::engine::after_steps(sh, &board, &key, &lane, "");
     }
 }

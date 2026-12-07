@@ -254,18 +254,43 @@ fn set_result(sh: &S, id: &str, outcome: &str, result: Value) {
     }
 }
 
+/// The stages that run now, as (card key, stage step).
+static RUNNING: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+struct Running((String, String));
+
+impl Running {
+    fn take(key: &str, action: &str) -> Option<Running> {
+        let id = (key.to_string(), action.to_string());
+        let mut list = RUNNING.lock().unwrap();
+        if list.contains(&id) {
+            return None;
+        }
+        list.push(id.clone());
+        Some(Running(id))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap().retain(|x| *x != self.0);
+    }
+}
+
 /// Runs the board's stage for the card and waits until it ends; then the
 /// outcome moves the card or makes it wait.
 pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
     let b = sh.board(board);
     let Some(st) = b.stage(stage_id).cloned() else { return };
     let action = format!("{}{}", step::STAGE, st.id);
-    let busy = sh.action_runs.lock().unwrap().iter().any(|r| r.key == key && r.action == action && r.state == "running");
+    // One run of a stage per card at a time. The claim is taken in one step,
+    // so two starts at the same moment (two viewers) cannot both run.
+    let claim = Running::take(key, &action);
     let id = actions::begin(sh, key, &action, &st.name, "stage", mv);
-    if busy {
+    let Some(_claim) = claim else {
         actions::finish(sh, &id, "failed", "Skipped: this stage was still running for the card.".into(), String::new());
         return;
-    }
+    };
     // A new run replaces the stage's older result that waited for the user,
     // and what it waited to send.
     for r in sh.action_runs.lock().unwrap().iter_mut() {
@@ -303,6 +328,9 @@ async fn go(sh: &S, log_id: &str, st: &Stage, key: &str, mv: &Moving) -> Result<
         bail!("The stage has no prompt. Add one in Settings → Stages.");
     }
     let ctx = actions::context(sh, key, mv).await.map_err(|e| anyhow!("Could not read the card: {e}"))?;
+    if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == log_id) {
+        r.mr = ctx.mr.clone();
+    }
     let title = format!("{key} · {}", st.name);
     let (target, project_id, project, branch) = target(sh, st, &ctx, &title).await?;
     let earlier = earlier(sh, &mv.board, key);
@@ -373,6 +401,12 @@ pub fn done(sh: &S, run_id: &str) -> Result<()> {
                 crate::effects::skip_waiting(r);
             }
             "failed" | "input" => r.cleared = true,
+            // A finished result that still shows: its sends (links, or a
+            // send that failed). Done hides it and gives up what did not go out.
+            "ok" => {
+                crate::effects::skip_waiting(r);
+                r.cleared = true;
+            }
             _ => {}
         }
     }
@@ -385,6 +419,15 @@ pub fn done(sh: &S, run_id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::Outcome;
+
+    #[test]
+    fn one_run_of_a_stage_per_card() {
+        let a = Running::take("K-1", "stage:review").expect("the first start runs");
+        assert!(Running::take("K-1", "stage:review").is_none(), "a second start at the same time is refused");
+        assert!(Running::take("K-2", "stage:review").is_some(), "another card can run it");
+        drop(a);
+        assert!(Running::take("K-1", "stage:review").is_some());
+    }
 
     fn stage() -> Stage {
         Stage {

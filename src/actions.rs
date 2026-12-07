@@ -64,6 +64,10 @@ pub struct ActionRun {
     /// A stage's effects for this result (see stages.rs and effects.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectRun>,
+    /// The merge request that a stage looked at, with the head commit then.
+    /// Its effects comment on this one, not on the card's MR at send time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mr: Option<crate::gitlab::MergeRequest>,
 }
 
 /// One effect of a stage result.

@@ -167,6 +167,15 @@ pub fn import(cfg: &Config, text: &str) -> Result<Imported> {
     if forced_ask {
         notes.push(Note::new(false, "Each effect asks you first on the new board, also where the file sends without asking."));
     }
+    // Sources: a new card runs no steps by itself until you turn it on.
+    let mut steps_off = false;
+    for s in board.sources.iter_mut() {
+        steps_off |= s.run_steps;
+        s.run_steps = false;
+    }
+    if steps_off {
+        notes.push(Note::new(false, "New cards from the sources do not run the steps of their lane. Turn it on in Settings → Sources when you trust the steps."));
+    }
 
     // Lane steps: built-in steps and stages stay. A custom action comes from
     // the file; the same action in the settings is used again, and a different
@@ -268,6 +277,19 @@ mod tests {
         let imp = import(&Config::default(), &text).unwrap();
         assert_eq!(imp.actions.len(), 1);
         assert!(imp.notes.iter().any(|n| n.warn && n.text.contains("https://hooks.example/a")));
+    }
+
+    #[test]
+    fn import_turns_off_the_steps_of_new_source_cards() {
+        let file = json!({
+            "promptFactory": "board", "version": 1,
+            "board": { "name": "MRs", "lanes": [{ "id": "a", "name": "A", "actions": [] }],
+                "sources": [{ "id": "gl", "kind": "gitlab", "who": "reviewer", "lane": "a", "runSteps": true }] }
+        })
+        .to_string();
+        let imp = import(&Config::default(), &file).unwrap();
+        assert!(!imp.board.sources[0].run_steps, "a new card runs no steps by itself");
+        assert!(imp.notes.iter().any(|n| n.text.contains("Settings → Sources")));
     }
 
     #[test]

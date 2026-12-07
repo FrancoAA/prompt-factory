@@ -257,11 +257,16 @@ pub fn from_lane(b: &Board) -> String {
 }
 
 /// Tickets that Prompt Factory could not start, with the reason. A ticket
-/// stays here until it leaves the lane or the app starts again.
-static NOT_STARTED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// stays here until it leaves the lane or the app starts again. By (board, key):
+/// each board cleans only its own entries.
+static NOT_STARTED: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
 
-fn not_started(key: &str) -> Option<String> {
-    NOT_STARTED.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned())
+fn not_started(board: &str, key: &str) -> Option<String> {
+    NOT_STARTED.lock().unwrap().as_ref().and_then(|m| m.get(&(board.to_string(), key.to_string())).cloned())
+}
+
+fn note_not_started(board: &str, key: &str, why: String) {
+    NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert((board.to_string(), key.to_string()), why);
 }
 
 /// The tickets of the board to start, in order, and the ones in the lane it skips.
@@ -283,7 +288,7 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -
         } else if let Some(r) = rule_block(&b.ticket, ap) {
             Some(r)
         } else {
-            not_started(&b.ticket.key).map(|e| format!("Could not start: {e}"))
+            not_started(board, &b.ticket.key).map(|e| format!("Could not start: {e}"))
         };
         match reason {
             Some(r) => skip.push(item(b, r)),
@@ -406,19 +411,38 @@ pub fn log_on(board: &str, kind: &str, key: &str, text: impl Into<String>, detai
 /// True while a tick runs. The 30 s loop and a save of the settings can both
 /// start one; a second tick at the same time could start a ticket twice.
 static TICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A tick was asked for while one ran: the running tick does one more pass,
+/// with the settings of then (for example, a save that turned Autopilot on).
+static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub async fn tick(sh: &S) {
     use std::sync::atomic::Ordering;
-    if TICKING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    struct Done;
-    impl Drop for Done {
-        fn drop(&mut self) {
-            TICKING.store(false, Ordering::Release);
+    AGAIN.store(true, Ordering::Release);
+    loop {
+        if TICKING.swap(true, Ordering::AcqRel) {
+            // The tick that runs sees AGAIN.
+            return;
+        }
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                TICKING.store(false, Ordering::Release);
+            }
+        }
+        {
+            let _done = Done;
+            while AGAIN.swap(false, Ordering::AcqRel) {
+                pass(sh).await;
+            }
+        }
+        // Asked again after the last check, before TICKING went false.
+        if !AGAIN.load(Ordering::Acquire) {
+            return;
         }
     }
-    let _done = Done;
+}
+
+async fn pass(sh: &S) {
     let cfg = sh.config();
     if !cfg.boards.iter().any(|b| b.autopilot.active()) {
         return;
@@ -503,7 +527,7 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
             Ok(()) => *working += 1,
             Err(e) => {
                 let msg = first_line(&e.to_string());
-                NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert(q.key.clone(), msg.clone());
+                note_not_started(&b.id, &q.key, msg.clone());
                 log_on(&b.id, "error", &q.key, format!("Could not start {}", q.key), msg);
                 sh.emit();
             }
@@ -514,16 +538,7 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
     // clean them on their own ticks.
     let lane = from_lane(b);
     if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
-        m.retain(|k, _| {
-            let mut on_a_board = false;
-            for t in snap.tickets.iter().filter(|t| &t.ticket.key == k) {
-                if t.board == b.id {
-                    return t.column == lane;
-                }
-                on_a_board = true;
-            }
-            on_a_board
-        });
+        m.retain(|(board, k), _| board != &b.id || snap.tickets.iter().any(|t| &t.ticket.key == k && t.board == b.id && t.column == lane));
     }
 }
 
@@ -635,7 +650,7 @@ async fn try_again(sh: &S, r: &Run) {
         let msg = e.to_string();
         if sh.get_run(&r.key).is_none() {
             // The run is gone, so the queue must not take the ticket again.
-            NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert(r.key.clone(), first_line(&msg));
+            note_not_started(&b.id, &r.key, first_line(&msg));
         }
         sh.update(&r.key, |x| {
             x.retryable = false;
@@ -874,6 +889,14 @@ pub fn can_merge(r: &Run) -> bool {
         && m.merge_status == "mergeable"
         && !m.sha.is_empty()
         && m.sha != r.auto_merge_sha
+        && qa_saw(&r.qa_commit, &m.sha)
+}
+
+/// QA reviewed this head commit. QA gives its commit, full or short; an old
+/// run with no QA commit counts as checked.
+fn qa_saw(qa: &str, head: &str) -> bool {
+    let qa = qa.trim();
+    qa.is_empty() || (qa.len() >= 7 && head.starts_with(qa)) || qa == head
 }
 
 async fn merge(sh: &S, r: &Run) {
@@ -891,7 +914,7 @@ async fn merge(sh: &S, r: &Run) {
         let text = if train { format!("Autopilot adds !{n} to the merge train") } else { format!("Autopilot merges !{n}") };
         x.event("autopilot", text).detail = why.clone();
     });
-    match engine::mr_action_by(sh, &key, if train { "train" } else { "merge" }, "Autopilot").await {
+    match engine::mr_action_at(sh, &key, if train { "train" } else { "merge" }, "Autopilot", &m.sha).await {
         Ok(()) => {
             let text = if train { format!("Added {key} to the merge train (!{n})") } else { format!("Merged {key} (!{n})") };
             log("merge", &key, text, why);
@@ -1105,6 +1128,13 @@ mod tests {
         r.auto_merge_sha = "abc".into();
         assert!(!can_merge(&r));
         r.auto_merge_sha.clear();
+        // Only the commit that QA checked.
+        r.mr.as_mut().unwrap().sha = "abcdef1234567890".into();
+        r.qa_commit = "abcdef1".into();
+        assert!(can_merge(&r));
+        r.qa_commit = "9999999".into();
+        assert!(!can_merge(&r), "a push after QA");
+        r.qa_commit.clear();
         r.phase = Phase::NeedsYou;
         assert!(!can_merge(&r));
     }

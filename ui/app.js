@@ -810,7 +810,7 @@ function needsYouList() {
   const newest = new Map();
   for (const x of snap?.actionRuns || []) if (x.kind === "stage") newest.set(`${x.board}|${x.key}|${x.action}`, x);
   const stages = [...newest.values()]
-    .filter((x) => STAGE_NEEDS.has(x.state) && !x.cleared && !snap.runs?.[x.key])
+    .filter((x) => stageNeeds(x) && !snap.runs?.[x.key])
     .map((x) => [all.find((t) => t.key === x.key && t.board === x.board) || all.find((t) => t.key === x.key), { stage: x, key: x.key, board: x.board, phaseSince: x.finished }])
     .filter(([t]) => t);
   return [...runCards().filter(([, r]) => NEEDS_YOU.has(r.phase)), ...stages].sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
@@ -1807,7 +1807,7 @@ function questionsHtml(v) {
 
 function cardHtml(t) {
   const r = run(t.key);
-  const needs = (r && NEEDS_YOU.has(r.phase)) || (!r && STAGE_NEEDS.has(stageNow(t)?.state));
+  const needs = (r && NEEDS_YOU.has(r.phase)) || (!r && stageNeeds(stageNow(t)));
   const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
@@ -2527,7 +2527,7 @@ function stateCard(t, r) {
         actions: [{ act: "open-other-board", label: `Open it on ${b?.name || "that board"}`, icon: "arrowRight" }],
       };
     }
-    const sx = stageNow(t);
+    const sx = stageNow(t) || stageSent(t);
     if (sx) return stageCard(t, sx);
     if (inDoneLane(t)) return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
     const v = readiness(t.key);
@@ -2808,14 +2808,24 @@ const ACTION_STATE = {
 
 /** The card's stage runs on its board, oldest first. */
 const stageRuns = (t) => (snap?.actionRuns || []).filter((x) => x.kind === "stage" && x.key === t.key && (!x.board || x.board === t.board));
-/** The card's newest stage run, when it runs, waits or failed: what the card shows. */
+/** The card's newest stage run, when it runs, waits, failed, or has a send
+ * that did not end (a finished result whose send failed): what the card shows. */
 function stageNow(t) {
   const list = stageRuns(t);
   const x = list[list.length - 1];
-  return x && x.state !== "ok" && !x.cleared ? x : null;
+  return x && !x.cleared && (x.state !== "ok" || fxOpen(x).length) ? x : null;
+}
+/** The card's newest stage run when it finished and sent items: the panel
+ * keeps it, with the links, until the user clicks Done. */
+function stageSent(t) {
+  const list = stageRuns(t);
+  const x = list[list.length - 1];
+  return x && !x.cleared && x.state === "ok" && (x.effects || []).some((er) => er.sent?.length) ? x : null;
 }
 /** Stage states that need the user: a result that waits, a question, a failure. */
 const STAGE_NEEDS = new Set(["waits", "input", "failed"]);
+/** A stage run that needs the user: one of those states, or a send that failed. */
+const stageNeeds = (x) => !!x && !x.cleared && (STAGE_NEEDS.has(x.state) || (x.effects || []).some((er) => er.state === "failed"));
 /** The short line of a stage run that needs the user. */
 const stageNeedLine = (x) =>
   x.state === "failed" ? `${x.name} failed` : x.state === "input" ? `${x.name} asks you` : fxNeedLine(x) || (x.outcome ? `${x.name}: ${x.outcome}` : x.name);
@@ -2972,7 +2982,7 @@ function stageRow(t) {
   const [tone, icon, l1, l2] =
     x.state === "running"
       ? ["run", spinner(), `${x.name} · ${ago(x.started)}`, WORKSPACES[stageOf(x)?.workspace]?.short || ""]
-      : x.state === "waits"
+      : x.state === "waits" || x.state === "ok"
         ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, fxNeedLine(x) || "Waits for you"]
         : x.state === "input"
           ? ["wait", ic("help"), `${x.name} asks you`, "Answer in T3 Code"]
@@ -2996,9 +3006,10 @@ function stageCard(t, x) {
   // Lists that an effect sends show once, with their check boxes.
   const fxLists = new Set((x.effects || []).map((er) => fxOf(x, er)?.list).filter(Boolean));
   const sends = fxOpen(x).map((er) => fxAction(t, x, er)).filter(Boolean);
+  const finished = x.state === "ok" && !fxOpen(x).length;
   return {
-    tone: "wait",
-    icon: `<span class="st">${ic("help")}</span>`,
+    tone: finished ? "pass" : "wait",
+    icon: `<span class="st">${ic(finished ? "checkCircle" : "help")}</span>`,
     title: x.outcome ? `${x.name}: ${x.outcome}` : `${x.name} gave no known outcome`,
     text: x.detail,
     html: bar + resultHtml(x, fxLists) + effectsHtml(t, x),
@@ -4530,8 +4541,10 @@ function openNewBoard() {
       actions = structuredClone(st.imp.actions || []);
     } else if (st.from === "copy") {
       board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
-      // As with an import, a copy runs nothing by itself: Autopilot starts off.
+      // As with an import, a copy runs nothing by itself: Autopilot starts
+      // off, and new cards from its sources run no steps.
       delete board.autopilot;
+      board.sources = (board.sources || []).map((s) => ({ ...s, runSteps: false }));
     }
     else if (st.from === "dev") board = { id: "", name, icon: "kanban" };
     else

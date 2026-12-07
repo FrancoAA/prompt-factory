@@ -30,6 +30,26 @@ pub struct GlProject {
     pub default_branch: String,
 }
 
+#[cfg(test)]
+#[test]
+fn only_a_clear_answer_is_a_refusal() {
+    assert!(is_refusal(&anyhow!("GitLab error 400 Bad Request: line_code can't be blank")));
+    assert!(is_refusal(&anyhow!("GitLab error 422 Unprocessable Entity: x")));
+    assert!(!is_refusal(&anyhow!("GitLab error 500 Internal Server Error: x")), "GitLab may have made it");
+    assert!(!is_refusal(&anyhow!("Cannot reach GitLab")), "the answer was lost");
+}
+
+const PER_PAGE: usize = 100;
+const MAX_PAGES: usize = 10;
+
+/// True when GitLab answered and refused the request as not valid (400 or
+/// 422). Then it made nothing. A network error or a 5xx can come after GitLab
+/// made the thing, so it is not a refusal.
+pub fn is_refusal(e: &anyhow::Error) -> bool {
+    let m = e.to_string();
+    m.starts_with("GitLab error 400") || m.starts_with("GitLab error 422")
+}
+
 /// What the app keeps and shows about a merge request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -359,7 +379,9 @@ impl GitLab {
         }))
     }
 
-    /// The open merge requests of a board source, the newest change first.
+    /// The open merge requests of a board source, the oldest first.
+    /// It reads all pages, up to `MAX_PAGES`; more is an error, so that the
+    /// cards that are not on the first pages do not leave the board.
     /// `me` is the token user's name. The list call does not give pipelines;
     /// `refresh` reads them.
     pub async fn source_mrs(&self, src: &crate::config::MrSource, me: &str) -> Result<Vec<SourceMr>> {
@@ -367,8 +389,11 @@ impl GitLab {
         let mut q: Vec<(&str, String)> = vec![
             ("state", "opened".into()),
             ("scope", "all".into()),
-            ("order_by", "updated_at".into()),
-            ("per_page", "50".into()),
+            // The order of creation does not change while the pages are
+            // read (an update would move a merge request to another page).
+            ("order_by", "created_at".into()),
+            ("sort", "asc".into()),
+            ("per_page", PER_PAGE.to_string()),
         ];
         match src.who {
             MrWho::Reviewer => q.push(("reviewer_username", me.into())),
@@ -389,9 +414,24 @@ impl GitLab {
             src.projects.iter().map(|p| self.api(&format!("projects/{}/merge_requests", enc(p)))).collect()
         };
         let mut out: Vec<SourceMr> = Vec::new();
+        // All pages: a merge request that is not in the list leaves the board.
+        let mut rows: Vec<Value> = Vec::new();
         for url in urls {
-            let v = self.send(self.http.get(url).query(&q)).await?;
-            for raw in v.as_array().into_iter().flatten() {
+            for page in 1..=MAX_PAGES {
+                let v = self.send(self.http.get(&url).query(&q).query(&[("page", page)])).await?;
+                let list = v.as_array().cloned().unwrap_or_default();
+                let full = list.len() >= PER_PAGE;
+                rows.extend(list);
+                if !full {
+                    break;
+                }
+                if page == MAX_PAGES {
+                    bail!("The source finds more than {} merge requests. Add projects or labels to make it smaller.", PER_PAGE * MAX_PAGES);
+                }
+            }
+        }
+        {
+            for raw in &rows {
                 if !src.drafts && raw["draft"].as_bool().unwrap_or(false) {
                     continue;
                 }

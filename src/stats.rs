@@ -62,6 +62,9 @@ pub struct Task {
     /// The run was forgotten or started again; its numbers come from the history.
     pub archived: bool,
     pub steps: Vec<Step>,
+    /// The board of the run. Empty: a run from before boards (the first board).
+    #[serde(skip)]
+    pub board: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -468,6 +471,7 @@ fn task_of(r: &Run, archived: bool) -> Task {
         environment: r.environment_label.clone(),
         archived,
         steps: vec![],
+        board: r.board.clone(),
     }
 }
 
@@ -1633,22 +1637,32 @@ fn pipeline<'a>(cfg: &'a Config, board: &str) -> &'a crate::config::Board {
     cfg.board(board)
 }
 
+/// The board to change. A suggestion for a board that is gone changes nothing.
 fn pipeline_mut<'a>(cfg: &'a mut Config, board: &str) -> Result<&'a mut crate::config::Board> {
-    let id = cfg.board_or_first(board);
-    cfg.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("There is no board."))
+    let id = if board.is_empty() { cfg.first_board() } else { board.to_string() };
+    cfg.boards.iter_mut().find(|b| b.id == id).ok_or_else(|| anyhow!("The board of this suggestion was deleted. Nothing was changed."))
 }
 
-/// The board of the runs that an Optimize scope looks at: the task's board,
-/// or the board with the most runs for a period.
+/// The board of the runs that an Optimize scope looks at: the board of the
+/// task's run (also an archived one), or the board with the most runs in the
+/// period. Runs from before boards belong to the first board.
 fn scope_board(sh: &S, scope: &str) -> String {
     let cfg = sh.config();
-    if let Some(key) = scope.strip_prefix("task:").and_then(|r| r.split('@').next()) {
-        let run_board = sh.runs.lock().unwrap().get(key).map(|r| r.board.clone()).filter(|b| !b.is_empty());
-        return cfg.board_or_first(&run_board.unwrap_or_else(|| sh.board_of(key)));
+    let data = collect(sh);
+    let board_of = |t: &Task| if t.board.is_empty() { cfg.first_board() } else { t.board.clone() };
+    if let Some(rest) = scope.strip_prefix("task:") {
+        let (key, started) = rest.split_once('@').unwrap_or((rest, ""));
+        return data
+            .tasks
+            .iter()
+            .find(|t| t.key == key && (started.is_empty() || t.started == started))
+            .map_or_else(|| cfg.first_board(), board_of);
     }
-    let mut count: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for r in sh.runs.lock().unwrap().values() {
-        *count.entry(cfg.board_or_first(&r.board)).or_default() += 1;
+    let days: i64 = scope.strip_prefix("period:").and_then(|d| d.parse().ok()).unwrap_or(30);
+    let from = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for t in data.tasks.iter().filter(|t| t.steps.iter().any(|s| s.started >= from)) {
+        *count.entry(board_of(t)).or_default() += 1;
     }
     count.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| cfg.first_board(), |(b, _)| b)
 }

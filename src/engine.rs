@@ -1271,6 +1271,8 @@ pub async fn sync(sh: &S) -> Result<()> {
             }
         }
     }
+    // What the JQL searches returned, before the run and hold cards go in.
+    let jql_keys = board_keys.clone();
     // A card stays on its board when the JQL no longer returns it: a run's
     // card (the agent works on it there) and a held card (the user put it there).
     let mut wanted: Vec<(String, String)> = sh
@@ -1319,16 +1321,21 @@ pub async fn sync(sh: &S) -> Result<()> {
     }
     tickets.extend(fetched);
     {
-        // Under the lock: add_to_board can add a key at any time.
+        // Under the lock: add_to_board can add a key at any time. The boards
+        // of now, not of the start of this sync: a board made while it ran
+        // keeps its cards.
+        let now_cfg = sh.config();
         let mut added = sh.added_keys.lock().unwrap();
         let mut keep: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (b, list) in added.iter() {
-            let Some(board) = cfg.boards.iter().find(|x| &x.id == b) else { continue };
-            let found = board_keys.get(b).cloned().unwrap_or_default();
+            let Some(board) = now_cfg.boards.iter().find(|x| &x.id == b) else { continue };
+            // Searched in this sync, with the JQL of now.
+            let searched = cfg.boards.iter().any(|x| &x.id == b && !x.jql.is_empty() && x.jql == board.jql) && !not_searched.contains(b);
+            let found = jql_keys.get(b).cloned().unwrap_or_default();
             for key in list {
                 if let Some(t) = tickets.iter().find(|t| &t.key == key) {
                     // The JQL returns it now: the board shows it as any other card.
-                    if found.contains(key) && !board.jql.is_empty() && !not_searched.contains(b) {
+                    if searched && found.contains(key) {
                         continue;
                     }
                     if added_card_is_old(t, board) {
@@ -1681,6 +1688,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
 /// steps after the work (for example release notes) are not about the plan.
 fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, String)> {
     let b = sh.board(board);
+    let first = sh.config().first_board();
     let agent = b.agent_lane();
     let start = b.lanes.iter().position(|l| l.id == agent).unwrap_or(usize::MAX);
     let before = |name: &str| b.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
@@ -1691,8 +1699,9 @@ fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, Stri
         .rev()
         .filter(|r| {
             r.key == key
-                // Runs of this board only (old runs have no board).
-                && (r.board == b.id || (r.kind == "agent" && r.board.is_empty()))
+                // Runs of this board only. Old runs have no board: they belong
+                // to the first board, which got the settings from before boards.
+                && (r.board == b.id || (r.kind == "agent" && r.board.is_empty() && b.id == first))
                 && (r.kind == "agent" || r.kind == "stage")
                 && (r.state == "ok" || r.state == "waits")
                 && !r.detail.trim().is_empty()
@@ -3571,6 +3580,12 @@ pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
 
 /// `mr_action` for `who` ("You" or "Autopilot"): the name on the timeline.
 pub async fn mr_action_by(sh: &S, key: &str, action: &str, who: &str) -> Result<()> {
+    mr_action_at(sh, key, action, who, "").await
+}
+
+/// `mr_action_by`, only when the head commit is still `head` (when not
+/// empty): Autopilot merges only the commit whose checks it saw.
+pub async fn mr_action_at(sh: &S, key: &str, action: &str, who: &str, head: &str) -> Result<()> {
     let gl = sh.gitlab()?;
     let old = ticket_mr(sh, key).ok_or_else(|| anyhow!("{key} has no merge request."))?;
     // Read it again: the merge calls send the head commit that GitLab has now.
@@ -3578,6 +3593,10 @@ pub async fn mr_action_by(sh: &S, key: &str, action: &str, who: &str) -> Result<
     if mr.state != "opened" {
         store_mr(sh, key, mr.clone());
         bail!("Merge request !{} is {} now.", mr.iid, mr.state);
+    }
+    if !head.is_empty() && mr.sha != head {
+        store_mr(sh, key, mr.clone());
+        bail!("Merge request !{} has new commits since the checks. Nothing was merged.", mr.iid);
     }
     let n = mr.iid;
     let target = mr.target_branch.clone();
