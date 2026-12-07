@@ -3683,7 +3683,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (!e) return;
     const items = fxChosen(x, e, er);
     if (!items.length) return;
-    return act(() => invoke("stage_effect_send", { id, effect, items }), { err: e.kind === "jiraIssues" ? "Could not create the issues" : "Could not post the comments" });
+    return act(() => invoke("stage_effect_send", { id, effect, items }), { err: e.kind === "jiraIssues" ? "Could not create the issues" : "Could not post the comments", btn: b });
   }
   if (what.startsWith("run-action:")) {
     const a = (snap.config.actions || []).find((x) => x.id === what.slice(11));
@@ -4528,7 +4528,11 @@ function openNewBoard() {
     if (st.imp) {
       board = { ...structuredClone(st.imp.board), name };
       actions = structuredClone(st.imp.actions || []);
-    } else if (st.from === "copy") board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
+    } else if (st.from === "copy") {
+      board = { ...structuredClone(boardById($("#nb-copy", modal).value) || curBoard()), id: "", name };
+      // As with an import, a copy runs nothing by itself: Autopilot starts off.
+      delete board.autopilot;
+    }
     else if (st.from === "dev") board = { id: "", name, icon: "kanban" };
     else
       board = {

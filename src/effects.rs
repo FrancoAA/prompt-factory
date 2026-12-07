@@ -50,6 +50,9 @@ pub fn launch(sh: &S, run_id: &str, st: &Stage) {
 /// Sends the chosen items (by place in the list). Items that went out before
 /// are not sent again. The result stops waiting when no effect waits any more.
 pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Result<()> {
+    // One send per effect at a time: a second click (or a second viewer)
+    // would read the same `sent` list and send the same items again.
+    let _claim = Claim::take(run_id, effect_id).ok_or_else(|| anyhow!("These items are being sent now."))?;
     let run = sh.action_runs.lock().unwrap().iter().find(|r| r.id == run_id).cloned().ok_or_else(|| anyhow!("The result is gone."))?;
     let b = sh.board(&run.board);
     let st = b.stage(run.action.trim_start_matches(crate::config::step::STAGE)).cloned().ok_or_else(|| anyhow!("The stage is gone."))?;
@@ -83,6 +86,38 @@ pub async fn send(sh: &S, run_id: &str, effect_id: &str, chosen: &[usize]) -> Re
     });
     settle(sh, run_id, &st);
     Ok(())
+}
+
+/// The effects that are being sent now, as (run, effect).
+static IN_FLIGHT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+struct Claim((String, String));
+
+impl Claim {
+    fn take(run_id: &str, effect_id: &str) -> Option<Claim> {
+        let id = (run_id.to_string(), effect_id.to_string());
+        let mut busy = IN_FLIGHT.lock().unwrap();
+        if busy.contains(&id) {
+            return None;
+        }
+        busy.push(id.clone());
+        Some(Claim(id))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        IN_FLIGHT.lock().unwrap().retain(|x| *x != self.0);
+    }
+}
+
+/// After a restart nothing sends the effects that were sending when the app
+/// stopped. They become "failed", so that the user can send the rest again.
+pub fn recover(log: &mut [actions::ActionRun]) {
+    for x in log.iter_mut().flat_map(|r| r.effects.iter_mut()).filter(|x| x.state == "sending") {
+        x.state = "failed".into();
+        x.error = "Prompt Factory stopped before all items went out. The items that went out are marked; send the others again.".into();
+    }
 }
 
 /// The user goes on without sending: the effects that wait are skipped.
@@ -306,6 +341,31 @@ async fn jira_issues(sh: &S, key: &str, st: &Stage, e: &Effect, all: &[Value], t
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn one_send_per_effect_at_a_time() {
+        let a = Claim::take("run-claim", "fx").expect("the first send goes");
+        assert!(Claim::take("run-claim", "fx").is_none(), "a second click while it sends is refused");
+        assert!(Claim::take("run-claim", "other").is_some(), "another effect can send");
+        drop(a);
+        assert!(Claim::take("run-claim", "fx").is_some(), "after the send, the effect can send again");
+    }
+
+    #[test]
+    fn a_send_that_stopped_with_the_app_can_go_again() {
+        let r = actions::ActionRun {
+            effects: vec![
+                EffectRun { effect: "a".into(), state: "sending".into(), ..Default::default() },
+                EffectRun { effect: "b".into(), state: "done".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let mut log = vec![r];
+        recover(&mut log);
+        assert_eq!(log[0].effects[0].state, "failed");
+        assert!(!log[0].effects[0].error.is_empty());
+        assert_eq!(log[0].effects[1].state, "done");
+    }
 
     #[test]
     fn item_markdown_puts_tags_first_and_skips_the_place() {

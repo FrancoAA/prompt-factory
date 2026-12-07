@@ -82,12 +82,13 @@ fn show_mr(sh: &S, key: &str, mr: &MergeRequest) {
 /// cards whose lane steps must run: (board, key, lane).
 fn apply_found(sh: &S, found: &[(String, MrSource, Vec<SourceMr>)]) -> Vec<(String, String, String)> {
     let mut arrivals = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    // By board: a card is updated by what its own board's sources found.
+    let mut seen: HashSet<(String, String)> = HashSet::new();
     let res = crate::tasks::change(sh, |store| {
         for (board, src, list) in found {
             for f in list {
                 let key = key_of(&f.mr);
-                if !seen.insert(key.clone()) {
+                if !seen.insert((board.clone(), key.clone())) {
                     continue;
                 }
                 match store.tasks.iter_mut().find(|t| t.key == key) {
@@ -198,9 +199,10 @@ pub async fn sync(sh: &S) {
 
     // 2. New and changed cards.
     let arrivals = apply_found(sh, &found);
-    let found_keys: HashSet<String> = found.iter().flat_map(|(_, _, l)| l.iter().map(|f| key_of(&f.mr))).collect();
+    let found_keys: HashSet<(String, String)> = found.iter().flat_map(|(b, _, l)| l.iter().map(|f| (b.clone(), key_of(&f.mr)))).collect();
 
-    // 3. The cards that their source did not find. A source that failed keeps its cards.
+    // 3. The cards that the sources of their board did not find (a source of
+    // another board that finds the merge request does not keep the card). A source that failed keeps its cards.
     let gone: Vec<Task> = sh
         .tasks
         .lock()
@@ -208,7 +210,7 @@ pub async fn sync(sh: &S) {
         .tasks
         .iter()
         .filter(|t| t.mr.is_some() && !t.source.is_empty())
-        .filter(|t| !found_keys.contains(&t.key) && !failed.contains(&status_key(&t.board, &t.source)))
+        .filter(|t| !found_keys.contains(&(t.board.clone(), t.key.clone())) && !failed.contains(&status_key(&t.board, &t.source)))
         .cloned()
         .collect();
     let mut close: Vec<(String, MergeRequest, String)> = Vec::new();

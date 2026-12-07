@@ -424,6 +424,9 @@ pub struct Shared {
     pub board_keys: Mutex<BTreeMap<String, Vec<String>>>,
     /// `hold_key(board, ticket key)` → where that board holds the card (see `Hold`).
     pub holds: Mutex<BTreeMap<String, Hold>>,
+    /// Jira tickets that the user put on a board that its JQL does not return
+    /// (a new issue, or a card moved there), by board id. Saved: a sync keeps them.
+    pub added_keys: Mutex<BTreeMap<String, Vec<String>>>,
     pub live: Mutex<HashSet<String>>,
     /// Runs whose turn ended and whose result Prompt Factory still handles (the
     /// push for a draft merge request, the start of QA). The thread watcher
@@ -493,6 +496,28 @@ fn split_hold_key(k: &str) -> (&str, &str) {
 
 fn holds_path() -> std::path::PathBuf {
     app_data_dir().join("holds.json")
+}
+
+fn added_path() -> std::path::PathBuf {
+    app_data_dir().join("added-cards.json")
+}
+
+/// A hand-added card leaves its board when its ticket is done and has not
+/// changed for the board's "updated" days (14 when the filter has none).
+fn added_card_is_old(t: &Ticket, b: &Board) -> bool {
+    if t.status_category != "done" {
+        return false;
+    }
+    let days = if b.filter.updated_days > 0 { b.filter.updated_days } else { 14 };
+    let updated = chrono::DateTime::parse_from_str(&t.updated, "%Y-%m-%dT%H:%M:%S%.f%z").or_else(|_| chrono::DateTime::parse_from_rfc3339(&t.updated));
+    updated.is_ok_and(|d| chrono::Utc::now().signed_duration_since(d).num_days() >= i64::from(days))
+}
+
+fn save_added(added: &BTreeMap<String, Vec<String>>) {
+    let _ = std::fs::create_dir_all(app_data_dir());
+    if let Ok(text) = serde_json::to_string_pretty(added) {
+        let _ = write_atomic(&added_path(), text.as_bytes());
+    }
 }
 
 fn now() -> String {
@@ -578,6 +603,7 @@ impl Shared {
             runs: Mutex::new(runs),
             board_keys: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(holds),
+            added_keys: Mutex::new(std::fs::read_to_string(added_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
@@ -833,8 +859,16 @@ impl Shared {
     pub fn add_to_board(&self, board: &str, key: &str) {
         let mut keys = self.board_keys.lock().unwrap();
         let list = keys.entry(board.to_string()).or_default();
+        if list.iter().any(|k| k == key) {
+            return;
+        }
+        list.push(key.to_string());
+        // Keep it there after the next sync too.
+        let mut added = self.added_keys.lock().unwrap();
+        let list = added.entry(board.to_string()).or_default();
         if !list.iter().any(|k| k == key) {
             list.push(key.to_string());
+            save_added(&added);
         }
     }
 
@@ -1097,6 +1131,11 @@ pub fn disconnect(sh: &S) {
     *sh.me.lock().unwrap() = None;
     sh.tickets.lock().unwrap().clear();
     sh.board_keys.lock().unwrap().clear();
+    {
+        let mut added = sh.added_keys.lock().unwrap();
+        added.clear();
+        save_added(&added);
+    }
     *sh.sync_error.lock().unwrap() = None;
     sh.emit();
 }
@@ -1208,6 +1247,7 @@ pub async fn sync(sh: &S) -> Result<()> {
     let mut tickets: Vec<Ticket> = Vec::new();
     let mut board_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut errors: Vec<(String, anyhow::Error)> = Vec::new();
+    let mut not_searched: Vec<String> = Vec::new();
     for b in cfg.boards.iter().filter(|b| !b.jql.is_empty()) {
         let jql = crate::jira::filtered_jql(&b.jql, b.filter.updated_days, b.filter.sprint);
         crate::debug::log("sync", &format!("Jira sync of board {} started. JQL: {jql}", b.id));
@@ -1219,6 +1259,7 @@ pub async fn sync(sh: &S) -> Result<()> {
                 let keep = old_keys.get(&b.id).cloned().unwrap_or_default();
                 let list = old_tickets.iter().filter(|t| keep.contains(&t.key)).cloned().collect();
                 errors.push((b.name.clone(), e));
+                not_searched.push(b.id.clone());
                 list
             }
         };
@@ -1258,9 +1299,74 @@ pub async fn sync(sh: &S) -> Result<()> {
             keys.push(key);
         }
     }
+    // The cards that the user put on a board stay there. Read the list only
+    // now: a card added while this sync ran is in it too.
+    let added = sh.added_keys.lock().unwrap().clone();
+    let mut fetched: Vec<Ticket> = Vec::new();
+    for (b, list) in &added {
+        if !cfg.boards.iter().any(|x| &x.id == b) {
+            continue;
+        }
+        for key in list {
+            if sh.is_local(key) || tickets.iter().chain(&fetched).any(|t| &t.key == key) {
+                continue;
+            }
+            match jira.issue(key).await {
+                Ok(t) => fetched.push(t),
+                Err(e) => crate::debug::log("sync", &format!("{key} (added to board {b}): {e:#}")),
+            }
+        }
+    }
+    tickets.extend(fetched);
+    {
+        // Under the lock: add_to_board can add a key at any time.
+        let mut added = sh.added_keys.lock().unwrap();
+        let mut keep: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (b, list) in added.iter() {
+            let Some(board) = cfg.boards.iter().find(|x| &x.id == b) else { continue };
+            let found = board_keys.get(b).cloned().unwrap_or_default();
+            for key in list {
+                if let Some(t) = tickets.iter().find(|t| &t.key == key) {
+                    // The JQL returns it now: the board shows it as any other card.
+                    if found.contains(key) && !board.jql.is_empty() && !not_searched.contains(b) {
+                        continue;
+                    }
+                    if added_card_is_old(t, board) {
+                        continue;
+                    }
+                }
+                // A ticket that Jira did not give now (no answer, or added
+                // during this sync) stays in the list: the next sync tries again.
+                keep.entry(b.clone()).or_default().push(key.clone());
+            }
+        }
+        if *added != keep {
+            *added = keep;
+            save_added(&added);
+        }
+    }
     *sh.syncing.lock().unwrap() = false;
     crate::debug::log("sync", &format!("Jira sync done: {} tickets in {} ms", tickets.len(), crate::debug::ms(t0)));
-    *sh.tickets.lock().unwrap() = tickets;
+    // The hand-added cards go on their boards. Here, not before the network
+    // calls: a card added while the sync ran (with its ticket) is kept too.
+    let added = sh.added_keys.lock().unwrap().clone();
+    {
+        let mut cur = sh.tickets.lock().unwrap();
+        for t in cur.iter() {
+            if added.values().any(|l| l.contains(&t.key)) && !tickets.iter().any(|x| x.key == t.key) {
+                tickets.push(t.clone());
+            }
+        }
+        *cur = tickets;
+    }
+    for (b, list) in added {
+        let keys = board_keys.entry(b).or_default();
+        for key in list {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
     *sh.board_keys.lock().unwrap() = board_keys;
     *sh.last_sync.lock().unwrap() = Some(now());
     let error = match errors.len() {
@@ -1585,7 +1691,9 @@ fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, Stri
         .rev()
         .filter(|r| {
             r.key == key
-                && (r.kind == "agent" || (r.kind == "stage" && r.board == b.id && (r.state == "waits" || r.state == "ok")))
+                // Runs of this board only (old runs have no board).
+                && (r.board == b.id || (r.kind == "agent" && r.board.is_empty()))
+                && (r.kind == "agent" || r.kind == "stage")
                 && (r.state == "ok" || r.state == "waits")
                 && !r.detail.trim().is_empty()
         })
@@ -4093,6 +4201,22 @@ pub fn delete_task(sh: &S, key: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::Lane;
+
+    #[test]
+    fn a_hand_added_card_leaves_when_it_is_done_and_old() {
+        let mut b = Board::default();
+        let mut x = t("Done", "done", &[]);
+        x.updated = "2020-01-01T10:00:00.000+0000".into();
+        assert!(added_card_is_old(&x, &b), "done and not changed for years");
+        x.updated = chrono::Utc::now().to_rfc3339();
+        assert!(!added_card_is_old(&x, &b), "done today: it stays for now");
+        let mut open = t("To Do", "new", &[]);
+        open.updated = "2020-01-01T10:00:00.000+0000".into();
+        assert!(!added_card_is_old(&open, &b), "an open ticket stays");
+        b.filter.updated_days = 100_000;
+        x.updated = "2020-01-01T10:00:00.000+0000".into();
+        assert!(!added_card_is_old(&x, &b), "the board's updated days win");
+    }
 
     fn t(status: &str, cat: &str, labels: &[&str]) -> Ticket {
         Ticket {

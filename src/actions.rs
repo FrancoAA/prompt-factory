@@ -160,6 +160,7 @@ pub fn load_log() -> Vec<ActionRun> {
         r.finished = now();
         r.detail = "Prompt Factory stopped before the action finished.".into();
     }
+    crate::effects::recover(&mut log);
     log
 }
 

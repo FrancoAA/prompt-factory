@@ -509,10 +509,21 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
             }
         }
     }
-    // A ticket that left the lane can be tried again when it comes back.
+    // A ticket that left this board's lane can be tried again when it comes
+    // back. The entries of the tickets on other boards stay: their boards
+    // clean them on their own ticks.
     let lane = from_lane(b);
     if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
-        m.retain(|k, _| snap.tickets.iter().any(|t| &t.ticket.key == k && t.column == lane && t.board == b.id));
+        m.retain(|k, _| {
+            let mut on_a_board = false;
+            for t in snap.tickets.iter().filter(|t| &t.ticket.key == k) {
+                if t.board == b.id {
+                    return t.column == lane;
+                }
+                on_a_board = true;
+            }
+            on_a_board
+        });
     }
 }
 
