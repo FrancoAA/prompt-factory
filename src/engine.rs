@@ -468,6 +468,9 @@ pub struct Hold {
     /// Why Jira did not follow, in one sentence. Empty for `unsynced`.
     pub reason: String,
     pub unsynced: bool,
+    /// Jira's status already fits the lane (see `status_fits`): the board
+    /// shows no warning for the card.
+    pub fits: bool,
 }
 
 impl Hold {
@@ -986,6 +989,20 @@ fn is_work_name(name: &str) -> bool {
         .any(|w| n.contains(w))
 }
 
+/// True when a ticket with this Jira status may stay in `lane` with no
+/// warning: the lane is between the first and the done lane, it names no
+/// status and no label, and Jira says the work is under way. Jira projects
+/// often have one In Progress status for all the middle lanes of a board
+/// (plan, test, review).
+pub fn status_fits(b: &Board, lane: &str, status: &str, category: &str) -> bool {
+    b.lane(lane).is_some_and(|l| {
+        l.statuses.is_empty() && l.drop_status.is_empty() && l.label.is_empty()
+    }) && category == "indeterminate"
+        && !is_parking_name(status)
+        && lane != b.first_lane()
+        && lane != b.done_lane()
+}
+
 /// The best Jira transition to put a ticket in `lane`, best first:
 /// 1. the lane's drop status;
 /// 2. the status the ticket had the last time the pipeline put it in this lane;
@@ -1320,11 +1337,13 @@ pub async fn place(sh: &S, board: &str, key: &str, target: &str) -> Result<Moved
             }
         }
         Some(t) => {
-            let reason = moved
-                .problem
-                .clone()
-                .unwrap_or_else(|| format!("Jira has no status for {} after the move.", lane_name(&b, target)));
-            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false }));
+            let fits = moved.problem.is_none() && status_fits(&b, target, &t.status, &t.status_category);
+            let reason = match &moved.problem {
+                Some(p) => p.clone(),
+                None if fits => String::new(),
+                None => format!("Jira has no status for {} after the move.", lane_name(&b, target)),
+            };
+            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false, fits }));
         }
         None => {}
     }
@@ -1376,6 +1395,8 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
             },
             // No status for this lane: the lane label marks it (below).
             None if !lane.label.is_empty() => {}
+            // Jira's status already fits the lane: `place` holds the card quietly.
+            None if status_fits(b, target, &ticket.status, &ticket.status_category) => {}
             None => {
                 problem = Some(format!("Jira has no move from {} to a status of {}.", ticket.status, lane.name));
             }
@@ -4012,12 +4033,14 @@ pub async fn set_jira_status(sh: &S, board: &str, key: &str, transition: &str) -
         r.event("jira", format!("Jira: {before} → {} (set by hand)", t.status));
     });
     if unsynced {
-        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced, fits: false }));
     } else if lane_for(&t, &b) == here || here.is_empty() {
         sh.set_hold(&b.id, key, None);
+    } else if status_fits(&b, &here, &t.status, &t.status_category) {
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, fits: true, ..Default::default() }));
     } else {
         let reason = format!("{} is not a status of {}.", t.status, lane_name(&b, &here));
-        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason, unsynced }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason, unsynced, fits: false }));
     }
     sh.emit();
     Ok(())
@@ -4034,7 +4057,7 @@ pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result
     let t = sh.ticket(key).ok_or_else(|| anyhow!("{key} is not on the board."))?;
     let here = ticket_lane(sh, &b.id, key);
     if !on {
-        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced: true }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, unsynced: true, ..Default::default() }));
         sh.update(key, |r| {
             r.event("jira", "Status sync off: the card stays where you put it".to_string());
         });
@@ -4205,6 +4228,28 @@ mod tests {
         let done = cfg.lane("done").unwrap();
         let to_done = [tr("Rechazado", "done"), tr("Finalizada", "done")];
         assert_eq!(pick_transition(&to_done, done, "", &cfg).map(|t| t.to_status.as_str()), Some("Finalizada"));
+    }
+
+    #[test]
+    fn in_progress_fits_a_middle_lane_with_no_status() {
+        let b: Board = serde_json::from_str(include_str!("../templates/exploratory-testing.json"))
+            .map(|v: serde_json::Value| serde_json::from_value(v["board"].clone()).unwrap())
+            .unwrap();
+        // Plan, Testing and Bugs found list no status: Jira's In Progress fits them.
+        for lane in ["plan", "testing", "bugs"] {
+            assert!(status_fits(&b, lane, "In Progress", "indeterminate"), "{lane}");
+        }
+        // Not the first or the done lane, not a status that is not under way, not a parking status.
+        assert!(!status_fits(&b, "todo", "In Progress", "indeterminate"));
+        assert!(!status_fits(&b, "passed", "In Progress", "indeterminate"));
+        assert!(!status_fits(&b, "bugs", "To Do", "new"));
+        assert!(!status_fits(&b, "bugs", "Blocked", "indeterminate"));
+        // A lane that lists a status, or has a label, wants its own.
+        let mut b2 = b.clone();
+        b2.lanes[3].statuses.push("Bugs open".into());
+        assert!(!status_fits(&b2, "bugs", "In Progress", "indeterminate"));
+        // The Development board's QA lane has a label.
+        assert!(!status_fits(&Board::default(), "qa", "In Progress", "indeterminate"));
     }
 
     #[test]

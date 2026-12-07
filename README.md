@@ -231,6 +231,7 @@ Each Jira workflow is different, and Jira often has no move from one status to a
 - If Jira has no move to a status of the lane, refuses the move, or does not answer, Jira keeps its status. A toast says why. The card shows a quiet line with the Jira status ("Jira: Eng Review").
 - The ticket panel shows "Jira says *Eng Review*. The board shows *In Progress*." with **Try Jira again** (moves the ticket in Jira to the card's lane) and **Set a Jira status…** (lists the moves that Jira allows now; Jira gets the status, and the card stays where it is).
 - A status change made in Jira wins: when the Jira status changes, the card follows Jira again.
+- A lane between the first lane and the done lane that names no status and no label (for example **Test plan** and **Bugs found** of the Exploratory testing template) takes a ticket that is in progress in Jira as it is. Many Jira projects have one In Progress status for all of these lanes, so the card moves with no toast and no warning.
 - **Stop syncing the status** (in the ⋯ menu of a Jira ticket) turns the link off for one ticket. The card stays where you put it, whatever Jira says, and a move changes the board only. **Sync the status again** moves the ticket in Jira to the card's lane, when Jira can.
 
 The agent pipeline works the same way: when Jira cannot show the lane where the agent works, the card is held there. Prompt Factory keeps these holds in `holds.json` in its data folder.

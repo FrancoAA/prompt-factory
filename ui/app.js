@@ -1827,15 +1827,21 @@ function cardHtml(t) {
  */
 function holdLineHtml(t) {
   const h = t.hold;
-  if (!h) return "";
+  // Jira's status fits the lane (a middle lane with no status): nothing to say.
+  if (!h || h.fits) return "";
   const why = h.unsynced ? "Status sync is off for this ticket" : `Jira did not follow the card. ${h.reason}`;
   return `<div class="card-jira" title="${esc(why)}">${ic(h.unsynced ? "unlink" : "link")}<span>Jira: ${esc(t.status)}${h.unsynced ? " · sync off" : ""}</span></div>`;
+}
+
+/** JSON with sorted object keys: two values compare equal whatever their key order. */
+function stableJson(v) {
+  return JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 }
 
 /** The panel row for a held card: what Jira says, and the ways to make them agree. */
 function holdRowHtml(t) {
   const h = t.hold;
-  if (!h) return "";
+  if (!h || h.fits) return "";
   const here = lane(t.column)?.name || t.column;
   const text = h.unsynced
     ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`
@@ -2213,7 +2219,7 @@ async function onDrop(key, from, to) {
   try {
     applySnapshot(await invoke("move_ticket", { key, lane: to }));
     const h = ticket(key)?.hold;
-    if (h && !h.unsynced && h.lane === to)
+    if (h && !h.unsynced && !h.fits && h.lane === to)
       toast(`Moved ${key} to ${target?.name || to}`, `${h.reason} The card stays where you put it.`, "warn");
     dropFeedback(key, from, target);
   } catch (err) {
@@ -2833,12 +2839,12 @@ const fieldLabel = (n) => (n.charAt(0).toUpperCase() + n.slice(1)).replace(/_/g,
 function itemHtml(it) {
   if (it == null || typeof it !== "object") return `<span class="sr-main">${esc(fieldText(it))}</span>`;
   const entries = Object.entries(it);
-  const MAIN = ["text", "description", "problem", "message", "finding", "body", "comment"];
+  const MAIN = ["text", "description", "problem", "message", "finding", "body", "comment", "title", "summary"];
   const texts = entries.filter(([, y]) => typeof y === "string");
   const main = MAIN.map((n) => texts.find(([k]) => k === n)).find(Boolean) || texts.sort((a, b) => b[1].length - a[1].length)[0];
   const rest = entries.filter((e) => e !== main);
-  // A short choice-like value (for example severity) shows as a badge.
-  const badges = rest.filter(([, y]) => typeof y === "string" && y.length <= 14 && !/[/.:]/.test(y));
+  // A short choice-like value (one word, for example a severity) shows as a badge.
+  const badges = rest.filter(([, y]) => typeof y === "string" && y.length <= 14 && /^[^\s/.:]+$/.test(y));
   const meta = rest.filter((e) => !badges.includes(e));
   return `${badges.map(([k, y]) => `<span class="badge outline sr-badge" title="${esc(fieldLabel(k))}">${esc(y)}</span>`).join("")}<span class="sr-main">${esc(main ? main[1] : "")}</span>${
     meta.length ? `<span class="sr-meta">${meta.map(([k, y]) => `<span><b>${esc(fieldLabel(k))}</b> <span class="mono">${esc(fieldText(y))}</span></span>`).join("")}</span>` : ""
@@ -2997,7 +3003,8 @@ function stageCard(t, x) {
     text: x.detail,
     html: bar + resultHtml(x, fxLists) + effectsHtml(t, x),
     sum: fxNeedLine(x) || clip(x.detail || "", 90),
-    keepOpen: sends.length > 0,
+    // Open while items wait to go, and after a send, so the links to what went out show.
+    keepOpen: fxOpen(x).length > 0 || (x.effects || []).some((er) => er.sent?.length),
     actions: [
       ...sends,
       { act: `stage-done:${x.id}`, label: sends.length ? "Done, send nothing" : "Done", icon: "check", kind: sends.length ? "outline" : undefined },
@@ -3713,7 +3720,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
     });
     if (!done) return;
     const h = ticket(key)?.hold;
-    if (h && !h.unsynced) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
+    if (h && !h.unsynced && !h.fits) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
     else toast(retry ? `${key}: Jira follows the board` : `${key}: status sync on`, "", "good");
     return;
   }
@@ -4578,10 +4585,18 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     if (pickers.reviewer) cfg.agents.reviewer = pickers.reviewer.value();
     for (const [id, p] of Object.entries(pickers.actions || {})) {
       const a = cfg.actions.find((x) => x.id === id);
-      if (a) a.harness = p.value();
+      if (a) a.harness = kept(a.harness, p);
     }
-    if (pickers.stage && pickers.stageOf) pickers.stageOf.harness = pickers.stage.value();
+    if (pickers.stage && pickers.stageOf) pickers.stageOf.harness = kept(pickers.stageOf.harness, pickers.stage);
   };
+  // An empty harness means "the implementation agent's". The picker shows those
+  // values; the harness stays empty until the user changes the picker.
+  const pick = (container, h) => {
+    const p = harnessPicker(container, harnesses, h?.provider ? h : cfg.agents.implement);
+    p.start = JSON.stringify(p.value());
+    return p;
+  };
+  const kept = (h, p) => (h?.provider || JSON.stringify(p.value()) !== p.start ? p.value() : h);
   // Secret header values typed on the Actions page. They go to the keyring on Save.
   const secrets = {};
   const modal = openModal(
@@ -5129,7 +5144,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         </div>`;
       main.scrollTop = keepY;
       if (actSel) main.querySelector(actSel)?.focus({ preventScroll: true });
-      pickers.stage = st ? harnessPicker(main.querySelector("[data-stg-harness]"), harnesses, st.harness) : null;
+      pickers.stage = st ? pick(main.querySelector("[data-stg-harness]"), st.harness) : null;
       pickers.stageOf = st || null;
     };
     draw();
@@ -5289,7 +5304,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
    */
   function showExport() {
     const saved = snap.config.boards.find((b) => b.id === bd.id);
-    const changed = !saved || JSON.stringify(saved) !== JSON.stringify(bd);
+    const changed = !saved || stableJson(saved) !== stableJson(bd);
     const used = [...new Set(bd.lanes.flatMap((l) => l.actions.map((s) => s.action)))].map((id) => cfg.actions?.find((a) => a.id === id)).filter(Boolean);
     const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
     const effects = (bd.stages || []).reduce((k, st) => k + (st.effects || []).length, 0);
@@ -5906,7 +5921,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.scrollTop = keepY;
       for (const a of cfg.actions.filter((x) => x.kind === "agent")) {
         const box = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-harness]`);
-        pickers.actions[a.id] = harnessPicker(box, harnesses, a.harness);
+        pickers.actions[a.id] = pick(box, a.harness);
       }
     };
     draw();
