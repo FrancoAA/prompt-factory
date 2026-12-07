@@ -320,11 +320,13 @@ pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
     crate::effects::launch(sh, &id, &st);
     // Then the outcome's lane, with its steps (which can start the next stage).
     let Some(o) = st.outcome(&outcome).cloned() else { return };
-    if !o.lane.is_empty()
-        && engine::ticket_lane(sh, &b.id, key) != o.lane
-        && let Err(e) = engine::enter_lane(sh, &b.id, key, &o.lane).await
+    // "The next lane": from the lane where the card is now.
+    let here = engine::ticket_lane(sh, &b.id, key);
+    if let Some(to) = b.target(&o.lane, &here)
+        && to != here
+        && let Err(e) = engine::enter_lane(sh, &b.id, key, &to).await
     {
-        crate::debug::error("stage", &format!("{key}: could not move to {}: {e}", o.lane));
+        crate::debug::error("stage", &format!("{key}: could not move to {to}: {e}"));
     }
 }
 

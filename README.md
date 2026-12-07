@@ -235,7 +235,7 @@ Each lane has:
 | **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
 | **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
 
-Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that comes back from a QA lane to a lane that starts the agent only moves.
+Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that an agent step sends to a lane that starts the implementation agent only moves: the agent does not start again.
 
 ### When Jira does not follow
 
@@ -278,7 +278,13 @@ The lane does not start the developer agent: drag the card to In Progress when y
 
 The ticket panel's Agent tab lists the last runs under **Lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
 
-**Agent pipeline** (Settings → Lanes, for each board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Prompt Factory also adds a Jira comment with the QA summary. If a QA team tests the tickets after the QA agent, choose *Stay in its lane*: the ticket stays in its QA status, for example *Ready To Test*), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Prompt Factory asks you** limits the rounds.
+**Then** (Settings → Lanes, in each agent step) says where the card goes when the step ends. No board needs a QA lane: QA is a step that you add to a lane, or not.
+
+- **Start the implementation agent → When the agent finishes**: by default *The next lane* (the lane to the right). If that lane starts QA, the QA agent starts.
+- **Start the QA agent → When QA passes**: by default *The next lane*. Prompt Factory also adds a Jira comment with the QA summary. If a QA team tests the tickets after the QA agent, choose *Stay in its lane*: the ticket stays in its QA status, for example *Ready To Test*. **When QA finds blockers**: by default *Back to the agent*, which sends the findings back. The QA step also has **Rounds before Prompt Factory asks you** and **Check blockers before they go back**.
+- **A stage step** shows its outcomes, with a link to Settings → Stages. An outcome can also go to *The next lane*.
+- *The next lane* and *Back to the agent* are places, not lanes: they stay right when you rename, move, add or delete lanes. On the last lane, *The next lane* keeps the card where it is. *Always this lane* chooses one lane by name. *Stay in its lane* turns the move off.
+- A move by an agent step runs the steps of the new lane, but never starts the implementation agent again. The line of lanes at the top of Settings → Lanes shows the path of a card.
 
 Settings from older versions (column map, QA label, the Automation switches) become lanes the first time the new version starts.
 

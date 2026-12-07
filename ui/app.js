@@ -177,14 +177,28 @@ function laneWith(b, first, action) {
   const f = L.find((l) => l.id === first);
   return (f && laneHas(f, action) ? f : L.find((l) => laneHas(l, action)))?.id || "";
 }
-/** The lane that starts QA ("" = none). */
-const qaLaneOf = (b) => laneWith(b, b.automation?.afterAgent, "startQa");
+// Places: where a card goes after an agent, by place and not by lane id (config.rs `to`).
+const TO_NEXT = "@next";
+const TO_AGENT = "@agent";
+/** The lane id of `target` (a lane id, TO_NEXT, TO_AGENT or "") for a card in `from`. "" = the card stays. */
+function laneTarget(b, target, from) {
+  const L = b.lanes || [];
+  let id = target || "";
+  if (id === TO_NEXT) {
+    const i = L.findIndex((l) => l.id === from);
+    id = i >= 0 ? L[i + 1]?.id || "" : "";
+  } else if (id === TO_AGENT) id = agentLaneOf(b);
+  return L.some((l) => l.id === id) ? id : "";
+}
 /** The lane where the implementation agent works ("" = none). */
 const agentLaneOf = (b) => laneWith(b, b.automation?.afterFail, "startAgent");
-/** The lane for finished work: after a QA pass, else the last lane. */
+/** The lane that starts QA ("" = none). */
+const qaLaneOf = (b) => laneWith(b, laneTarget(b, b.automation?.afterAgent, agentLaneOf(b)), "startQa");
+/** The lane for finished work: after a QA pass, else the last lane (also with no QA step). */
 const doneLaneOf = (b) => {
   const L = b.lanes || [];
-  return (L.find((l) => l.id === b.automation?.afterPass) || L[L.length - 1])?.id || "";
+  const qa = qaLaneOf(b);
+  return (qa && laneTarget(b, b.automation?.afterPass, qa)) || L[L.length - 1]?.id || "";
 };
 /** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
 const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
@@ -245,7 +259,7 @@ const WORKSPACES = {
 };
 /** "approve → Done · changes → waits for you", for a stage. */
 function outcomesLine(st, board = curBoard()) {
-  const lane = (id) => (board?.lanes || []).find((l) => l.id === id)?.name;
+  const lane = (id) => (id === TO_NEXT ? "the next lane" : (board?.lanes || []).find((l) => l.id === id)?.name);
   return (st.outcomes || [])
     .map((o) => `${o.name} → ${[lane(o.lane), o.wait ? "waits for you" : ""].filter(Boolean).join(", ") || "stays"}`)
     .join(" · ");
@@ -1759,7 +1773,7 @@ function renderBoard() {
           : hasStep(c, "startAgent")
             ? ["play", "Drag a ticket here to start an agent"]
             : hasStep(c, "startQa")
-              ? ["shield", curBoard().automation?.afterAgent === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
+              ? ["shield", qaLaneOf(curBoard()) === c.id && laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard())) === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
               : [laneIcon(c), "No tickets"];
       empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
     }
@@ -2044,6 +2058,7 @@ async function laneAction(act, id) {
   }
   if (act === "delete") {
     const a = curBoard().automation || {};
+    // A place (the next lane, the agent's lane) follows the lanes: only a lane chosen by name stops working.
     const used = [a.afterAgent, a.afterPass, a.afterFail].includes(id);
     const ok = await confirmDialog({
       title: `Delete the ${list[i].name} lane?`,
@@ -4182,7 +4197,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       <div class="field" id="d-base-field"><label>Worktree from</label><select class="input mono" id="d-base"><option>…</option></select></div>
     </div>
     <p class="help" id="d-repo-hint"></p>
-    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(lanes().find((l) => l.id === curBoard().automation?.afterAgent), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
+    <div class="qa-row"><label class="check"><input type="checkbox" id="d-qa" ${hasStep(lanes().find((l) => l.id === laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard()))), "startQa") ? "checked" : ""}><span>Then QA with <b id="d-qa-label"></b></span></label>
       <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
     <div id="d-qa-picker" class="qa-picker hidden"></div>
     <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>Open a draft merge request before QA</span></label></div>
@@ -4726,7 +4741,7 @@ function openNewBoard() {
         icon: "box",
         jql: "",
         lanes: DEFAULT_LANES.map((l) => ({ ...structuredClone(l), actions: [] })),
-        automation: { afterAgent: "", afterPass: "", afterFail: "", maxRounds: 2, reviewFindings: true },
+        automation: { afterAgent: TO_NEXT, afterPass: TO_NEXT, afterFail: TO_AGENT, maxRounds: 2, reviewFindings: true },
       };
     const before = new Set(list.map((b) => b.id));
     const fromAi = st.from === "ai";
@@ -5225,7 +5240,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     const outcomeRow = (o, i) => `<div class="stg-o" data-orow="${i}">
         <input class="input mono" data-of="name" data-oi="${i}" value="${esc(o.name)}" placeholder="name" spellcheck="false" aria-label="Outcome name">
         <input class="input" data-of="when" data-oi="${i}" value="${esc(o.when)}" placeholder="When the agent chooses it" aria-label="When the agent chooses ${esc(o.name)}">
-        <select class="input" data-of="lane" data-oi="${i}" aria-label="Lane after ${esc(o.name)}"><option value="">Stays in its lane</option>${bd.lanes
+        <select class="input" data-of="lane" data-oi="${i}" aria-label="Lane after ${esc(o.name)}"><option value="">Stays in its lane</option><option value="${TO_NEXT}" ${o.lane === TO_NEXT ? "selected" : ""}>Moves to the next lane</option>${bd.lanes
           .map((l) => `<option value="${esc(l.id)}" ${o.lane === l.id ? "selected" : ""}>Move to ${esc(l.name)}</option>`)
           .join("")}</select>
         <label class="check"><input type="checkbox" data-of="wait" data-oi="${i}" ${o.wait ? "checked" : ""}><span>Waits for you</span></label>
@@ -5837,7 +5852,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (s.action.startsWith("stage:")) {
         const st = (bd.stages || []).find((x) => `stage:${x.id}` === s.action);
         if (!st) return "The stage is gone.";
-        return `${esc(WORKSPACES[st.workspace]?.short || "")} ${esc(outcomesLine(st, bd))}`;
+        return esc(WORKSPACES[st.workspace]?.short || "");
       }
       const a = cfg.actions.find((x) => x.id === s.action);
       if (a) {
@@ -5849,7 +5864,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       }
       return (
         {
-          startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that comes back from a QA lane only moves.",
+          startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that an agent step sends here only moves: the agent does not start again.",
           startQa: "Starts the QA agent on the agent's branch.",
           openMr: snap.gitlab
             ? "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket."
@@ -5857,6 +5872,56 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           comment: "",
         }[s.action] || ""
       );
+    };
+    // "Then": where the card goes when an agent step ends. The implementation
+    // and QA settings are of the board; they show in each step that uses them.
+    const A = () => bd.automation;
+    const placeSel = (f, from, label, places) => {
+      const v = A()[f] || "";
+      const opts = places
+        .map(([p, n]) => {
+          const t = p ? laneTarget(bd, p, from) : "";
+          const now = p === "" ? "" : t ? ` · ${nameOf(t)}` : " · the card stays";
+          return `<option value="${p}" ${v === p ? "selected" : ""}>${n}${esc(now)}</option>`;
+        })
+        .join("");
+      const lanesOpts = bd.lanes.map((x) => `<option value="${esc(x.id)}" ${v === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+      return `<div class="field"><label>${label}</label><select class="input" data-pipe="${f}"><optgroup label="Where the lanes are now">${opts}</optgroup><optgroup label="Always this lane">${lanesOpts}</optgroup></select></div>`;
+    };
+    const NEXT_P = [TO_NEXT, "The next lane"];
+    const STAY_P = ["", "Stay in its lane"];
+    const AGENT_P = [TO_AGENT, "Back to the agent"];
+    const thenHtml = (l, s) => {
+      if (s.action === "startAgent") {
+        const t = bd.lanes.find((x) => x.id === laneTarget(bd, A().afterAgent, l.id));
+        const note = !t
+          ? "The card stays in this lane."
+          : laneHas(t, "startQa")
+            ? `QA starts in <b>${esc(t.name)}</b>.`
+            : laneHas(t, "startAgent")
+              ? `<b>${esc(t.name)}</b> starts the agent too. The card goes there, and the agent does not start again.`
+              : `Then the steps of <b>${esc(t.name)}</b> run.`;
+        return `<div class="then"><div class="then-h">${ic("arrowRight")}Then</div><div class="row2">${placeSel("afterAgent", l.id, "When the agent finishes", [NEXT_P, STAY_P])}<div></div></div><p class="help">${note}</p></div>`;
+      }
+      if (s.action === "startQa") {
+        const back = bd.lanes.find((x) => x.id === laneTarget(bd, A().afterFail, l.id));
+        const failNote = !back
+          ? "The card stays here, and the findings wait for you."
+          : laneHas(back, "startAgent")
+            ? `The findings go back to the agent in <b>${esc(back.name)}</b>.`
+            : `<b>${esc(back.name)}</b> does not start the agent, so the findings wait for you there.`;
+        return `<div class="then"><div class="then-h">${ic("arrowRight")}Then</div><div class="row2">${placeSel("afterPass", l.id, "When QA passes", [NEXT_P, STAY_P])}${placeSel("afterFail", l.id, "When QA finds blockers", [AGENT_P, STAY_P, NEXT_P])}</div>
+          <p class="help">A pass also adds a Jira comment with the QA summary. Stay in its lane keeps the ticket in its QA status for your QA team. ${failNote}</p>
+          <div class="field inline"><label>Rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" data-pipe-rounds value="${A().maxRounds}"></div>
+          <label class="check"><input type="checkbox" data-pipe-review ${A().reviewFindings !== false ? "checked" : ""}><span>Check blockers before they go back</span></label>
+          <p class="help">The finding reviewer (Settings → Agents) reads each blocker first. Blockers the ticket does not need become notes.</p></div>`;
+      }
+      const stg = s.action.startsWith("stage:") && (bd.stages || []).find((x) => `stage:${x.id}` === s.action);
+      if (stg) {
+        return `<div class="then"><div class="then-h">${ic("arrowRight")}Then</div><p class="help" style="margin:0">${esc(outcomesLine(stg, bd))}</p>
+          <div><button type="button" class="btn ghost xs" data-step-stage="${esc(stg.id)}">${ic("pencil")}Change the outcomes in Settings → Stages</button></div></div>`;
+      }
+      return "";
     };
     const stepHtml = (l, s, j) => {
       const info = stepInfo(s.action, cfg.actions, bd);
@@ -5880,6 +5945,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <div class="step-from"><span class="step-from-l">Only for cards from</span>${fromChips}${fromAdd}</div>
         ${s.action === "comment" ? `<textarea class="input" data-step-comment rows="2" placeholder="For example: Blocked. Waiting for the API team." aria-label="Comment text">${esc(s.comment || "")}</textarea>` : ""}
         ${hint ? `<p class="help">${hint}</p>` : ""}
+        ${thenHtml(l, s)}
       </li>`;
     };
     const stepAdd = (l) => {
@@ -5934,11 +6000,19 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <div>${stepAdd(l)}</div></div>
       </section>`;
     };
-    const a = bd.automation;
-    const pipeSel = (f, label, hint) =>
-      `<div class="field"><label for="s-${f}">${label}</label><select class="input" id="s-${f}" data-pipe="${f}"><option value="">Stay in its lane</option>${bd.lanes
-        .map((l) => `<option value="${esc(l.id)}" ${a[f] === l.id ? "selected" : ""}>${esc(l.name)}</option>`)
-        .join("")}</select><p class="help">${hint}</p></div>`;
+    // The path of a card, as the lanes and their agent steps make it now.
+    const flowHtml = () => {
+      const tag = (l) => [laneHas(l, "startAgent") ? "agent" : "", laneHas(l, "startQa") ? "QA agent" : "", ...(l.actions || []).filter((x) => x.action.startsWith("stage:")).map((x) => stepInfo(x.action, cfg.actions, bd).name)].filter(Boolean);
+      const chips = bd.lanes
+        .map((l) => {
+          const t = tag(l);
+          return `<span class="chip ${laneHas(l, "startQa") ? "qa" : t.length ? "ag" : ""}">${esc(l.name)}${t.length ? `<small> · ${esc(t.join(", "))}</small>` : ""}</span>`;
+        })
+        .join(`<span class="arr">→</span>`);
+      const qa = bd.lanes.find((l) => laneHas(l, "startQa"));
+      const back = qa && bd.lanes.find((x) => x.id === laneTarget(bd, A().afterFail, qa.id));
+      return `<div class="flow" aria-label="The lanes in order">${chips}${back ? `<span class="arr">QA blockers:</span><span class="chip ag">${esc(back.name)}</span>` : ""}</div>`;
+    };
     // Draws the page again and keeps the focus on the same control (Tab from a
     // name or label field moves on as normal).
     const draw = () => {
@@ -5949,17 +6023,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets one of the lane's statuses and runs the lane's steps, one after the other. Status changes made in Jira run nothing.</p>
           ${err ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read the statuses from Jira</b>${esc(err)}</div></div>` : ""}</div>
         ${statusTable()}
+        ${flowHtml()}
         <div class="lanes-ed">${bd.lanes.map(laneHtml).join("")}</div>
-        <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>
-        <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Prompt Factory moves the ticket after each agent step. Then the lane's steps run.</p>
-          <div class="row3">
-            ${pipeSel("afterAgent", "When the agent finishes", "A lane that starts QA runs the QA agent.")}
-            ${pipeSel("afterPass", "When QA passes", "Prompt Factory also adds a Jira comment with the QA summary. Stay in its lane keeps the ticket in its QA status for your QA team.")}
-            ${pipeSel("afterFail", "When QA fails", "A lane that starts the agent sends the findings back.")}
-          </div>
-          <div class="field inline"><label for="s-rounds">QA rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div>
-          <label class="check"><input type="checkbox" id="s-review" ${a.reviewFindings !== false ? "checked" : ""}><span>Check QA blockers before they go back</span></label>
-          <p class="help">The finding reviewer (Settings → Agents) reads each blocker first. Blockers the ticket does not need become notes.</p></div>`;
+        <div><button type="button" class="btn outline sm" id="s-lane-add">${ic("plus")}Add lane</button></div>`;
       main.scrollTop = keepY;
       if (actSel && main.contains(act) === false) {
         const scope = actLane ? main.querySelector(`[data-lane="${CSS.escape(actLane)}"]`) : main;
@@ -5995,9 +6061,17 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     main.onchange = (e) => {
       const t = e.target;
-      if (t.id === "s-review") return (a.reviewFindings = t.checked);
-      if (t.id === "s-rounds") return (a.maxRounds = Math.max(1, Math.min(9, parseInt(t.value, 10) || 1)));
-      if (t.dataset.pipe) return (a[t.dataset.pipe] = t.value);
+      if (t.matches("[data-pipe-review]")) return (A().reviewFindings = t.checked);
+      if (t.matches("[data-pipe-rounds]")) return (A().maxRounds = Math.max(1, Math.min(9, parseInt(t.value, 10) || 1)));
+      if (t.dataset.pipe) {
+        A()[t.dataset.pipe] = t.value;
+        touched = true;
+        // The notes and the "· lane" names change with the choice.
+        const l = laneAt(t);
+        const j = Number(t.closest("[data-step]")?.dataset.step);
+        draw();
+        return l && refocus(l, `[data-pipe="${t.dataset.pipe}"]`, j);
+      }
       const row = t.closest("[data-st]");
       if (row) {
         const k = row.dataset.st;
@@ -6065,6 +6139,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (b.dataset.stepEdit) {
         focusAction = b.dataset.stepEdit;
         return show("actions");
+      } else if (b.dataset.stepStage) {
+        focusStage = b.dataset.stepStage;
+        return show("stages");
       } else if (b.dataset.fromDel) {
         l.actions[j].from = l.actions[j].from.filter((f) => f !== b.dataset.fromDel);
         draw();
@@ -6094,7 +6171,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         if (bd.lanes.length < 2) return;
         if (!(await confirmDialog({ title: `Delete the ${l.name} lane?`, text: `${LANE_DEL_TEXT} This happens when you save.`, ok: "Delete lane", danger: true }))) return;
         bd.lanes.splice(i, 1);
-        for (const f of ["afterAgent", "afterPass", "afterFail"]) if (a[f] === l.id) a[f] = "";
+        for (const f of ["afterAgent", "afterPass", "afterFail"]) if (A()[f] === l.id) A()[f] = "";
         for (const x of bd.lanes) for (const st of x.actions) st.from = st.from.filter((f) => f !== l.id);
         draw();
       }

@@ -1482,9 +1482,19 @@ select.input.ins-sel { min-width: 0; width: 190px; }
 .ev-body { min-width: 0; }
 .ev-body > div:last-child > .btn { margin-top: 6px; }
 .quote.mono { font-family: var(--font-mono); font-size: calc(12px * var(--mono-scale)); }
-.pipe { display: grid; gap: 10px; padding-top: 18px; border-top: 1px solid var(--border); }
-.pipe h3, .pipe p.d { margin-bottom: 0; }
-.pipe .help { margin-top: 2px; }
+/* "Then" in an agent step: where the card goes when the step ends. */
+.then { display: grid; gap: 10px; margin-top: 2px; padding: 10px 12px; border-radius: 9px; background: color-mix(in srgb, var(--accent) 6%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); }
+.then-h { display: flex; gap: 6px; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--text-muted); letter-spacing: .04em; text-transform: uppercase; }
+.then-h svg.i { width: 12px; height: 12px; }
+.then .field { margin: 0; }
+.then .help { margin: 0; }
+/* The path of a card through the lanes (Settings → Lanes). */
+.flow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--text-muted); padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.flow .chip { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); }
+.flow .chip small { color: var(--text-muted); font-size: 11.5px; }
+.flow .chip.ag { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.flow .chip.qa { border-color: color-mix(in srgb, var(--qa) 55%, var(--border)); }
+.flow .arr { margin: 0 2px; }
 .input.rounds { width: 72px; }
 .gap-top { margin-top: 12px; }
 
