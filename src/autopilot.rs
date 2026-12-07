@@ -757,9 +757,7 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    sh.update(&key, |x| {
-                        x.event("error", format!("Autopilot could not send the {what} fix")).detail = msg.clone();
-                    });
+                    sh.event_detail(&key, "error", format!("Autopilot could not send the {what} fix"), msg.clone());
                     log("error", &key, format!("Could not send the {what} fix to {key}"), msg);
                     false
                 }
@@ -795,9 +793,7 @@ async fn standin(sh: &S, key: &str) {
     // Taken: whatever happens, the stand-in does not take this question again.
     sh.update(key, |x| x.standin_question = question.clone());
     let fail = |why: String| {
-        sh.update(key, |x| {
-            x.event("error", "The stand-in could not answer, so the question waits for you").detail = why.clone();
-        });
+        sh.event_detail(key, "error", "The stand-in could not answer, so the question waits for you", why.clone());
         log("error", key, format!("The stand-in could not answer {key}"), why);
     };
     let ticket = match sh.ticket(key) {
@@ -817,13 +813,11 @@ async fn standin(sh: &S, key: &str) {
     let asker = if r.waiting_on == engine::Agent::Qa { "QA agent" } else { "developer agent" };
     let thread = r.impl_thread.clone().unwrap_or_default();
     let worktree = thread.worktree_path.clone();
-    let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
+    let branch = r.work_branch();
     let msg = crate::prompts::standin_message(&ticket, asker, &question, &worktree, &branch, &r.impl_summary);
     let target = crate::t3::TurnTarget::scratch(project_id, format!("{key} · stand-in answer"), cfg.agents.qa.clone());
     let label = sh.t3.harness_label(&cfg.agents.qa, "");
-    sh.update(key, |x| {
-        x.event("autopilot", format!("A stand-in reads the question · {label}"));
-    });
+    sh.event(key, "autopilot", format!("A stand-in reads the question · {label}"));
     let res = match sh.t3.run_turn(&target, &msg, &crate::prompts::standin_schema()).await {
         Ok(res) => res,
         Err(e) => return fail(e.to_string()),
@@ -839,9 +833,7 @@ async fn standin(sh: &S, key: &str) {
         return;
     }
     if !sure || answer.is_empty() {
-        sh.update(key, |x| {
-            x.event("autopilot", "The stand-in was not sure, so the question waits for you").detail = reason.clone();
-        });
+        sh.event_detail(key, "autopilot", "The stand-in was not sure, so the question waits for you", reason.clone());
         log("ask", key, format!("Left the question of {key} to you"), reason);
         return;
     }
@@ -912,9 +904,7 @@ async fn merge(sh: &S, r: &Run) {
         }
         Err(e) => {
             let msg = e.to_string();
-            sh.update(&key, |x| {
-                x.event("error", format!("Autopilot could not merge !{n}")).detail = msg.clone();
-            });
+            sh.event_detail(&key, "error", format!("Autopilot could not merge !{n}"), msg.clone());
             log("error", &key, format!("Could not merge {key} (!{n})"), msg);
         }
     }

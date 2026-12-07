@@ -291,6 +291,13 @@ impl Run {
             Agent::Qa => &mut self.qa_thread,
         }
     }
+    /// The branch with the developer's commits: the thread's branch, else the run's.
+    pub(crate) fn work_branch(&self) -> String {
+        match self.impl_thread.as_ref().filter(|t| !t.branch.is_empty()) {
+            Some(t) => t.branch.clone(),
+            None => self.branch.clone(),
+        }
+    }
     /// The agent whose thread is active in the current phase.
     fn active_agent(&self) -> Option<Agent> {
         match self.phase {
@@ -726,6 +733,11 @@ impl Shared {
         self.runs.lock().unwrap().get(key).cloned()
     }
 
+    /// The ticket's run. Else the error "No agent run for KEY."
+    fn run_of(&self, key: &str) -> Result<Run> {
+        self.get_run(key).ok_or_else(|| anyhow!("No agent run for {key}."))
+    }
+
     /// Changes a run, saves all runs, and tells the UI.
     pub fn update<R>(&self, key: &str, f: impl FnOnce(&mut Run) -> R) -> Option<R> {
         let out = {
@@ -744,6 +756,18 @@ impl Shared {
             self.emit();
         }
         out
+    }
+
+    /// Adds an event to the run's timeline (see `update`).
+    pub fn event(&self, key: &str, kind: &str, text: impl Into<String>) {
+        self.update(key, |r| {
+            r.event(kind, text);
+        });
+    }
+
+    /// Adds an event with a detail text to the run's timeline.
+    pub fn event_detail(&self, key: &str, kind: &str, text: impl Into<String>, detail: String) {
+        self.update(key, |r| r.event(kind, text).detail = detail);
     }
 
     pub fn insert_run(&self, run: Run) {
@@ -951,9 +975,7 @@ fn prune_holds(sh: &S) {
                 sh.set_hold(board, key, None);
                 let lane = lane_name(b, &lane_for(t, b));
                 if sh.board_of(key) == b.id {
-                    sh.update(key, |r| {
-                        r.event("jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
-                    });
+                    sh.event(key, "jira", format!("Jira status changed to {}: the card follows Jira to {lane}", t.status));
                 }
             }
             // Gone from the board. "Sync off" is the user's choice: it stays,
@@ -1604,9 +1626,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
                     let run = sh.get_run(&key);
                     let open = run.as_ref().is_some_and(|r| r.mr.as_ref().is_some_and(|m| m.state == "opened"));
                     if run.as_ref().is_some_and(|r| r.no_change) {
-                        sh.update(&key, |r| {
-                            r.event("info", "No merge request: the agent changed nothing");
-                        });
+                        sh.event(&key, "info", "No merge request: the agent changed nothing");
                     } else if run.is_some() && !sh.is_live(&key) && !open {
                         request_mr(&sh, &key).await;
                     }
@@ -2098,18 +2118,13 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
                 r.waiting_on = agent;
                 r.question = q.clone();
                 r.set_phase(Phase::NeedsInput);
-                let who = if agent == Agent::Qa {
-                    "QA agent"
-                } else {
-                    "Agent"
-                };
                 // The same state names as the board (DESIGN.md → State names).
                 let text = if r.pending_requests > 0 {
-                    "Waits for approval in T3 Code".to_string()
-                } else if who == "QA agent" {
-                    "QA agent waits for your answer".to_string()
+                    "Waits for approval in T3 Code"
+                } else if agent == Agent::Qa {
+                    "QA agent waits for your answer"
                 } else {
-                    "Waits for your answer".to_string()
+                    "Waits for your answer"
                 };
                 r.event("question", text).detail = q;
             });
@@ -2153,9 +2168,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
                 })
                 .unwrap_or(99);
             if tries <= 3 {
-                sh.update(key, |r| {
-                    r.event("info", "The coordinator stopped early. Prompt Factory asks it for the result");
-                });
+                sh.event(key, "info", "The coordinator stopped early. Prompt Factory asks it for the result");
                 let _ = recover(sh, key, agent);
             } else {
                 sh.update(key, |r| {
@@ -2453,19 +2466,13 @@ pub async fn start_qa(sh: &S, key: &str) -> Result<()> {
 }
 
 async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
     let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let impl_thread = run.impl_thread.clone().unwrap_or_default();
-    let impl_branch = if impl_thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        impl_thread.branch.clone()
-    };
+    let impl_branch = run.work_branch();
     if run.is_remote() && run.remote_project_id.is_empty() {
         bail!(
             "The coordinator did not report the project on {}, so QA cannot start. Ask the agent for its result.",
@@ -2482,12 +2489,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     } else {
         run.base_branch.clone()
     };
-    // Runs from before findings had proof: only the texts.
-    let previous: Vec<prompts::Finding> = if run.finding_info.is_empty() {
-        run.findings.iter().map(|t| prompts::Finding { text: t.clone(), ..Default::default() }).collect()
-    } else {
-        run.finding_info.clone()
-    };
+    let previous = run_findings(&run);
     let ctx = prompts::QaContext {
         ticket: &ticket,
         comments: &comments,
@@ -2730,9 +2732,7 @@ async fn review_findings(
         None => sh.jira().ok()?.issue(key).await.ok()?,
     };
     let fail = |why: String| {
-        sh.update(key, |r| {
-            r.event("error", "The finding reviewer failed, so every finding goes back").detail = why;
-        });
+        sh.event_detail(key, "error", "The finding reviewer failed, so every finding goes back", why);
         None
     };
     let project_id = match sh.t3.no_project_id() {
@@ -2740,9 +2740,7 @@ async fn review_findings(
         Err(e) => return fail(e.to_string()),
     };
     let label = sh.t3.harness_label(&cfg.agents.reviewer, "");
-    sh.update(key, |r| {
-        r.event("info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
-    });
+    sh.event(key, "info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
     let target = TurnTarget::scratch(project_id, format!("{key} · check QA findings · round {}", run.round), cfg.agents.reviewer.clone());
     let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
     sh.live.lock().unwrap().insert(key.to_string());
@@ -2815,12 +2813,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     };
     if sh.jira().is_ok() || sh.is_local(key) {
         let impl_link = run.impl_thread.as_ref().map(|t| t.link.clone()).unwrap_or_default();
-        let branch = run
-            .impl_thread
-            .as_ref()
-            .map(|t| t.branch.clone())
-            .filter(|b| !b.is_empty())
-            .unwrap_or(run.branch.clone());
+        let branch = run.work_branch();
         let text = if by_user && run.no_change {
             prompts::jira_no_change_comment(cfg.git.attribution, &run.impl_summary, &impl_link)
         } else if by_user {
@@ -2830,9 +2823,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
         };
         if let Err(e) = add_note(sh, key, &text).await {
-            sh.update(key, |r| {
-                r.event("error", "Could not add the Jira comment").detail = e.to_string();
-            });
+            sh.event_detail(key, "error", "Could not add the Jira comment", e.to_string());
         }
     }
     after_steps(sh, &b.id, key, &lane.id, &from);
@@ -2841,9 +2832,7 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
 /// The user says the ticket is done: no more QA rounds. Open findings stay
 /// on the run as notes.
 pub async fn mark_done(sh: &S, key: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is at work on {key}. Wait until it stops, then mark the ticket done.");
     }
@@ -2866,14 +2855,14 @@ async fn mark_mr_ready(sh: &S, key: &str) {
     };
     let Ok(gl) = sh.gitlab() else { return };
     match gl.mark_ready(&mr).await {
-        Ok(m) => sh.update(key, |r| {
-            r.event("pr", format!("Merge request !{} is ready for review", m.iid)).detail = m.web_url.clone();
-            r.mr = Some(m);
-        }),
-        Err(e) => sh.update(key, |r| {
-            r.event("error", "Could not mark the merge request ready").detail = e.to_string();
-        }),
-    };
+        Ok(m) => {
+            sh.update(key, |r| {
+                r.event("pr", format!("Merge request !{} is ready for review", m.iid)).detail = m.web_url.clone();
+                r.mr = Some(m);
+            });
+        }
+        Err(e) => sh.event_detail(key, "error", "Could not mark the merge request ready", e.to_string()),
+    }
 }
 
 /// The run's open findings with their proof. Older runs keep only the texts.
@@ -2896,9 +2885,7 @@ fn dismissed_note(f: &prompts::Finding) -> String {
 /// (`reason` is None). A dismissed finding does not go back to the developer,
 /// and QA must not report it again.
 pub fn dismiss_finding(sh: &S, key: &str, index: usize, reason: Option<String>) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if run.phase != Phase::NeedsYou {
         bail!("You can dismiss a finding only when QA failed and the ticket waits for you.");
     }
@@ -2937,11 +2924,7 @@ async fn send_back_in(sh: &S, key: &str, lane: &str) {
         return;
     };
     let next = run.round + 1;
-    let branch = if thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        thread.branch.clone()
-    };
+    let branch = run.work_branch();
     // The findings that the user dismissed stay out. They go last, so that
     // the developer's numbers (1..n of the kept ones) match the run's list.
     let (findings, dismissed): (Vec<_>, Vec<_>) = run_findings(&run).into_iter().partition(|f| f.dismissed.is_empty());
@@ -2996,17 +2979,10 @@ async fn request_mr(sh: &S, key: &str) {
         }
     } else if let Some(t) = run.impl_thread.as_ref().filter(|t| !t.id.is_empty()) {
         let res = sh.t3.send_no_wait(&t.id, &prompts::pr_message(key)).await;
-        sh.update(key, |r| match res {
-            Ok(()) => {
-                r.event(
-                    "info",
-                    "Asked the implementation agent to open a pull request",
-                );
-            }
-            Err(e) => {
-                r.event("error", "Could not ask for a pull request").detail = e.to_string();
-            }
-        });
+        match res {
+            Ok(()) => sh.event(key, "info", "Asked the implementation agent to open a pull request"),
+            Err(e) => sh.event_detail(key, "error", "Could not ask for a pull request", e.to_string()),
+        }
     }
 }
 
@@ -3015,9 +2991,7 @@ async fn request_mr(sh: &S, key: &str) {
 /// recorded on the run.
 pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
     let gl = sh.gitlab()?;
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
@@ -3026,9 +3000,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         if run.phase == Phase::Passed {
             mark_mr_ready(sh, key).await;
         } else {
-            sh.update(key, |r| {
-                r.event("info", "The merge request is already open");
-            });
+            sh.event(key, "info", "The merge request is already open");
         }
         return Ok(());
     }
@@ -3037,11 +3009,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
         .clone()
         .filter(|t| !t.id.is_empty())
         .ok_or_else(|| anyhow!("The implementation thread is unknown."))?;
-    let branch = if thread.branch.is_empty() {
-        run.branch.clone()
-    } else {
-        thread.branch.clone()
-    };
+    let branch = run.work_branch();
     sh.live.lock().unwrap().insert(key.to_string());
     sh.update(key, |r| {
         r.mr_step = "pushing".into();
@@ -3154,9 +3122,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 let credit = if sh.config().git.attribution { " (Prompt Factory)" } else { "" };
                 let text = format!("Merge request{credit}: {}", mr.web_url);
                 if let Err(e) = add_note(sh, key, &text).await {
-                    sh.update(key, |r| {
-                        r.event("error", "Could not add the MR link to Jira").detail = e.to_string();
-                    });
+                    sh.event_detail(key, "error", "Could not add the MR link to Jira", e.to_string());
                 }
             }
         }
@@ -3545,9 +3511,7 @@ pub async fn mr_action_at(sh: &S, key: &str, action: &str, who: &str, head: &str
         text
     };
     let url = new.web_url.clone();
-    sh.update(key, |r| {
-        r.event("pr", text).detail = url;
-    });
+    sh.event_detail(key, "pr", text, url);
     store_mr(sh, key, new);
     Ok(())
 }
@@ -3566,9 +3530,7 @@ pub async fn send_answer(sh: &S, key: &str, text: &str, what: &str, detail: &str
     if sh.is_live(key) {
         bail!("The agent is still at work. Wait until it stops, or answer in T3 Code.");
     }
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     let agent = if run.phase == Phase::NeedsInput {
         run.waiting_on
     } else {
@@ -3630,17 +3592,13 @@ pub async fn forward_comment(sh: &S, key: &str, author: &str, text: &str) -> Res
 
 /// Asks the agent to report its result again (after a restart or a failure).
 pub fn recover(sh: &S, key: &str, agent: Agent) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     let thread = run
         .thread(agent)
         .filter(|t| !t.id.is_empty())
         .ok_or_else(|| anyhow!("The agent thread is unknown."))?;
     let thread_id = thread.id.clone();
-    sh.update(key, |r| {
-        r.event("info", "Asked the agent for its result");
-    });
+    sh.event(key, "info", "Asked the agent for its result");
     spawn_turn(
         sh.clone(),
         key.to_string(),
@@ -3652,9 +3610,7 @@ pub fn recover(sh: &S, key: &str, agent: Agent) -> Result<()> {
 }
 
 pub async fn retry(sh: &S, key: &str) -> Result<()> {
-    let run = sh
-        .get_run(key)
-        .ok_or_else(|| anyhow!("No agent run for {key}."))?;
+    let run = sh.run_of(key)?;
     if sh.is_live(key) {
         bail!("An agent is still at work on {key}.");
     }
@@ -4036,9 +3992,7 @@ pub async fn set_jira_status(sh: &S, board: &str, key: &str, transition: &str) -
     sh.jira()?.do_transition(key, transition).await?;
     refresh_ticket(sh, key).await;
     let Some(t) = sh.ticket(key) else { return Ok(()) };
-    sh.update(key, |r| {
-        r.event("jira", format!("Jira: {before} → {} (set by hand)", t.status));
-    });
+    sh.event(key, "jira", format!("Jira: {before} → {} (set by hand)", t.status));
     if unsynced {
         sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced, fits: false }));
     } else if lane_for(&t, &b) == here || here.is_empty() {
@@ -4065,17 +4019,13 @@ pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result
     let here = ticket_lane(sh, &b.id, key);
     if !on {
         sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, unsynced: true, ..Default::default() }));
-        sh.update(key, |r| {
-            r.event("jira", "Status sync off: the card stays where you put it".to_string());
-        });
+        sh.event(key, "jira", "Status sync off: the card stays where you put it".to_string());
         sh.emit();
         return Ok(());
     }
     let Some(h) = sh.hold(&b.id, key) else { return Ok(()) };
     sh.set_hold(&b.id, key, None);
-    sh.update(key, |r| {
-        r.event("jira", "Status sync on".to_string());
-    });
+    sh.event(key, "jira", "Status sync on".to_string());
     if lane_for(&t, &b) == h.lane {
         sh.emit();
         return Ok(());

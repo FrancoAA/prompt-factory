@@ -345,7 +345,7 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
     let mut vars = prompts::ticket_vars(&ticket, &comments);
     let r = run.clone().unwrap_or_default();
     let thread = r.impl_thread.clone().unwrap_or_default();
-    let branch = if thread.branch.is_empty() { r.branch.clone() } else { thread.branch.clone() };
+    let branch = r.work_branch();
     vars.extend([
         ("status", ticket.status.clone()),
         ("lane", mv.lane.clone()),

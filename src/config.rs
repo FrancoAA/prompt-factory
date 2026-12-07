@@ -65,39 +65,16 @@ pub struct RemoteAgents {
 
 impl Default for Agents {
     fn default() -> Self {
+        let claude = |model: &str, effort: &str| Harness {
+            provider: "claudeAgent".into(),
+            model: model.into(),
+            options: vec![HarnessOption { id: "effort".into(), value: effort.into() }],
+        };
         Self {
-            implement: Harness {
-                provider: "claudeAgent".into(),
-                model: "claude-opus-5-5".into(),
-                options: vec![HarnessOption {
-                    id: "effort".into(),
-                    value: "high".into(),
-                }],
-            },
-            qa: Harness {
-                provider: "claudeAgent".into(),
-                model: "claude-sonnet-5-5".into(),
-                options: vec![HarnessOption {
-                    id: "effort".into(),
-                    value: "high".into(),
-                }],
-            },
-            coordinator: Harness {
-                provider: "claudeAgent".into(),
-                model: "claude-sonnet-5-5".into(),
-                options: vec![HarnessOption {
-                    id: "effort".into(),
-                    value: "low".into(),
-                }],
-            },
-            reviewer: Harness {
-                provider: "claudeAgent".into(),
-                model: "claude-haiku-5-5".into(),
-                options: vec![HarnessOption {
-                    id: "effort".into(),
-                    value: "low".into(),
-                }],
-            },
+            implement: claude("claude-opus-5-5", "high"),
+            qa: claude("claude-sonnet-5-5", "high"),
+            coordinator: claude("claude-sonnet-5-5", "low"),
+            reviewer: claude("claude-haiku-5-5", "low"),
         }
     }
 }
