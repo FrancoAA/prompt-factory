@@ -234,9 +234,10 @@ Each Jira workflow is different, and Jira often has no move from one status to a
 - The ticket panel shows "Jira says *Eng Review*. The board shows *In Progress*." with **Try Jira again** (moves the ticket in Jira to the card's lane) and **Set a Jira status…** (lists the moves that Jira allows now; Jira gets the status, and the card stays where it is).
 - A status change made in Jira wins: when the Jira status changes, the card follows Jira again.
 - A lane between the first lane and the done lane that names no status and no label (for example **Test plan** and **Bugs found** of the Exploratory testing template) takes a ticket that is in progress in Jira as it is. Many Jira projects have one In Progress status for all of these lanes, so the card moves with no toast and no warning.
+- Prompt Factory never closes a ticket by its own guess. It moves a ticket to a status in Jira's done category (for example *Done* or *Finalizada*) only when the lane lists that status or sets it on a drop. When Jira's only move to the lane closes the ticket, the ticket keeps its status and the message says which status to add to the lane.
 - **Stop syncing the status** (in the ⋯ menu of a Jira ticket) turns the link off for one ticket. The card stays where you put it, whatever Jira says, and a move changes the board only. **Sync the status again** moves the ticket in Jira to the card's lane, when Jira can.
 
-The agent pipeline works the same way: when Jira cannot show the lane where the agent works, the card is held there. Prompt Factory keeps these holds in `holds.json` in its data folder.
+The agent pipeline works the same way: when Jira cannot show the lane where the agent works, the card is held there. The run log shows the move that Jira refused, with Jira's reason (for example a required *Planned Fix version*). When QA passes and the card stays in its lane, Prompt Factory tries the refused move again. Prompt Factory keeps these holds in `holds.json` in its data folder.
 
 ### Your own actions
 
@@ -266,7 +267,7 @@ The lane does not start the developer agent: drag the card to In Progress when y
 
 The ticket panel's Agent tab lists the last runs under **Lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
 
-**Agent pipeline** (Settings → Lanes, for each board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Prompt Factory also adds a Jira comment with the QA summary), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Prompt Factory asks you** limits the rounds.
+**Agent pipeline** (Settings → Lanes, for each board) says where a ticket goes after each agent step: **When the agent finishes** (default QA, which starts the QA agent), **When QA passes** (default Done; Prompt Factory also adds a Jira comment with the QA summary. If a QA team tests the tickets after the QA agent, choose *Stay in its lane*: the ticket stays in its QA status, for example *Ready To Test*), and **When QA fails** (default In Progress, which sends the findings back). *Stay in its lane* turns a step off. **QA rounds before Prompt Factory asks you** limits the rounds.
 
 Settings from older versions (column map, QA label, the Automation switches) become lanes the first time the new version starts.
 

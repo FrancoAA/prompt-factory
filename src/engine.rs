@@ -57,7 +57,7 @@ pub struct ThreadRef {
 #[serde(rename_all = "camelCase", default)]
 pub struct Event {
     pub at: String,
-    /// start | jira | question | answer | done | qa | pass | fail | error | info
+    /// start | jira | warn | question | answer | done | qa | pass | fail | error | info
     pub kind: String,
     pub text: String,
     pub detail: String,
@@ -1043,6 +1043,9 @@ pub fn status_fits(b: &Board, lane: &str, status: &str, category: &str) -> bool 
 /// 3. a status that the lane lists;
 /// 4. a status that falls in the lane by the automatic rules, but not a
 ///    parking status, and for the In Progress lane only a work name.
+///
+/// A status in Jira's done category closes the ticket. Only 1 and 3 pick
+/// one: Prompt Factory never closes a ticket by its own guess.
 fn pick_transition<'a>(
     transitions: &'a [Transition],
     lane: &Lane,
@@ -1050,14 +1053,16 @@ fn pick_transition<'a>(
     b: &Board,
 ) -> Option<&'a Transition> {
     let is = |t: &Transition, s: &str| !s.is_empty() && t.to_status.eq_ignore_ascii_case(s);
+    let open = |t: &&Transition| !closes(t);
     transitions
         .iter()
         .find(|t| is(t, &lane.drop_status))
-        .or_else(|| transitions.iter().find(|t| is(t, remembered)))
+        .or_else(|| transitions.iter().filter(open).find(|t| is(t, remembered)))
         .or_else(|| transitions.iter().find(|t| lane.statuses.iter().any(|s| is(t, s))))
         .or_else(|| {
             let auto = |t: &&Transition| {
-                status_lane(&t.to_status, &t.to_category, b) == lane.id
+                open(t)
+                    && status_lane(&t.to_status, &t.to_category, b) == lane.id
                     && !is_parking_name(&t.to_status)
             };
             let named = |t: &&Transition| {
@@ -1070,6 +1075,30 @@ fn pick_transition<'a>(
                 .find(named)
                 .or_else(|| transitions.iter().filter(auto).find(|_| !in_progress))
         })
+}
+
+/// True when the transition goes to a status in Jira's done category.
+fn closes(t: &Transition) -> bool {
+    t.to_category == "done"
+}
+
+/// Why Jira did not move a ticket to `lane`. When the only moves to the lane
+/// close the ticket, says how to let Prompt Factory use one.
+fn no_move_text(transitions: &[Transition], lane: &Lane, status: &str, b: &Board) -> String {
+    let closing: Vec<&str> = transitions
+        .iter()
+        .filter(|t| closes(t) && status_lane(&t.to_status, &t.to_category, b) == lane.id && !is_parking_name(&t.to_status))
+        .map(|t| t.to_status.as_str())
+        .collect();
+    if closing.is_empty() {
+        format!("Jira has no move from {status} to a status of {}.", lane.name)
+    } else {
+        format!(
+            "Jira has no move from {status} to a status that {} lists. Prompt Factory does not close a ticket ({}) unless the lane lists that status (Settings → Lanes).",
+            lane.name,
+            closing.join(", ")
+        )
+    }
 }
 
 // ---------------------------------------------------------------- Jira sync
@@ -1510,9 +1539,7 @@ async fn move_jira(sh: &S, b: &Board, key: &str, target: &str) -> Result<Moved> 
             None if !lane.label.is_empty() => {}
             // Jira's status already fits the lane: `place` holds the card quietly.
             None if status_fits(b, target, &ticket.status, &ticket.status_category) => {}
-            None => {
-                problem = Some(format!("Jira has no move from {} to a status of {}.", ticket.status, lane.name));
-            }
+            None => problem = Some(no_move_text(&transitions, &lane, &ticket.status, b)),
         }
     }
 
@@ -1564,8 +1591,9 @@ async fn arrive(sh: &S, key: &str, target: &str) -> String {
             if !m.text.is_empty() {
                 r.event("jira", format!("Jira: {}", m.text));
             }
+            // A refused move is not a quiet Jira step: the ticket is not where the board shows it.
             if let Some(p) = &m.problem {
-                r.event("jira", format!("Jira stays in {status}; the board shows the card in {name}")).detail = p.clone();
+                r.event("warn", format!("Jira stays in {status}; the board shows the card in {name}")).detail = p.clone();
             }
         }
         Err(e) => {
@@ -2928,12 +2956,21 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     });
     mark_mr_ready(sh, key).await;
     let b = sh.board(&run.board);
+    let here = ticket_lane(sh, &b.id, key);
     let target = match b.automation.after_pass.as_str() {
-        "" if by_user => b.lane(&b.done_lane()).cloned(),
-        id => b.lane(id).cloned(),
+        "" if by_user => b.done_lane(),
+        // "Stay in its lane": the ticket stays in the QA status, for a QA team.
+        "" => here.clone(),
+        id => id.to_string(),
     };
-    let Some(lane) = target else { return };
-    let from = arrive(sh, key, &lane.id).await;
+    let Some(lane) = b.lane(&target).cloned() else { return };
+    // A card held in its lane (Jira refused the move to the lane before)
+    // tries the move again.
+    let from = if lane.id == here && sh.hold(&b.id, key).is_none() {
+        here
+    } else {
+        arrive(sh, key, &lane.id).await
+    };
     if sh.jira().is_ok() || sh.is_local(key) {
         let impl_link = run.impl_thread.as_ref().map(|t| t.link.clone()).unwrap_or_default();
         let branch = run
@@ -4370,7 +4407,40 @@ mod tests {
         // Done: not Rejected.
         let done = cfg.lane("done").unwrap();
         let to_done = [tr("Rechazado", "done"), tr("Finalizada", "done")];
-        assert_eq!(pick_transition(&to_done, done, "", &cfg).map(|t| t.to_status.as_str()), Some("Finalizada"));
+        assert_eq!(pick_transition(&to_done, done, "", &cfg).map(|t| t.to_status.as_str()), None);
+    }
+
+    #[test]
+    fn closes_a_ticket_only_into_a_status_the_lane_lists() {
+        // The Development board of a real setup: Done lists release statuses,
+        // but from In Dev Jira offers only its closing status.
+        let mut b = Board::default();
+        b.lanes[3].statuses = vec!["ready for release".into(), "release candidate".into()];
+        let from_dev = [tr("Ready To Test", "indeterminate"), tr("Finalizada", "done"), tr("Blocked", "indeterminate")];
+        let done = b.lane("done").unwrap().clone();
+        let pick = |list: &[Transition], remembered: &str, lane: &Lane| {
+            pick_transition(list, lane, remembered, &b).map(|t| t.to_status.clone())
+        };
+        assert_eq!(pick(&from_dev, "", &done), None);
+        // A closing status that the pipeline used before is not a reason to close again.
+        assert_eq!(pick(&from_dev, "Finalizada", &done), None);
+        // The message says why, and how to allow it.
+        let text = no_move_text(&from_dev, &done, "In Dev", &b);
+        assert!(text.contains("does not close a ticket (Finalizada)"), "{text}");
+        assert!(text.contains("Settings → Lanes"), "{text}");
+        // With no closing move, the plain message.
+        let plain = no_move_text(&from_dev[..1], &done, "In Dev", &b);
+        assert_eq!(plain, "Jira has no move from In Dev to a status of Done.");
+        // A status that the lane lists, or its drop status, may close the ticket.
+        let mut listed = done.clone();
+        listed.statuses.push("finalizada".into());
+        assert_eq!(pick(&from_dev, "", &listed).as_deref(), Some("Finalizada"));
+        let mut dropped = done.clone();
+        dropped.drop_status = "Finalizada".into();
+        assert_eq!(pick(&from_dev, "", &dropped).as_deref(), Some("Finalizada"));
+        // From Ready To Test, the listed release status.
+        let from_test = [tr("Ready for Release", "indeterminate"), tr("Finalizada", "done")];
+        assert_eq!(pick(&from_test, "", &done).as_deref(), Some("Ready for Release"));
     }
 
     #[test]

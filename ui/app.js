@@ -2762,6 +2762,7 @@ function menuItems(t, r) {
 const EV_ICON = {
   start: ["run", "play"],
   jira: ["", "refresh"],
+  warn: ["wait", "alert"],
   question: ["wait", "help"],
   answer: ["run", "reply"],
   done: ["pass", "check"],
@@ -5705,7 +5706,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <div class="pipe"><h3>Agent pipeline</h3><p class="d">Where Prompt Factory moves the ticket after each agent step. Then the lane's steps run.</p>
           <div class="row3">
             ${pipeSel("afterAgent", "When the agent finishes", "A lane that starts QA runs the QA agent.")}
-            ${pipeSel("afterPass", "When QA passes", "Prompt Factory also adds a Jira comment with the QA summary.")}
+            ${pipeSel("afterPass", "When QA passes", "Prompt Factory also adds a Jira comment with the QA summary. Stay in its lane keeps the ticket in its QA status for your QA team.")}
             ${pipeSel("afterFail", "When QA fails", "A lane that starts the agent sends the findings back.")}
           </div>
           <div class="field inline"><label for="s-rounds">QA rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" id="s-rounds" value="${a.maxRounds}"></div>
