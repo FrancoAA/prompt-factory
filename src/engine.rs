@@ -1,7 +1,7 @@
 //! The workflow: In Progress -> implementation agent -> QA agent -> Done,
 //! or back to the implementation agent with the QA findings.
 
-use crate::actions::{self, ActionRun};
+use crate::actions::{self, ActionRun, now};
 use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step, write_atomic};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
 use crate::jira::{Jira, Me, Ticket, Transition};
@@ -24,7 +24,8 @@ pub enum Phase {
     Implementing,
     /// An agent waits for an answer from the user.
     NeedsInput,
-    /// The implementation agent finished; QA did not start (automation off).
+    /// The implementation agent finished and QA did not start: the board has
+    /// no QA step after the agent, or QA is off for this run.
     ImplDone,
     /// The QA agent works.
     Qa,
@@ -57,7 +58,7 @@ pub struct ThreadRef {
 #[serde(rename_all = "camelCase", default)]
 pub struct Event {
     pub at: String,
-    /// start | jira | warn | question | answer | done | qa | pass | fail | error | info
+    /// start | jira | warn | question | answer | done | qa | pass | fail | error | info | autopilot | pr
     pub kind: String,
     pub text: String,
     pub detail: String,
@@ -159,12 +160,6 @@ pub struct Run {
     /// The Jira status the ticket had each time the pipeline put it in a
     /// lane, by lane id. A later move to that lane tries this status first.
     pub lane_status: BTreeMap<String, String>,
-    /// Old place of the hold (now `Shared::holds`). Read once to move it;
-    /// never written.
-    #[serde(skip_serializing)]
-    pub hold_lane: String,
-    #[serde(skip_serializing)]
-    pub hold_status: String,
     /// Autopilot started this run.
     pub autopilot: bool,
     /// The run failed because of T3 Code or its CLI, not because of the
@@ -236,8 +231,6 @@ impl Default for Run {
             mr_step: String::new(),
             mr_error: String::new(),
             lane_status: BTreeMap::new(),
-            hold_lane: String::new(),
-            hold_status: String::new(),
             autopilot: false,
             retryable: false,
             auto_tries: 0,
@@ -523,10 +516,6 @@ fn save_added(added: &BTreeMap<String, Vec<String>>) {
     }
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
 fn runs_path() -> std::path::PathBuf {
     app_data_dir().join("runs.json")
 }
@@ -546,18 +535,7 @@ impl Shared {
                 .collect();
             changed = true;
         }
-        // Holds from before they had their own file.
-        for (k, r) in runs.iter_mut() {
-            if !r.hold_lane.is_empty() {
-                holds.entry(hold_key(&first, k)).or_insert_with(|| Hold {
-                    lane: r.hold_lane.clone(),
-                    status: r.hold_status.clone(),
-                    ..Default::default()
-                });
-                r.hold_lane.clear();
-                r.hold_status.clear();
-                changed = true;
-            }
+        for r in runs.values_mut() {
             // Runs from before boards, and runs of a board that is gone.
             if !config.boards.iter().any(|b| b.id == r.board) {
                 r.board = first.clone();
@@ -565,8 +543,7 @@ impl Shared {
             }
         }
         if changed {
-            // Both files at once: the runs drop the old fields, so the holds
-            // cannot come back from them after a restart.
+            // Both files at once, so the runs and the holds agree after a restart.
             for (path, text) in [(holds_path(), serde_json::to_string_pretty(&holds)), (runs_path(), serde_json::to_string_pretty(&runs))] {
                 if let Ok(text) = text {
                     let _ = write_atomic(&path, text.as_bytes());
@@ -1058,13 +1035,13 @@ pub async fn connect(sh: &S, site: &str, email: &str, token: &str) -> Result<()>
     let token = token.trim();
     let site_norm = crate::jira::normalize_site(site)?;
     let token = if token.is_empty() {
-        crate::config::load_token(&site_norm).ok_or_else(|| anyhow!("Enter the API token."))?
+        crate::config::load_secret(Vault::Jira, &site_norm).ok_or_else(|| anyhow!("Enter the API token."))?
     } else {
         token.to_string()
     };
     let jira = Jira::new(&site_norm, email, &token)?;
     let me = jira.myself().await?;
-    crate::config::store_token(&site_norm, &token)?;
+    crate::config::store_secret(Vault::Jira, &site_norm, &token)?;
     crate::debug::remember_jira_email(email);
     {
         let mut cfg = sh.config.lock().unwrap();
@@ -1083,7 +1060,7 @@ pub async fn restore(sh: &S) {
     if cfg.jira.site.is_empty() {
         return;
     }
-    let Some(token) = crate::config::load_token(&cfg.jira.site) else {
+    let Some(token) = crate::config::load_secret(Vault::Jira, &cfg.jira.site) else {
         return;
     };
     let Ok(jira) = Jira::new(&cfg.jira.site, &cfg.jira.email, &token) else {
@@ -1106,7 +1083,7 @@ pub async fn restore(sh: &S) {
 
 pub fn disconnect(sh: &S) {
     let site = sh.config().jira.site;
-    crate::config::delete_token(&site);
+    crate::config::delete_secret(Vault::Jira, &site);
     *sh.jira.lock().unwrap() = None;
     *sh.me.lock().unwrap() = None;
     sh.tickets.lock().unwrap().clear();
@@ -1667,7 +1644,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
 
 /// The newest finished result of each agent action for the ticket, oldest
 /// first: what a triage (or another agent) found before the developer starts.
-/// Only readiness checks and actions of lanes before In Progress count: the
+/// Only readiness checks and actions of lanes before the agent's lane count: the
 /// steps after the work (for example release notes) are not about the plan.
 fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, String)> {
     let b = sh.board(board);

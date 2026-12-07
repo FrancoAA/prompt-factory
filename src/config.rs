@@ -119,15 +119,6 @@ pub struct Automation {
     pub max_rounds: u32,
     /// The reviewer agent checks QA blockers before they go back.
     pub review_findings: bool,
-    // Settings from before lanes. Read once to make the lanes, never written.
-    #[serde(skip_serializing)]
-    pub move_to_qa: Option<bool>,
-    #[serde(skip_serializing)]
-    pub done_on_pass: Option<bool>,
-    #[serde(skip_serializing)]
-    pub send_back_on_fail: Option<bool>,
-    #[serde(skip_serializing)]
-    pub open_pr_on_pass: Option<bool>,
 }
 
 impl Default for Automation {
@@ -138,24 +129,8 @@ impl Default for Automation {
             after_fail: to::AGENT.into(),
             max_rounds: 2,
             review_findings: true,
-            move_to_qa: None,
-            done_on_pass: None,
-            send_back_on_fail: None,
-            open_pr_on_pass: None,
         }
     }
-}
-
-/// The single lane action of the first lanes version. Read once, never written.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum LaneAction {
-    #[default]
-    None,
-    StartAgent,
-    StartQa,
-    OpenMr,
-    Comment,
 }
 
 /// Built-in step ids. Any other step id is a custom action from `Config::actions`.
@@ -546,10 +521,6 @@ pub struct Lane {
     /// What runs when a card enters the lane (a drop, "Move to", or the agent
     /// pipeline), in order. A Jira status change made outside Prompt Factory runs nothing.
     pub actions: Vec<LaneStep>,
-    #[serde(skip_serializing)]
-    pub action: Option<LaneAction>,
-    #[serde(skip_serializing)]
-    pub comment: Option<String>,
 }
 
 impl Lane {
@@ -624,18 +595,6 @@ fn default_lane(id: &str) -> Lane {
             .collect(),
         ..Default::default()
     }
-}
-
-/// The step list for a lane action of the first lanes version.
-fn legacy_steps(a: LaneAction, comment: &str) -> Vec<LaneStep> {
-    let id = match a {
-        LaneAction::None => return vec![],
-        LaneAction::StartAgent => step::START_AGENT,
-        LaneAction::StartQa => step::START_QA,
-        LaneAction::OpenMr => step::OPEN_MR,
-        LaneAction::Comment => step::COMMENT,
-    };
-    vec![LaneStep { action: id.into(), from: vec![], comment: comment.trim().into() }]
 }
 
 pub fn default_lanes() -> Vec<Lane> {
@@ -788,11 +747,6 @@ pub struct Config {
     pub boards: Vec<Board>,
     /// The user's own actions (Settings → Actions). Lanes of all boards run them by id.
     pub actions: Vec<CustomAction>,
-    // Settings from before lanes. Read once to make the lanes, never written.
-    #[serde(skip_serializing)]
-    pub status_columns: BTreeMap<String, String>,
-    #[serde(skip_serializing)]
-    pub qa_label: String,
     // Settings from before boards: the one board's settings. Read once to make
     // the first board, never written.
     #[serde(rename = "jql", skip_serializing)]
@@ -1006,13 +960,6 @@ impl Board {
             l.view_only.dedup();
             l.drop_status = l.drop_status.trim().to_string();
             l.label = l.label.trim().to_string();
-            // The first lanes version had one action per lane.
-            if let Some(a) = l.action.take()
-                && l.actions.is_empty()
-            {
-                l.actions = legacy_steps(a, l.comment.as_deref().unwrap_or(""));
-            }
-            l.comment = None;
             lanes.push(l);
         }
         // A board with no lanes gets the four first lanes.
@@ -1264,8 +1211,6 @@ impl Default for Config {
             jira: JiraConfig::default(),
             boards: vec![Board::default()],
             actions: vec![],
-            status_columns: BTreeMap::new(),
-            qa_label: String::new(),
             old_jql: None,
             old_lanes: None,
             old_automation: None,
@@ -1321,9 +1266,7 @@ impl Config {
         cfg
     }
 
-    /// A config from before boards: its settings become the first board. A
-    /// config from before lanes also gets the lanes and the pipeline from the
-    /// old column map, QA label and automation switches.
+    /// A config from before boards: its settings become the first board.
     pub fn migrate(&mut self) {
         let (jql, lanes, automation, filter, autopilot) = (
             self.old_jql.take(),
@@ -1342,43 +1285,8 @@ impl Config {
             autopilot: autopilot.unwrap_or_default(),
             ..Board::default()
         };
-        match lanes {
-            Some(l) if !l.is_empty() => b.lanes = l,
-            _ => self.lanes_from_columns(&mut b),
-        }
+        b.lanes = lanes.filter(|l| !l.is_empty()).unwrap_or_else(default_lanes);
         self.boards = vec![b];
-    }
-
-    /// The lanes of a config from before lanes.
-    fn lanes_from_columns(&mut self, b: &mut Board) {
-        let mut lanes = default_lanes();
-        for (status, col) in std::mem::take(&mut self.status_columns) {
-            if let Some(l) = lanes.iter_mut().find(|l| l.id == col) {
-                l.statuses.push(status.to_lowercase());
-            }
-        }
-        let label = std::mem::take(&mut self.qa_label);
-        if !label.trim().is_empty()
-            && let Some(qa) = lanes.iter_mut().find(|l| l.id == "qa")
-        {
-            qa.label = label.trim().into();
-        }
-        let a = &mut b.automation;
-        if a.open_pr_on_pass.take() == Some(true)
-            && let Some(done) = lanes.iter_mut().find(|l| l.id == "done")
-        {
-            done.actions.push(LaneStep { action: step::OPEN_MR.into(), ..Default::default() });
-        }
-        if a.move_to_qa.take() == Some(false) {
-            a.after_agent.clear();
-        }
-        if a.done_on_pass.take() == Some(false) {
-            a.after_pass.clear();
-        }
-        if a.send_back_on_fail.take() == Some(false) {
-            a.after_fail.clear();
-        }
-        b.lanes = lanes;
     }
 
     /// Makes the settings valid: custom actions have unique ids and a name,
@@ -1518,18 +1426,6 @@ fn keyring_user(site: &str) -> String {
 
 /// Saves the token in the OS keyring. If no keyring is available, it uses a
 /// file that only the user can read.
-pub fn store_token(site: &str, token: &str) -> anyhow::Result<()> {
-    store_secret(Vault::Jira, site, token)
-}
-
-pub fn load_token(site: &str) -> Option<String> {
-    load_secret(Vault::Jira, site)
-}
-
-pub fn delete_token(site: &str) {
-    delete_secret(Vault::Jira, site)
-}
-
 pub fn store_secret(v: Vault, site: &str, token: &str) -> anyhow::Result<()> {
     if crate::debug::on() {
         return crate::debug::store_secret(v, site, token);
@@ -1680,30 +1576,6 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_become_lanes() {
-        let old = r#"{"statusColumns":{"In Review":"qa"},"qaLabel":"needs-qa",
-            "automation":{"moveToQa":true,"doneOnPass":false,"sendBackOnFail":true,"maxRounds":3,"openPrOnPass":true}}"#;
-        let mut cfg: Config = serde_json::from_str(old).unwrap();
-        cfg.migrate();
-        cfg.normalize();
-        let b = &cfg.boards[0];
-        let ids: Vec<_> = b.lanes.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, ["todo", "inProgress", "qa", "done"]);
-        let qa = b.lane("qa").unwrap();
-        assert_eq!(qa.statuses, ["in review"]);
-        assert_eq!(qa.label, "needs-qa");
-        assert!(b.lane("done").unwrap().has(step::OPEN_MR));
-        assert_eq!(b.automation.after_agent, to::NEXT);
-        assert_eq!(b.automation.after_pass, "");
-        assert_eq!(b.automation.after_fail, to::AGENT);
-        assert_eq!((b.qa_lane().as_str(), b.agent_lane().as_str(), b.done_lane().as_str()), ("qa", "inProgress", "done"));
-        assert_eq!(b.automation.max_rounds, 3);
-        // The old fields are not written again.
-        let out = serde_json::to_string(&cfg).unwrap();
-        assert!(!out.contains("statusColumns") && !out.contains("moveToQa"));
-    }
-
-    #[test]
     fn lanes_stay_valid() {
         let mut cfg = Config::default();
         let b = &mut cfg.boards[0];
@@ -1731,17 +1603,13 @@ mod tests {
 
     #[test]
     fn lane_steps() {
-        // A lane from the first lanes version: one action and a comment.
-        let v1 = r#"{"lanes":[{"id":"todo"},{"id":"inProgress","action":"startAgent"},{"id":"qa","action":"startQa","label":"agent-qa"},
-            {"id":"lane-1","name":"Blocked","action":"comment","comment":" Blocked. "},{"id":"done"}],
+        let v = r#"{"lanes":[{"id":"todo"},{"id":"inProgress","actions":[{"action":"startAgent"}]},{"id":"qa","actions":[{"action":"startQa"}]},{"id":"done"}],
             "actions":[{"id":"notes","name":"Release notes","kind":"agent"}]}"#;
-        let mut cfg: Config = serde_json::from_str(v1).unwrap();
+        let mut cfg: Config = serde_json::from_str(v).unwrap();
         cfg.migrate();
         cfg.normalize();
-        let blocked = cfg.boards[0].lane("lane-1").unwrap();
-        assert_eq!(blocked.actions, [LaneStep { action: "comment".into(), from: vec![], comment: "Blocked.".into() }]);
         assert!(cfg.boards[0].lane("qa").unwrap().has(step::START_QA));
-        // Lanes of that version had no name.
+        // A lane with no name gets the name of its id.
         assert_eq!(cfg.boards[0].lane("todo").unwrap().name, "To Do");
         // Steps with an unknown action go; "from" keeps real lanes only.
         let done = cfg.boards[0].lanes.iter_mut().find(|l| l.id == "done").unwrap();
@@ -1755,8 +1623,6 @@ mod tests {
         assert_eq!(done.actions[0].from, ["qa"]);
         assert_eq!(done.steps_from("qa").len(), 1);
         assert!(done.steps_from("inProgress").is_empty());
-        let out = serde_json::to_string(&cfg).unwrap();
-        assert!(!out.contains("\"action\":\"comment\",\"comment\":\" Blocked"));
     }
 
     #[test]
