@@ -1297,14 +1297,29 @@ function renderShell() {
 /** The board's Jira statuses with no lane: they show by category, and a move does not set them. */
 function statusBanner(stats) {
   const loose = snap.connected && !stats ? unplacedStatuses(curBoard()) : [];
-  if (!loose.length) return "";
+  // Hidden with the close button: it comes back when a status that was not hidden has no lane.
+  const hidden = hiddenStatuses(curBoard().id);
+  if (!loose.length || loose.every((x) => hidden.includes(x.toLowerCase()))) return "";
   const one = loose.length === 1;
   return `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>${loose.length} Jira status${one ? " has" : "es have"} no lane on this board</b>${esc(loose.slice(0, 6).join(", "))}${
     loose.length > 6 ? ", …" : ""
-  }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div></div>`;
+  }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div><button class="btn ghost icon-xs alert-x" data-hide-statuses title="Hide until another status has no lane" aria-label="Hide until another status has no lane">${ic("x")}</button></div>`;
 }
+const hiddenStatuses = (board) => {
+  try {
+    const v = JSON.parse(store.get(`hiddenStatuses.${board}`, "[]"));
+    return Array.isArray(v) ? v : [];
+  } catch (_) {
+    return [];
+  }
+};
 $("#banner").addEventListener("click", (e) => {
   if (e.target.closest("[data-open-lanes]")) openSettings("board");
+  if (e.target.closest("[data-hide-statuses]")) {
+    const b = curBoard();
+    store.set(`hiddenStatuses.${b.id}`, JSON.stringify(unplacedStatuses(b).map((x) => x.toLowerCase())));
+    render();
+  }
 });
 
 // ------------------------------------------------------------ filter bar

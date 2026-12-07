@@ -224,7 +224,7 @@ Each company names and orders its Jira statuses in its own way, so Prompt Factor
 - **Lane**: the lane that shows its tickets, or **No lane (hide)**: its tickets do not show on the board (a ticket with work on the board still shows).
 - **A move sets it**: when it is off, the lane shows the status, but a move to the lane never sets it. A status in Jira's done category starts with this off, so Prompt Factory does not close a ticket unless you allow it.
 
-A status that you did not place yet shows by its Jira category only (new → the first lane, done → the done lane, the others → the lane that starts the agent), and a move never sets it. The board shows "N Jira statuses have no lane on this board" with **Choose lanes** until you place them. **Use the proposals** places all of them by their Jira category; check the result before you save.
+A status that you did not place yet shows by its Jira category only (new → the first lane, done → the done lane, the others → the lane that starts the agent), and a move never sets it. The board shows "N Jira statuses have no lane on this board" with **Choose lanes** until you place them. The × hides it on that board, in that browser or app, until another status has no lane. **Use the proposals** places all of them by their Jira category; check the result before you save.
 
 Each lane has:
 

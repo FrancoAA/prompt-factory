@@ -230,6 +230,8 @@ select.input option, select.input optgroup { background: var(--surface-overlay);
 .alert.warning { background: var(--warning-surface); color: var(--warning-fg); border-color: color-mix(in srgb, var(--warning) 28%, transparent); }
 .alert .alert-body { color: var(--text); flex: 1; min-width: 0; }
 .alert .alert-body b { display: block; font-weight: 600; }
+.alert .alert-x { flex: none; height: 26px; margin: -4px -6px -4px 0; }
+.alert .alert-x svg.i { margin-top: 0; }
 
 /* ---------- connect / loading ---------- */
 .center-view { height: 100%; display: grid; place-items: center; padding: 24px 16px; overflow: auto; }
