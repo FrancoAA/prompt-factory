@@ -4,9 +4,9 @@
 
 A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban board and hands them to agents in T3 Code. Jira is optional: you can also make tasks in Prompt Factory only.
 
-[![Prompt Factory: a ticket goes from In Progress through QA to Done](docs/showcase.gif)](docs/showcase.mp4)
+[![Prompt Factory: an agent reviews a merge request, and you choose the findings to post](docs/showcase.gif)](docs/showcase.mp4)
 
-**[Watch the full tour (1 min 39 s)](docs/showcase.mp4).** It shows the board, a drag to **In Progress**, the start dialog, a QA round that fails and sends a blocker back, the second QA round and the merge request, an answer to an agent's question, the ticket tabs and Settings. The tickets, people and repositories in the video are sample data, and fake agents do the work.
+**[Watch the full tour (2 min 20 s)](docs/showcase.mp4).** It shows the Development board, a drag to **In Progress**, the start dialog, an agent and then QA that move the ticket to **Done**, and an answer to an agent's question. Then a new board from the **Merge request review** template: merge requests from GitLab, an agent review with findings, and the findings that you choose, posted as comments. Then the stage editor, the board export, and an **Exploratory testing** board where an agent plans and runs the tests, and you click to create the bugs in Jira. The tickets, people and repositories in the video are sample data, and fake agents do the work.
 
 - Drag a ticket to **In Progress**. Choose the harness and model. The app starts a T3 Code thread. By default the agent finds the repository itself (see below).
 - When the agent finishes, the app moves the ticket to **QA** and starts a second agent that checks the first agent's branch.
