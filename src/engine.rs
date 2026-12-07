@@ -2942,6 +2942,8 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
     let b = sh.board(&run.board);
     let here = ticket_lane(sh, &b.id, key);
     let target = match b.automation.after_pass.as_str() {
+        // A board with no QA step: "after a pass" is not a place of its own.
+        _ if by_user && b.qa_lane().is_empty() => b.done_lane(),
         "" if by_user => b.done_lane(),
         // "Stay in its lane": the ticket stays in the QA status, for a QA team.
         "" => here.clone(),
@@ -3206,7 +3208,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                     &thread.worktree_path
                 },
                 run.is_remote(),
-                run.phase == Phase::Passed,
+                if sh.board(&run.board).qa_lane().is_empty() { None } else { Some(run.phase == Phase::Passed) },
             ),
             &prompts::push_schema(),
         )
@@ -3269,8 +3271,9 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
             desc.push_str("_Opened by Prompt Factory._");
         }
         let desc = desc.trim_end();
-        // Before QA passes, a draft: it becomes ready after the pass.
-        let draft = sh.get_run(key).is_some_and(|r| r.phase != Phase::Passed);
+        // Before QA passes, a draft: it becomes ready after the pass. A board
+        // with no QA step has no pass to wait for.
+        let draft = sh.get_run(key).is_some_and(|r| r.phase != Phase::Passed && !sh.board(&r.board).qa_lane().is_empty());
         let title = format!("{}{key}: {summary}", if draft { "Draft: " } else { "" });
         let mr = gl.create_mr(&project, &pushed, &target, &title, desc).await?;
         Ok((gl.refresh(&mr).await.unwrap_or(mr), true))

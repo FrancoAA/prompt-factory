@@ -237,6 +237,7 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 | Approval | Waits for approval in T3 Code |
 | Nothing to change | No code change needed |
 | QA off, agent done | Ready for QA |
+| No QA step on the board, agent done | Agent finished (green: the agent work is done) |
 | QA passed | QA passed |
 | You marked it done | Marked done |
 | QA failed, Prompt Factory stopped | QA failed · N findings (the card says why it stopped) |
