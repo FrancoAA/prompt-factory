@@ -452,6 +452,12 @@ const clip = (s, n) => {
 const optionsHtml = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${l}</option>`).join("");
 /** An error box with an icon. `title` is bold text before the error. */
 const errorHtml = (err, title = "") => `<div class="alert error">${ic("alert")}<div class="alert-body">${title ? `<b>${title}</b>` : ""}${esc(err)}</div></div>`;
+/** Shows `err` in the error box `box`, after the bold `title` when there is one. */
+function showError(box, err, title = "") {
+  if (title) box.innerHTML = `${ic("alert")}<div class="alert-body"><b>${esc(title)}</b>${esc(err)}</div>`;
+  else box.textContent = String(err);
+  box.classList.remove("hidden");
+}
 /**
  * Runs `fn` while `btn` shows a spinner and `label`. When `fn` fails, `errBox`
  * shows the error, after the bold `title` when there is one. Then the button
@@ -465,9 +471,7 @@ async function busy(btn, label, errBox, fn, title = "") {
   try {
     await fn();
   } catch (err) {
-    if (title) errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>${esc(title)}</b>${esc(err)}</div>`;
-    else errBox.textContent = String(err);
-    errBox.classList.remove("hidden");
+    showError(errBox, err, title);
   } finally {
     btn.disabled = false;
     btn.innerHTML = old;
@@ -1204,24 +1208,24 @@ const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another mac
 function sidebarTicketRow(t, r) {
   if (r.stage) return sidebarStageRow(t, r.stage);
   const look = runLook(r);
-  // With more than one board, the row names the board of the run.
-  const b = boards().length > 1 ? boardById(r.board) : null;
   const here = ui.drawerKey === t.key && (!r.board || r.board === curBoard().id);
-  return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(r.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(runLine(r))}${b ? ` · ${esc(b.name)}` : ""}">
-    <span class="tone-${look.iconTone}">${look.icon}</span>
-    <span class="tx"><span class="top"><span class="k">${esc(keyLabel(t.key))}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(r.phaseSince)}</span></span><span class="meta"><span class="tone-${look.tone}">${esc(runLine(r))}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
-  </button>`;
+  return sidebarRow(t, r.board, here, `<span class="tone-${look.iconTone}">${look.icon}</span>`, r.phaseSince, look.tone, runLine(r));
 }
 
 /** A Needs you row for a stage result that waits. */
 function sidebarStageRow(t, x) {
-  const b = boards().length > 1 ? boardById(x.board) : null;
-  const line = stageNeedLine(x);
   const tone = x.state === "failed" ? "fail" : "wait";
   const here = ui.drawerKey === t.key && x.board === curBoard().id;
-  return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(x.board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(line)}${b ? ` · ${esc(b.name)}` : ""}">
-    <span class="tone-${tone}">${ic(x.state === "failed" ? "alert" : "help")}</span>
-    <span class="tx"><span class="top"><span class="k">${esc(keyLabel(t.key))}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(x.finished)}</span></span><span class="meta"><span class="tone-${tone}">${esc(line)}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
+  return sidebarRow(t, x.board, here, `<span class="tone-${tone}">${ic(x.state === "failed" ? "alert" : "help")}</span>`, x.finished, tone, stageNeedLine(x));
+}
+
+/** A sidebar row of a ticket: `icon` (HTML), the time since `ts`, and `line` in the colour of `tone`. */
+function sidebarRow(t, board, here, icon, ts, tone, line) {
+  // With more than one board, the row names the board of the run.
+  const b = boards().length > 1 ? boardById(board) : null;
+  return `<button class="sb-row sb-ticket ${here ? "on" : ""}" data-key="${esc(t.key)}" data-board="${esc(board || "")}" title="${esc(t.key)} · ${esc(t.summary)} · ${esc(line)}${b ? ` · ${esc(b.name)}` : ""}">
+    ${icon}
+    <span class="tx"><span class="top"><span class="k">${esc(keyLabel(t.key))}</span><span class="lbl">${esc(t.summary)}</span><span class="when">${ago(ts)}</span></span><span class="meta"><span class="tone-${tone}">${esc(line)}</span>${b ? `<span class="sb-board-tag">${esc(b.name)}</span>` : ""}</span></span>
   </button>`;
 }
 
@@ -1883,6 +1887,10 @@ function readinessRow(v) {
         : v.verdict === "alreadyDone"
           ? ["wait", ic("checkCircle"), "Already done in the code", v.name]
           : ["wait", ic("help"), "Needs information", needsLine(v)];
+  return cardLineHtml(tone, icon, l1, l2);
+}
+/** A card's line for an agent or a stage: an icon, a line in the colour of `tone`, and an optional detail. */
+function cardLineHtml(tone, icon, l1, l2) {
   return `<div class="card-agent"><span class="tone-${tone}">${icon}</span><div class="tx"><div class="l1 tone-${tone}">${esc(l1)}</div>${l2 ? `<div class="l2">${esc(l2)}</div>` : ""}</div></div>`;
 }
 /** The answer the user has for question `i`: typed now, else saved. */
@@ -2012,10 +2020,8 @@ function agentRow(r) {
   let detail = "";
   switch (r.phase) {
     case "implementing":
-      detail = [harnessLabel(r.implement, r.environmentId), where(r)].filter(Boolean).join(" · ");
-      break;
     case "qa":
-      detail = [harnessLabel(r.qa, r.environmentId), where(r)].filter(Boolean).join(" · ");
+      detail = [harnessLabel(r.phase === "qa" ? r.qa : r.implement, r.environmentId), where(r)].filter(Boolean).join(" · ");
       break;
     case "needsInput":
       detail = clip(r.question, 120) || "Open the ticket to answer.";
@@ -2389,6 +2395,22 @@ async function act(fn, { ok = "", err: errTitle = "The action did not work", btn
       btn.innerHTML = label;
     }
     if (btn) delete btn.dataset.busy;
+  }
+}
+
+/**
+ * Runs `fn` while `id` is in ui.busy, so that the panel shows the button of
+ * `id` as busy. Does nothing when `id` is busy already.
+ */
+async function whileBusy(id, fn) {
+  if (ui.busy.has(id)) return;
+  ui.busy.add(id);
+  renderDrawer();
+  try {
+    await fn();
+  } finally {
+    ui.busy.delete(id);
+    renderDrawer();
   }
 }
 
@@ -3103,7 +3125,7 @@ function stageRow(t) {
         : x.state === "input"
           ? ["wait", ic("help"), `${x.name} asks you`, "Answer in T3 Code"]
           : ["fail", ic("alert"), `${x.name} failed`, clip(x.detail || "", 80)];
-  return `<div class="card-agent"><span class="tone-${tone}">${icon}</span><div class="tx"><div class="l1 tone-${tone}">${esc(l1)}</div>${l2 ? `<div class="l2">${esc(l2)}</div>` : ""}</div></div>`;
+  return cardLineHtml(tone, icon, l1, l2);
 }
 /** The panel's status card for a stage run (see stateCard). */
 function stageCard(t, x) {
@@ -3494,20 +3516,12 @@ async function commentAction(b) {
       return openDispatch(key, { note: { author: c.author, text } });
     case "forward": {
       if (b.getAttribute("aria-disabled") === "true") return toast(b.dataset.why, "", "warn");
-      const id = `${key}:forward:${c.id}`;
-      if (ui.busy.has(id)) return;
-      ui.busy.add(id);
-      renderDrawer();
-      try {
-        await act(() => invoke("forward_comment", { key, author: c.author, text }), {
+      return whileBusy(`${key}:forward:${c.id}`, () =>
+        act(() => invoke("forward_comment", { key, author: c.author, text }), {
           ok: `Sent the comment to the agent of ${key}`,
           err: `Could not send the comment to the agent of ${key}`,
-        });
-      } finally {
-        ui.busy.delete(id);
-        renderDrawer();
-      }
-      return;
+        })
+      );
     }
     case "delete": {
       const yes = await confirmDialog({ title: "Delete your comment in Jira?", text: "Jira deletes it for everyone. You cannot undo this.", ok: "Delete comment", danger: true });
@@ -3636,10 +3650,6 @@ async function mrAct(key, action) {
     },
   }[action];
   if (ask && !(await confirmDialog(ask))) return;
-  const id = `${key}:mr:${action}`;
-  if (ui.busy.has(id)) return;
-  ui.busy.add(id);
-  renderDrawer();
   const done = {
     merge: `${key}: merge started`,
     auto: `${key}: auto-merge set`,
@@ -3652,12 +3662,8 @@ async function mrAct(key, action) {
     "fix-conflicts": `${key}: fixing merge conflicts`,
   }[action];
   const fix = action.startsWith("fix-") ? action.slice(4) : "";
-  try {
-    await act(() => (fix ? invoke("fix_mr", { key, what: fix }) : invoke("mr_action", { key, action })), { ok: done, err: `Could not do that on !${mr.iid}` });
-  } finally {
-    ui.busy.delete(id);
-    renderDrawer();
-  }
+  const fn = () => (fix ? invoke("fix_mr", { key, what: fix }) : invoke("mr_action", { key, action }));
+  await whileBusy(`${key}:mr:${action}`, () => act(fn, { ok: done, err: `Could not do that on !${mr.iid}` }));
 }
 
 /** Stops dismissing a finding. `refocus`: put focus back on its button. */
@@ -3863,17 +3869,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
     return;
   }
   const spec = ACT[what]?.(key);
-  if (!spec) return;
-  const id = `${key}:${what}`;
-  if (ui.busy.has(id)) return;
-  ui.busy.add(id);
-  renderDrawer();
-  try {
-    await act(spec.fn, spec);
-  } finally {
-    ui.busy.delete(id);
-    renderDrawer();
-  }
+  if (spec) await whileBusy(`${key}:${what}`, () => act(spec.fn, spec));
 });
 $("#drawer-body").addEventListener("click", (e) => {
   const mrb = e.target.closest("[data-mr-act]");
@@ -4077,9 +4073,7 @@ function harnessPicker(container, harnesses, value, { seg = false, other = false
             ? `<button type="button" data-prov="${OTHER}" class="${isOther ? "on" : ""}" aria-pressed="${isOther}" title="Enter a harness id that is not in the list">${enabled.length ? "Other" : "Default or other"}</button>`
             : ""
         }</div>`
-      : `<select class="input" data-role="prov">${enabled
-          .map((x) => `<option value="${esc(x.id)}" ${x.id === state.provider ? "selected" : ""}>${esc(x.name)}</option>`)
-          .join("")}${other ? `<option value="${OTHER}" ${isOther ? "selected" : ""}>Other…</option>` : ""}</select>`;
+      : `<select class="input" data-role="prov">${optionsHtml([...enabled.map((x) => [x.id, esc(x.name)]), ...(other ? [[OTHER, "Other…"]] : [])], state.provider)}</select>`;
     const offNote = off.length
       ? `<p class="help">Off ${esc(offPlace)}: ${off.map((x) => esc(x.name)).join(", ")}.</p>`
       : "";
@@ -4093,19 +4087,18 @@ function harnessPicker(container, harnesses, value, { seg = false, other = false
             ? "Enter the ids as T3 Code shows them in its settings, for example cursor and gpt-5.5."
             : "Leave both empty to use that machine's default harness and model."
         }</p>`;
-      container.innerHTML = seg
-        ? `<div class="field"><label>Harness</label>${prov}</div>${fields}${offNote}`
-        : `<div class="field"><label>Harness</label>${prov}</div>${fields}`;
+      container.innerHTML = `<div class="field"><label>Harness</label>${prov}</div>${fields}${seg ? offNote : ""}`;
       return;
     }
     const modelField = h?.models.length
-      ? `<select class="input" data-role="model">${h.models.map((x) => `<option value="${esc(x.slug)}" ${x.slug === state.model ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>`
+      ? `<select class="input" data-role="model">${optionsHtml(h.models.map((x) => [x.slug, esc(x.name)]), state.model)}</select>`
       : `<input class="input mono" data-role="model-text" placeholder="provider/model" value="${esc(state.model)}" spellcheck="false">`;
     const optFields = (m?.options || [])
       .map(
-        (o) => `<div class="field"><label>${esc(o.label)}</label><select class="input" data-opt="${esc(o.id)}">${o.choices
-          .map((c) => `<option value="${esc(c.id)}" ${state.options.find((x) => x.id === o.id)?.value === c.id ? "selected" : ""}>${esc(c.label)}</option>`)
-          .join("")}</select></div>`
+        (o) => `<div class="field"><label>${esc(o.label)}</label><select class="input" data-opt="${esc(o.id)}">${optionsHtml(
+          o.choices.map((c) => [c.id, esc(c.label)]),
+          state.options.find((x) => x.id === o.id)?.value
+        )}</select></div>`
       )
       .join("");
     // One option (most harnesses: reasoning) fits on the same row as harness and model.
@@ -4227,9 +4220,10 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const envRow = envs.length
     ? `<div class="row2"><div class="field"><label>Runs on</label><select class="input" id="d-env">
         <option value="">This machine</option>
-        <optgroup label="Linked environments">${envs
-          .map((e) => `<option value="${esc(e.id)}" ${e.id === lastEnv ? "selected" : ""}>${esc(e.label || e.id)}</option>`)
-          .join("")}</optgroup></select></div><div class="field env-state" id="d-env-state"></div></div>
+        <optgroup label="Linked environments">${optionsHtml(
+          envs.map((e) => [e.id, esc(e.label || e.id)]),
+          lastEnv
+        )}</optgroup></select></div><div class="field env-state" id="d-env-state"></div></div>
       <div class="hsrc hidden" id="d-hsrc" aria-live="polite"></div>`
     : "";
 
@@ -4257,7 +4251,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
         <select class="input" id="d-project">
           <option value="">Agent finds it</option>
           <optgroup label="Or choose a T3 Code project">
-          ${gitProjects.map((p) => `<option value="${esc(p.id)}" ${p.id === lastId ? "selected" : ""}>${esc(p.title)} — ${esc(p.root)}</option>`).join("")}
+          ${optionsHtml(gitProjects.map((p) => [p.id, `${esc(p.title)} — ${esc(p.root)}`]), lastId)}
           </optgroup>
         </select>
       </div>
@@ -4319,14 +4313,18 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   let readSeq = 0;
   let reading = false;
   const readBtn = (label) => `<button type="button" class="btn ghost-muted xs" data-hsrc-refresh>${ic("refresh")}${label}</button>`;
-  function showSource(env, data) {
+  /** Shows `html` in the line about the harness list, in red when `error`. */
+  function sourceNote(html, error = false) {
     const src = $("#d-hsrc", modal);
     src.classList.remove("hidden", "error");
-    src.innerHTML = `${ic("server")}<span>Harnesses on <b>${esc(envName(env))}</b>, read ${esc(ago(data.fetchedAt))} ago</span>${readBtn("Read again")}`;
+    src.classList.toggle("error", error);
+    src.innerHTML = html;
+  }
+  function showSource(env, data) {
+    sourceNote(`${ic("server")}<span>Harnesses on <b>${esc(envName(env))}</b>, read ${esc(ago(data.fetchedAt))} ago</span>${readBtn("Read again")}`);
   }
   async function loadEnvHarnesses(env, read = false) {
     const seq = ++readSeq;
-    const src = $("#d-hsrc", modal);
     const cached = ui.envHarnesses[env.id];
     if (!read) {
       if (cached) {
@@ -4334,16 +4332,14 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
         showSource(env, cached);
       } else {
         buildPickers([], env.id);
-        src.classList.remove("hidden", "error");
-        src.innerHTML = `${ic("server")}<span>The harnesses on <b>${esc(envName(env))}</b> are not read yet. The agent uses the machine's default, or the harness you enter.</span>${readBtn("Read harnesses")}`;
+        sourceNote(`${ic("server")}<span>The harnesses on <b>${esc(envName(env))}</b> are not read yet. The agent uses the machine's default, or the harness you enter.</span>${readBtn("Read harnesses")}`);
       }
       return;
     }
     const keep = impl && qa ? { implement: impl.value(), qa: qa.value() } : null;
     reading = true;
     syncStart();
-    src.classList.remove("hidden", "error");
-    src.innerHTML = `${spinner()}<span>Reading the harnesses on <b>${esc(envName(env))}</b>. An agent on this machine asks T3 Code. This can take a minute.</span>`;
+    sourceNote(`${spinner()}<span>Reading the harnesses on <b>${esc(envName(env))}</b>. An agent on this machine asks T3 Code. This can take a minute.</span>`);
     try {
       const data = await invoke("environment_harnesses", { id: env.id, refresh: !!cached });
       ui.envHarnesses[env.id] = data;
@@ -4352,8 +4348,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       showSource(env, data);
     } catch (err) {
       if (seq !== readSeq || !ui.modalOpen) return;
-      src.classList.add("error");
-      src.innerHTML = `${ic("alert")}<span>${esc(err)} You can enter a harness in <b>Other</b>, or leave it empty for the machine's default.</span>${readBtn("Try again")}`;
+      sourceNote(`${ic("alert")}<span>${esc(err)} You can enter a harness in <b>Other</b>, or leave it empty for the machine's default.</span>${readBtn("Try again")}`, true);
     } finally {
       if (seq === readSeq) {
         reading = false;
@@ -4423,7 +4418,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       const b = await invoke("list_branches", { root });
       const preferred = cfg.lastBaseBranch?.[sel.value];
       const pick = b.branches.includes(preferred) ? preferred : b.default;
-      base.innerHTML = b.branches.map((x) => `<option value="${esc(x)}" ${x === pick ? "selected" : ""}>${esc(x)}</option>`).join("");
+      base.innerHTML = optionsHtml(b.branches.map((x) => [x, esc(x)]), pick);
     } catch (err) {
       base.innerHTML = `<option value="main">main</option>`;
       toast("Could not read the branches", err, "error");
@@ -4470,8 +4465,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       toast(`${key}: Implementing`, [harnessLabel(req.implement, req.environmentId || ""), envOf() ? `on ${envOf().label}` : ""].filter(Boolean).join(" · "));
     } catch (err) {
       // The error shows above the footer, where the user looks after a click on Start.
-      errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>Could not start the agent</b>${esc(err)}</div>`;
-      errBox.classList.remove("hidden");
+      showError(errBox, err, "Could not start the agent");
       delete startBtn.dataset.busy;
       startBtn.innerHTML = `${ic("play")}Start agent`;
       syncStart();
@@ -4571,9 +4565,10 @@ function openNewBoard() {
         <div class="nb-ai-work hidden" aria-live="polite"></div>
         <div class="nb-ai-draft nb hidden"></div>
       </div>
-      <div class="field nb-copy hidden"><label for="nb-copy">Board to copy</label><select class="input" id="nb-copy" style="max-width:360px">${list
-        .map((b) => `<option value="${esc(b.id)}" ${b.id === st.copy ? "selected" : ""}>${esc(b.name)}</option>`)
-        .join("")}</select></div>
+      <div class="field nb-copy hidden"><label for="nb-copy">Board to copy</label><select class="input" id="nb-copy" style="max-width:360px">${optionsHtml(
+        list.map((b) => [b.id, esc(b.name)]),
+        st.copy
+      )}</select></div>
       <div class="field nb-file hidden"><label>Board file</label>
         <div class="nb-pick"><button type="button" class="btn outline sm" id="nb-pick">${ic("folder")}Choose a file…</button><span class="help" id="nb-fname">A <code>.pfboard.json</code> file.</span>
           <input type="file" id="nb-input" accept=".json,application/json" hidden></div>
@@ -4591,10 +4586,7 @@ function openNewBoard() {
   const prev = $("#nb-prev", modal);
   const errBox = $("#nb-err", modal);
   const okBtn = $("#nb-ok", modal);
-  const showErr = (title, err) => {
-    errBox.innerHTML = `${ic("alert")}<div class="alert-body"><b>${esc(title)}</b>${esc(err)}</div>`;
-    errBox.classList.remove("hidden");
-  };
+  const showErr = (title, err) => showError(errBox, err, title);
   const fallbackName = () =>
     ({ empty: "New board", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` })[st.from] || st.imp?.board.name || TPL[st.from]?.name || "Board";
   /** Reads the template or the file, and shows what it gives. */
@@ -4915,6 +4907,18 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       return null;
     }
   };
+  /** Types `text` into the text area at the cursor, as the user would. */
+  const typeAt = (area, text) => {
+    area.focus();
+    area.setRangeText(text, area.selectionStart, area.selectionEnd, "end");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  /** Types the item that the user chose in the menu `sel` into `area`. Then the menu shows its first item again. */
+  const typePick = (sel, area) => {
+    const v = sel.value;
+    sel.value = "";
+    if (v && area) typeAt(area, v);
+  };
 
   /**
    * Settings → Prompts: the templates for the implementation and QA agents.
@@ -5003,11 +5007,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       area.addEventListener("input", () => sync(sec));
       sec.addEventListener("click", (e) => {
         const v = e.target.closest("[data-var]");
-        if (v) {
-          area.focus();
-          area.setRangeText(`{{${v.dataset.var}}}`, area.selectionStart, area.selectionEnd, "end");
-          area.dispatchEvent(new Event("input", { bubbles: true }));
-        } else if (e.target.closest("[data-tpl-reset]")) {
+        if (v) typeAt(area, `{{${v.dataset.var}}}`);
+        else if (e.target.closest("[data-tpl-reset]")) {
           area.value = defs[kind];
           area.dispatchEvent(new Event("input", { bubbles: true }));
         } else if (e.target.closest("[data-tpl-preview]")) preview(sec);
@@ -5427,16 +5428,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const t = e.target;
       const st = stage();
       if (!st) return;
-      if (t.matches("[data-stg-ins]")) {
-        const v = t.value;
-        t.value = "";
-        const area = $("#stg-prompt", main);
-        if (!v || !area) return;
-        area.focus();
-        area.setRangeText(v, area.selectionStart, area.selectionEnd, "end");
-        area.dispatchEvent(new Event("input", { bubbles: true }));
-        return;
-      }
+      if (t.matches("[data-stg-ins]")) return typePick(t, $("#stg-prompt", main));
       if (t.dataset.sf === "projectId") st.projectId = t.value;
       if (t.dataset.ef && (t.tagName === "SELECT" || t.type === "checkbox")) {
         const e = st.effects[Number(t.dataset.ei)];
@@ -6340,14 +6332,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       const t = e.target;
       if (t.matches("[data-ins-sel]")) {
         const a = actAt(t);
-        const v = t.value;
-        t.value = "";
-        if (!a || !v) return;
-        const area = field(a, a.kind === "agent" ? "prompt" : a.kind === "shell" ? "command" : "body");
-        area.focus();
-        area.setRangeText(v, area.selectionStart, area.selectionEnd, "end");
-        area.dispatchEvent(new Event("input", { bubbles: true }));
-        return;
+        return typePick(t, a && field(a, a.kind === "agent" ? "prompt" : a.kind === "shell" ? "command" : "body"));
       }
       main.oninput(e);
     };
