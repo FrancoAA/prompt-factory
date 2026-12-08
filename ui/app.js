@@ -295,6 +295,8 @@ const ui = {
   view: "board",
   /** The number of unreadable saved files when the user hid their banner. */
   loadProblemsSeen: 0,
+  // The Jira sync error that the user closed. A new error shows again.
+  syncErrorSeen: "",
   /** The id of the board this viewer looks at. See curBoard(). */
   board: null,
   /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
@@ -659,6 +661,9 @@ function toast(title, body = "", kind = "", { key = null, action = null } = {}) 
   // A ticket toast replaces the old toast of the same ticket.
   if (key) box.querySelectorAll(`.toast[data-key="${CSS.escape(key)}"]`).forEach((t) => t.remove());
   if (key) el.dataset.key = key;
+  // The same message again replaces the old toast, so a repeated error takes one place.
+  el.dataset.msg = `${title}\n${body}`;
+  box.querySelectorAll(".toast").forEach((t) => t.dataset.msg === el.dataset.msg && t.remove());
   box.appendChild(el);
   // Keep at most a few: drop the oldest that can go first.
   const all = [...box.children];
@@ -1335,16 +1340,19 @@ function renderShell() {
     }`
   );
 
+  // A closed banner comes back after its problem goes away and then comes back.
+  if (!snap.syncError) ui.syncErrorSeen = "";
+  if (snap.t3Online && store.get("hiddenT3", "")) store.set("hiddenT3", "");
   setHtml(
     $("#banner"),
-    (snap.syncError
-      ? errorHtml(snap.syncError, "Jira sync failed")
-      : !snap.t3Online
+    (snap.syncError && ui.syncErrorSeen !== snap.syncError
+      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The filter bar still shows Sync failed.")}</div>`
+      : !snap.t3Online && store.get("hiddenT3", "") !== t3State()
         ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
             snap.t3Installed ? "Agents cannot start. Runs that already started continue when T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
           }<div class="alert-acts">${
             snap.t3Installed && !WEB ? `<button class="btn outline sm" data-t3-start>${ic("play")}Start T3 Code</button>` : ""
-          }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div></div>`
+          }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div>${closeX("data-hide-t3", snap.t3Installed ? "Hide until T3 Code runs and stops again" : "Hide until T3 Code is installed")}</div>`
         : ""
     ) +
       loadBanner() +
@@ -1353,15 +1361,19 @@ function renderShell() {
   renderFilters();
 }
 
-/** The board's Jira statuses with no lane: they show by category, and a move does not set them. */
+/** The close button of a board banner. A closed banner comes back only when its message changes. */
+const closeX = (attr, title) => `<button class="btn ghost icon-xs alert-x" ${attr} title="${esc(title)}" aria-label="${esc(title)}">${ic("x")}</button>`;
+/** Why T3 Code is not running: "missing" or "stopped". A closed T3 banner stays closed for the same reason. */
+const t3State = () => (snap.t3Installed ? "stopped" : "missing");
 /** Saved files that did not parse: the app started without them and kept each as `<name>.bad-<time>` (store.rs). */
 function loadBanner() {
   const list = snap.loadProblems || [];
   if (!list.length || ui.loadProblemsSeen === list.length) return "";
   return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Prompt Factory could not read ${list.length === 1 ? "a saved file" : `${list.length} saved files`}</b>${list
     .map((x) => `<div>${esc(x)}</div>`)
-    .join("")}</div><button class="btn ghost icon-xs alert-x" data-hide-load title="Hide" aria-label="Hide">${ic("x")}</button></div>`;
+    .join("")}</div>${closeX("data-hide-load", "Hide until another file cannot be read")}</div>`;
 }
+/** The board's Jira statuses with no lane: they show by category, and a move does not set them. */
 function statusBanner(stats) {
   const loose = snap.connected && !stats ? unplacedStatuses(curBoard()) : [];
   // Hidden with the close button: it comes back when a status that was not hidden has no lane.
@@ -1370,7 +1382,7 @@ function statusBanner(stats) {
   const one = loose.length === 1;
   return `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>${loose.length} Jira status${one ? " has" : "es have"} no lane on this board</b>${esc(loose.slice(0, 6).join(", "))}${
     loose.length > 6 ? ", …" : ""
-  }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div><button class="btn ghost icon-xs alert-x" data-hide-statuses title="Hide until another status has no lane" aria-label="Hide until another status has no lane">${ic("x")}</button></div>`;
+  }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div>${closeX("data-hide-statuses", "Hide until another status has no lane")}</div>`;
 }
 const hiddenStatuses = (board) => {
   try {
@@ -1382,6 +1394,14 @@ const hiddenStatuses = (board) => {
 };
 $("#banner").addEventListener("click", (e) => {
   if (e.target.closest("[data-open-lanes]")) openSettings("board");
+  if (e.target.closest("[data-hide-sync]")) {
+    ui.syncErrorSeen = snap.syncError || "";
+    render();
+  }
+  if (e.target.closest("[data-hide-t3]")) {
+    store.set("hiddenT3", t3State());
+    render();
+  }
   if (e.target.closest("[data-hide-load]")) {
     // Hidden until another file cannot be read.
     ui.loadProblemsSeen = (snap.loadProblems || []).length;
