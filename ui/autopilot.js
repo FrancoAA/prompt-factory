@@ -5,11 +5,8 @@
 const apUi = { open: false };
 
 /** What each preset switches on. The other settings stay as they are. */
-const AP_PRESETS = {
-  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false, questions: "wait" },
-  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "wait" },
-  full: { title: "Full", text: "A stand-in also answers questions. You merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "standin" },
-};
+/** The presets by id, in their order, from defaults.json (`autopilotPresets`; Settings → Messages). */
+const apPresets = () => Object.fromEntries((ui.defaults?.values?.autopilotPresets || []).filter((p) => p?.id).map((p) => [p.id, p]));
 // Merges are not here: the "Merge when approved" lane step does them (Settings → Lanes).
 
 /** A lane for cards that QA failed: a lane named like "Blocked" that starts nothing. */
@@ -20,7 +17,7 @@ function apGuessLane(cfg) {
 }
 
 function apApplyPreset(cfg, name) {
-  const p = AP_PRESETS[name];
+  const p = apPresets()[name];
   const ap = cfg.autopilot;
   ap.preset = name;
   ap.pickUp = p.pickUp;
@@ -37,7 +34,7 @@ function apApplyPreset(cfg, name) {
 /** The differences from the chosen preset, in words. */
 function apChanges(cfg) {
   const ap = cfg.autopilot;
-  const p = AP_PRESETS[ap.preset] || AP_PRESETS.assist;
+  const p = apPresets()[ap.preset] || apPresets().assist || {};
   const out = [];
   if (ap.pickUp !== p.pickUp) out.push(ap.pickUp ? "starts tickets" : "starts no tickets");
   if (ap.qaFail !== p.qaFail) out.push(ap.qaFail === "lane" ? "moves cards after failed QA" : "does not move cards after failed QA");
@@ -119,7 +116,7 @@ function apDrawPanel() {
   if (st.budget > 0) meta.push(`${ic("wallet")}${st.spent == null ? "Counting the cost…" : `${fmtCost(st.spent)} of ${fmtCost(st.budget)} today`}`);
   if (st.hoursNote) meta.push(`${ic("clock")}${esc(st.hoursNote)}`);
   const pct = st.budget > 0 && st.spent != null ? Math.min(100, (st.spent / st.budget) * 100) : null;
-  const preset = `${AP_PRESETS[ap.preset]?.title || "Assist"}${apChanges(curBoard()).length ? " · changed" : ""}`;
+  const preset = `${apPresets()[ap.preset]?.title || "Assist"}${apChanges(curBoard()).length ? " · changed" : ""}`;
 
   const q = (n, x) =>
     `<button type="button" class="ap-qr ${x.reason ? "skip" : ""}" data-ap-open="${esc(x.key)}" title="${esc(x.reason || x.summary)}"><span class="n">${n}</span><span class="k">${esc(x.key)}</span><span class="t">${esc(
@@ -315,14 +312,14 @@ function showAutopilotPage(main, cfg, b, changed) {
 
   const draw = () => {
     const changes = apChanges(b);
-    const presetName = AP_PRESETS[ap.preset]?.title || "Assist";
+    const presetName = apPresets()[ap.preset]?.title || "Assist";
     const rounds = b.automation.maxRounds || 2;
     const st = snap.autopilot?.[b.id] || {};
     const agent = cfg.agents.implement;
     const agentText = esc(harnessLabel(agent) || "The default agent");
     main.innerHTML = `
       <div><h3>Autopilot</h3><p class="d">Autopilot does steps that wait for you. Each step it does goes on the card's timeline and in the Autopilot log. The Autopilot button in the top bar pauses it.</p>
-        <div class="seg ap-presets" role="radiogroup" aria-label="Preset">${Object.entries(AP_PRESETS)
+        <div class="seg ap-presets" role="radiogroup" aria-label="Preset">${Object.entries(apPresets())
           .map(([k, p]) => `<button type="button" role="radio" data-preset="${k}" class="${ap.preset === k ? "on" : ""}" aria-checked="${ap.preset === k}"><b>${p.title}</b><span>${p.text}</span></button>`)
           .join("")}</div>
         <div class="ap-custom">${ic("sliders")}${

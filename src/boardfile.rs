@@ -19,11 +19,79 @@ const VERSION: u64 = 1;
 /// A larger file is not a board file.
 pub const MAX_BYTES: usize = 1024 * 1024;
 
-/// The built-in templates: (id, file).
-const TEMPLATES: [(&str, &str); 2] = [
-    ("mrReview", include_str!("../templates/mr-review.json")),
-    ("exploratory", include_str!("../templates/exploratory-testing.json")),
-];
+/// The built-in templates. A template is a board file with a `template`
+/// object: its id, icon, name, text and the notes after the import.
+const BUILTIN_TEMPLATES: [&str; 2] = [include_str!("../templates/mr-review.json"), include_str!("../templates/exploratory-testing.json")];
+
+/// A template in the New board dialog.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateInfo {
+    pub id: String,
+    pub icon: String,
+    pub name: String,
+    pub text: String,
+    /// True for a file in the user's templates folder.
+    pub custom: bool,
+    #[serde(skip)]
+    notes: Vec<String>,
+    #[serde(skip)]
+    file: String,
+}
+
+fn template_info(text: &str, fallback_id: &str, custom: bool) -> Option<TemplateInfo> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    if v["promptFactory"].as_str() != Some(KIND) {
+        return None;
+    }
+    let t = &v["template"];
+    let s = |k: &str| t[k].as_str().unwrap_or_default().trim().to_string();
+    let id = Some(s("id")).filter(|i| !i.is_empty()).unwrap_or_else(|| fallback_id.to_string());
+    let name = Some(s("name")).filter(|n| !n.is_empty()).or_else(|| v["board"]["name"].as_str().map(str::to_string)).unwrap_or_else(|| id.clone());
+    Some(TemplateInfo {
+        icon: Some(s("icon")).filter(|i| !i.is_empty()).or_else(|| v["board"]["icon"].as_str().map(str::to_string)).unwrap_or_else(|| "kanban".into()),
+        text: s("text"),
+        notes: t["notes"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        id,
+        name,
+        custom,
+        file: text.to_string(),
+    })
+}
+
+/// The folder of the user's own templates: `<config dir>/templates`. None in tests.
+pub fn templates_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(crate::config::app_config_dir().join("templates"))
+}
+
+/// The built-in templates, then the user's (`*.json` in the templates
+/// folder). A user's template with the id of a built-in one takes its place.
+pub fn templates() -> Vec<TemplateInfo> {
+    let mut list: Vec<TemplateInfo> = BUILTIN_TEMPLATES.iter().filter_map(|t| template_info(t, "", false)).collect();
+    let mut files: Vec<std::path::PathBuf> = templates_dir()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .unwrap_or_default();
+    files.sort();
+    for path in files {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().trim_end_matches(".pfboard").to_string()).unwrap_or_default();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.len() > MAX_BYTES {
+            continue;
+        }
+        match template_info(&text, &format!("file:{stem}"), true) {
+            Some(t) => match list.iter_mut().find(|x| x.id == t.id) {
+                Some(slot) => *slot = t,
+                None => list.push(t),
+            },
+            None => crate::debug::log("templates", &format!("{} is not a board file", path.display())),
+        }
+    }
+    list
+}
 
 /// A line of the import preview. `warn`: the user must read it before they make the board.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -94,25 +162,13 @@ pub fn file_name(name: &str) -> String {
 
 /// A built-in template, ready to add.
 pub fn template(cfg: &Config, id: &str) -> Result<Imported> {
-    let (_, text) = TEMPLATES.iter().find(|(t, _)| *t == id).ok_or_else(|| anyhow!("There is no template {id}."))?;
-    let mut out = import(cfg, text)?;
-    // A template adds no actions, so it has only the hints below.
-    out.notes.retain(|n| n.warn);
-    out.notes.extend(match id {
-        "mrReview" => vec![
-            "Cards are the open merge requests that wait for your review. Change the source in Settings → Sources.".to_string(),
-            "Drag a card to Agent review to start the review. To review each new merge request by itself, set the source to put new cards in Agent review and run its steps.".to_string(),
-            "The review posts nothing. You choose the findings, then click to post them as comments on the merge request.".to_string(),
-        ],
-        "exploratory" => vec![
-            "There is no source. Add a Jira query in Settings → Sources for the tickets that are ready to test, or write test charters with New task.".to_string(),
-            "Plan writes the test cases, then Explore runs them with the browser tools. The ticket must tell where the app runs.".to_string(),
-            "The bugs make no Jira issues until you click. For a test charter (not a Jira ticket), set the Jira project of the effect in Settings → Stages.".to_string(),
-        ],
-        _ => vec![],
+    let t = templates().into_iter().find(|t| t.id == id).ok_or_else(|| anyhow!("There is no template {id}."))?;
+    let mut out = import(cfg, &t.file)?;
+    // A template with notes keeps only the warnings of the import, then its notes.
+    if !t.notes.is_empty() {
+        out.notes.retain(|n| n.warn);
+        out.notes.extend(t.notes.into_iter().map(|text| Note::new(false, text)));
     }
-    .into_iter()
-    .map(|text| Note::new(false, text)));
     Ok(out)
 }
 

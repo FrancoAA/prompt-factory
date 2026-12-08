@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use std::process::Stdio;
 use std::time::Duration;
 
-/// The log keeps this many runs.
-const KEEP: usize = 200;
 
 /// One run of a lane step or a custom action.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -194,7 +192,7 @@ pub(crate) fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, mv:
             ..Default::default()
         });
         // The oldest runs go first, but a stage result that waits for the user stays.
-        let mut extra = log.len().saturating_sub(KEEP);
+        let mut extra = log.len().saturating_sub(crate::defaults::limits().action_log_keep);
         log.retain(|r| {
             if extra > 0 && r.state != "waits" {
                 extra -= 1;
@@ -620,33 +618,29 @@ async fn webhook(a: &CustomAction, ctx: &Context) -> (&'static str, String, Stri
 }
 
 /// What the agent must know besides the user's prompt.
+/// Where the ticket's work is, for a message: label and value.
+pub(crate) fn work_list(ctx: &Context) -> Vec<Value> {
+    [("Branch", "branch"), ("Base branch", "base_branch"), ("Repository", "repository"), ("Worktree", "worktree"), ("Merge request", "mr_url")]
+        .iter()
+        .filter(|(_, k)| !ctx.get(k).is_empty())
+        .map(|(label, k)| serde_json::json!({ "label": label, "value": ctx.get(k) }))
+        .collect()
+}
+
 fn agent_message(a: &CustomAction, ctx: &Context) -> String {
-    let mut s = prompts::render(&a.prompt, &ctx.vars);
-    if !prompts::uses(&a.prompt, "ticket") && !prompts::uses(&a.prompt, "key") {
-        s.push_str(&format!("\n\nJira ticket: {} — {} ({})\n", ctx.get("key"), ctx.get("summary"), ctx.get("url")));
-    }
-    if ctx.run.is_some() {
-        s.push_str("\n## Where the ticket's work is\n");
-        for (label, k) in [
-            ("Branch", "branch"),
-            ("Base branch", "base_branch"),
-            ("Repository", "repository"),
-            ("Worktree", "worktree"),
-            ("Merge request", "mr_url"),
-        ] {
-            let v = ctx.get(k);
-            if !v.is_empty() {
-                s.push_str(&format!("- {label}: {v}\n"));
-            }
-        }
-        s.push_str("Work in that worktree (or on that branch) when the task is about the code.\n");
-    }
-    s.push_str(&prompts::answers_block(&ctx.answers));
-    if a.readiness {
-        s.push_str(prompts::READINESS);
-    }
-    s.push_str("\n## Report\nWhen you finish, return what you did and the result in `summary`.\n");
-    s
+    crate::templates::render(
+        "action",
+        serde_json::json!({
+            "prompt": prompts::render(&a.prompt, &ctx.vars).trim(),
+            "prompt_names_ticket": prompts::uses(&a.prompt, "ticket") || prompts::uses(&a.prompt, "key"),
+            "key": ctx.get("key"),
+            "summary": ctx.get("summary"),
+            "url": ctx.get("url"),
+            "work": if ctx.run.is_some() { work_list(ctx) } else { vec![] },
+            "answers": prompts::answers_block(&ctx.answers).trim(),
+            "readiness": a.readiness,
+        }),
+    )
 }
 
 async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {

@@ -7,6 +7,7 @@ mod boardfile;
 mod boarddraft;
 mod config;
 mod debug;
+mod defaults;
 mod engine;
 mod files;
 mod gitlab;
@@ -20,6 +21,7 @@ mod stats;
 mod store;
 mod tasks;
 mod t3;
+mod templates;
 mod themes;
 mod web;
 
@@ -322,6 +324,45 @@ commands! {
         snap(&sh, engine::forward_comment(&sh, &key, &author, &text).await)
     }
 
+    /// Settings → Messages: the message templates, with the user's changes.
+    sync fn list_templates() -> Vec<templates::Info> {
+        Ok(templates::list())
+    }
+
+    /// Saves a message template. A text equal to the default removes the change.
+    sync fn save_template(id: String, text: String) -> Vec<templates::Info> {
+        templates::save(&id, &text).map_err(err)?;
+        Ok(templates::list())
+    }
+
+    sync fn reset_template(id: String) -> Vec<templates::Info> {
+        templates::reset(&id).map_err(err)?;
+        Ok(templates::list())
+    }
+
+    /// Settings → Messages: the default settings (defaults.json).
+    sync fn app_defaults() -> defaults::Info {
+        Ok(defaults::info())
+    }
+
+    sync fn save_defaults(text: String) -> defaults::Info {
+        defaults::save(&text).map_err(err)?;
+        Ok(defaults::info())
+    }
+
+    sync fn reset_defaults() -> defaults::Info {
+        defaults::reset().map_err(err)?;
+        Ok(defaults::info())
+    }
+
+    /// The folder with the user's changed messages and defaults. It is made
+    /// when it does not exist, so the window can open it.
+    sync fn custom_folder() -> String {
+        let dir = templates::folder();
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        Ok(config::app_config_dir().display().to_string())
+    }
+
     /// The default templates and the placeholders, for Settings → Prompts.
     sync fn prompt_defaults() -> PromptDefaults {
         Ok(PromptDefaults {
@@ -362,8 +403,9 @@ commands! {
                 own_worktree_from: "",
             };
             let full = prompts::qa_prompt(&ctx, &template);
-            let body = full.strip_suffix(prompts::QA_REPORT).unwrap_or(&full).to_string();
-            return Ok(PromptPreview { body, fixed: prompts::QA_REPORT.trim().to_string() });
+            let report = prompts::qa_report();
+            let body = full.strip_suffix(report.as_str()).unwrap_or(&full).trim_end().to_string() + "\n";
+            return Ok(PromptPreview { body, fixed: report.trim().to_string() });
         }
         Ok(PromptPreview {
             body: prompts::implement_brief(&ticket, &comments, &template),
@@ -457,6 +499,11 @@ commands! {
     }
 
     /// A built-in template, as `board_import` gives it.
+    /// The board templates for the New board dialog: built-in and the user's.
+    sync fn board_templates() -> Vec<boardfile::TemplateInfo> {
+        Ok(boardfile::templates())
+    }
+
     sync fn board_template(&sh, id: String) -> boardfile::Imported {
         boardfile::template(&sh.config(), &id).map_err(err)
     }

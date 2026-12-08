@@ -1,6 +1,7 @@
 //! Messages sent to the agents, and the JSON shapes they must return.
 
 use crate::jira::{Comment, Ticket};
+use crate::templates::render as fill;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -50,28 +51,29 @@ impl Finding {
     }
 }
 
-/// The findings as a numbered list with their proof, for an agent.
-fn numbered(findings: &[Finding], with_reply: bool) -> String {
-    let mut s = String::new();
-    for (i, f) in findings.iter().enumerate() {
-        s.push_str(&format!("{}. {}\n", i + 1, f.text));
-        if !f.requirement.is_empty() {
-            s.push_str(&format!("   Ticket requirement: {}\n", f.requirement));
-        }
-        if !f.evidence.is_empty() {
-            s.push_str(&format!("   Evidence: {}\n", f.evidence));
-        }
-        if with_reply && !f.dismissed.is_empty() {
-            s.push_str(&format!(
-                "   The user dismissed this finding: {}. Do not report it again.\n",
-                f.dismissed.trim_end_matches('.')
-            ));
-        } else if with_reply && !f.reply.is_empty() {
-            s.push_str(&format!("   Developer: {}\n", f.reply));
-        }
-    }
-    s
+/// A finding as the templates see it.
+fn finding_json(f: &Finding) -> Value {
+    json!({
+        "text": f.text,
+        "severity": f.severity,
+        "requirement": f.requirement,
+        "evidence": f.evidence,
+        "repeat_of": f.repeat_of,
+        "reply": f.reply,
+        "dismissed": f.dismissed.trim_end_matches('.'),
+    })
 }
+
+fn findings_json(list: &[Finding]) -> Vec<Value> {
+    list.iter().map(finding_json).collect()
+}
+
+/// The findings as a numbered list with their proof, for an agent.
+#[cfg(test)]
+fn numbered(findings: &[Finding], with_reply: bool) -> String {
+    fill("findings-list", json!({ "items": findings_json(findings), "with_reply": with_reply }))
+}
+
 
 /// A JSON schema object with these properties, in this order. All of them
 /// are required, and the agent can give no other property.
@@ -214,15 +216,7 @@ pub fn harnesses_schema() -> Value {
 /// Asks a local agent to read the harnesses of a linked environment. The
 /// T3 CLI cannot list them; T3's `orchestrator_capabilities` tool can.
 pub fn harnesses_scout(env_id: &str, env_label: &str) -> String {
-    format!(
-        "Call the T3 Code tool `orchestrator_capabilities` with `environmentId: \"{env_id}\"` (the linked environment \"{env_label}\"). \
-Do nothing else: do not start threads, do not read or change files.\n\n\
-Return every provider instance that it lists, enabled and disabled, in the output schema. Copy the ids exactly. \
-Set `enabled` to false when the instance is disabled (for example a constraint says so). \
-For each model, give every option with select values (such as effort or reasoning effort), with each allowed value and its default. \
-Leave out options that are not a choice of values. \
-If the tool fails or the environment cannot be reached, return an empty `providers` list and the error in `error`."
-    )
+    fill("harnesses-scout", json!({ "env_id": env_id, "env_label": env_label }))
 }
 
 /// Where a coordinator sends the work, and with which agent.
@@ -233,23 +227,6 @@ pub struct Remote<'a> {
     /// Title of the thread there.
     pub title: &'a str,
     pub harness: &'a crate::config::Harness,
-}
-
-/// The `modelSelection` line for the coordinator. An empty harness means
-/// "use that machine's default", so the coordinator leaves the field out.
-fn model_selection(h: &crate::config::Harness) -> String {
-    if h.provider.trim().is_empty() {
-        return "leave `modelSelection` out, so the environment uses its default harness and model".into();
-    }
-    let no_model = if h.model.trim().is_empty() {
-        ". If T3 Code needs a `model`, use that instance's default model from `orchestrator_capabilities`"
-    } else {
-        ""
-    };
-    format!(
-        "{}{no_model}. If the environment rejects it, start again without `modelSelection`, and say so in `summary`",
-        model_selection_json(h)
-    )
 }
 
 fn model_selection_json(h: &crate::config::Harness) -> String {
@@ -266,28 +243,36 @@ fn model_selection_json(h: &crate::config::Harness) -> String {
     v.to_string()
 }
 
-const COORDINATOR_WAIT: &str = "\
-3. Wait with `t3_thread_wait` (environmentId, threadId, `untilOutput: true`, `timeoutMs: 600000`). When it times out, call it again. \
-Keep waiting until the run there ends. Do not end your turn while it still works.\n\
-4. When it ends:\n\
-   - If it returned its output, copy every field into your report without changes.\n\
-   - If it waits for an answer (check `t3_pending_request` with action \"list\" and \"read\" there), report `needs_input` (or, for QA, `fail`) with that question word for word.\n\
-   - If its run failed, report it the same way and give the error.\n\
-   Always fill `remote_project_id`, `remote_thread_id` and `remote_thread_link` (the `link` that `t3_thread_launch` returned).\n\
-5. Read the thread there with `t3_thread_read` (environmentId, threadId). Copy each item of its `pullRequests` (url, repository, number, state) into `remote_merge_requests`. \
-Use an empty list when it has none. Do not open or change merge requests.\n\n\
-## Later messages\n\
-I can send you more messages about this ticket (answers, QA findings, other requests). Give each one to the same thread there: \
-if that thread waits on a pending request, answer it with `t3_pending_request` action \"respond\"; else send it with `t3_thread_send` \
-(environmentId, threadId, the message, and the output schema that my message gives, or else the one below). Then do steps 3 and 4 again.\n";
+/// The agent that a coordinator starts in a linked environment.
+#[derive(Clone, Copy)]
+enum Coordinated {
+    Developer,
+    Qa,
+    Action,
+}
 
-/// The project part of "match the repositories against …". A local task has no project.
-fn match_on(project_key: &str, project_name: &str) -> String {
-    if project_key.is_empty() {
-        String::new()
-    } else {
-        format!("the Jira project ({project_key}, \"{project_name}\"), ")
+/// The first message for a coordinator: the agent works in a linked environment.
+/// `extra`: the values of this kind (project, branches).
+fn coordinator_message(r: &Remote, kind: Coordinated, extra: Value, schema: &Value, message: &str) -> String {
+    let h = r.harness;
+    let mut ctx = json!({
+        "kind": match kind { Coordinated::Developer => "developer", Coordinated::Qa => "qa", Coordinated::Action => "action" },
+        "key": r.key,
+        "env_id": r.env_id,
+        "env_label": r.env_label,
+        "title": r.title,
+        "harness": {
+            "provider": h.provider.trim(),
+            "model": h.model.trim(),
+            "selection": if h.provider.trim().is_empty() { String::new() } else { model_selection_json(h) },
+        },
+        "schema": serde_json::to_string_pretty(schema).unwrap_or_default(),
+        "message": message.trim(),
+    });
+    if let (Some(c), Value::Object(e)) = (ctx.as_object_mut(), extra) {
+        c.extend(e);
     }
+    fill("coordinator", ctx)
 }
 
 /// First message for a coordinator that runs the developer agent in a linked environment.
@@ -298,52 +283,8 @@ pub fn remote_implement(
     branch: &str,
     message: &str,
 ) -> String {
-    let step1 = format!(
-        "Find the repository there: call `t3_project_list` with the environmentId. Match the projects against {}\
-the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.",
-        match_on(project_key, project_name)
-    );
-    let workspace = format!(
-        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"branch\": \"{branch}\", \"baseRef\": <the default branch, as origin/<name> when the repository has a remote>, \"startFromOrigin\": true}}`. \
-If the branch exists, add -2, -3 and so on, and use the new name in the message too.\n"
-    );
-    coordinator_message(r, Coordinated::Developer, &step1, "the project", &workspace, &implement_schema(), message)
-}
-
-/// The agent that a coordinator starts in a linked environment.
-enum Coordinated {
-    Developer,
-    Qa,
-    Action,
-}
-
-/// The first message for a coordinator: the agent works in a linked environment.
-/// `step1` finds the project, `project` is the `projectId` text, and
-/// `workspace` is the `workspaceStrategy` line (or empty).
-fn coordinator_message(r: &Remote, kind: Coordinated, step1: &str, project: &str, workspace: &str, schema: &Value, message: &str) -> String {
-    let (env, label, title) = (r.env_id, r.env_label, r.title);
-    let (task, agent) = match kind {
-        Coordinated::Developer => (format!("The work on ticket {} happens", r.key), "developer agent"),
-        Coordinated::Qa => (format!("QA for ticket {} happens", r.key), "QA agent"),
-        Coordinated::Action => (format!("A task for ticket {} runs", r.key), "agent"),
-    };
-    format!(
-        "You are a coordinator. {task} on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
-Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
-## Steps\n\
-1. {step1}\n\
-2. Start the {agent} there with `t3_thread_launch`:\n\
-   - `environmentId`: \"{env}\", `projectId`: {project}, `title`: \"{title}\"\n\
-   - `modelSelection`: {model}.\n\
-   - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
-{workspace}- `outputSchema`: the schema below. `message`: the text between the lines below.\n\
-{COORDINATOR_WAIT}\n\
-## Output schema for the {agent}\n```json\n{schema}\n```\n\n\
-## Message for the {agent}\n-----\n{message}\n-----\n",
-        model = model_selection(r.harness),
-        schema = serde_json::to_string_pretty(schema).unwrap_or_default(),
-        message = message.trim(),
-    )
+    let extra = json!({ "project_key": project_key, "project_name": project_name, "branch": branch });
+    coordinator_message(r, Coordinated::Developer, extra, &implement_schema(), message)
 }
 
 /// First message for a coordinator that runs the QA agent in a linked environment.
@@ -354,11 +295,8 @@ pub fn remote_qa(
     qa_branch: &str,
     message: &str,
 ) -> String {
-    let step1 = format!("The repository there is the T3 project `{project_id}`.");
-    let workspace = format!(
-        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"baseRef\": \"{impl_branch}\", \"branch\": \"{qa_branch}\", \"startFromOrigin\": false}}`\n"
-    );
-    coordinator_message(r, Coordinated::Qa, &step1, &format!("\"{project_id}\""), &workspace, &qa_schema(), message)
+    let extra = json!({ "project_id": project_id, "impl_branch": impl_branch, "qa_branch": qa_branch });
+    coordinator_message(r, Coordinated::Qa, extra, &qa_schema(), message)
 }
 
 /// What an agent of a custom action returns.
@@ -382,127 +320,86 @@ pub fn action_schema(readiness: bool) -> Value {
     ])
 }
 
-/// Added to an agent action's message when the action is a readiness check.
-pub const READINESS: &str = "\n## Readiness\n\
-Also decide if a developer agent can implement this ticket now, with the information in the ticket, its comments and the code. \
-Set `ready` to true when it can. Else set `ready` to false and list in `missing` each question or piece of information that the reporter must give. \
-Make each item one short question that the reporter can answer. Do not list work that the developer agent can do itself (for example, finding the code).\n\n\
-First check if the code on the default branch already does what the ticket asks. A bug can be fixed by a later commit, or a feature can exist already. \
-If so, set `already_done` to true, `ready` to false and `missing` to empty. In `summary`, give the evidence: the commit, or the file and line. \
-Do not suggest work only to prove it, for example a test that only shows that the code works. Else set `already_done` to false.\n";
-
 /// The user's answers to the questions of an earlier readiness check.
 pub fn answers_block(answers: &[(String, String)]) -> String {
-    if answers.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from("\n## Answers from the user\nAn earlier check asked these questions, and the user answered them. Use the answers. Do not ask these questions again.\n");
-    for (q, a) in answers {
-        s.push_str(&format!("- Question: {q}\n  Answer: {}\n", truncate(a.trim(), 4_000).replace('\n', "\n  ")));
-    }
-    s
+    let max = crate::defaults::limits().answer_chars;
+    let list: Vec<Value> = answers
+        .iter()
+        .map(|(q, a)| json!({ "question": q, "answer": truncate(a.trim(), max).replace('\n', "\n  ") }))
+        .collect();
+    fill("answers", json!({ "answers": list }))
 }
 
 /// The results of earlier agent actions (for example a triage), for the
 /// implementation prompt: (action name, date, result).
 pub fn earlier_findings(list: &[(String, String, String)]) -> String {
-    if list.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from("\n## Earlier findings\nOther agents looked at this ticket before you. Use their results, but check them in the code.\n");
-    for (name, date, detail) in list {
-        s.push_str(&format!("\n### {name} ({date})\n{}\n", truncate(detail.trim(), 6_000)));
-    }
-    s
+    let max = crate::defaults::limits().earlier_finding_chars;
+    let items: Vec<Value> = list
+        .iter()
+        .map(|(name, date, detail)| json!({ "name": name, "date": date, "detail": truncate(detail.trim(), max) }))
+        .collect();
+    fill("earlier-findings", json!({ "items": items }))
 }
 
 /// First message for a coordinator that runs a custom action's agent in a linked environment.
 pub fn remote_action(r: &Remote, project_id: &str, message: &str, schema: &Value) -> String {
-    let step1 = if project_id.is_empty() {
-        "Find the repository there: call `t3_project_list` with the environmentId and match it against the ticket in the message below. \
-If no project is a clear match, use the first one and say so in `summary`."
-            .to_string()
-    } else {
-        format!("The repository there is the T3 project `{project_id}`.")
-    };
-    coordinator_message(r, Coordinated::Action, &step1, "the project", "", schema, message)
+    coordinator_message(r, Coordinated::Action, json!({ "project_id": project_id }), schema, message)
 }
 
 /// Asks the implementation agent to push its branch so the app can open the MR.
 /// `qa`: Some(true) after a QA pass, Some(false) before QA (a draft), None on a board with no QA step.
 pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa: Option<bool>) -> String {
-    let place = if repo.is_empty() {
-        String::new()
-    } else {
-        format!(" The repository is `{repo}`.")
-    };
-    // Before QA (a draft merge request), do not say that QA passed: the
-    // agent copies it into its next summary, and QA reads that summary.
-    let why = match qa {
-        Some(true) => format!("QA passed for {key}."),
-        Some(false) => format!("Prompt Factory opens a draft merge request for {key} before QA."),
-        None => format!("Prompt Factory opens a merge request for {key}."),
-    };
-    let ask = format!(
-        "{why}{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
-Do not open a merge request; Prompt Factory opens it. Do not change the code. \
-Report `pushed` with the output of `git remote get-url origin` and the branch, or `failed` with the error."
-    );
-    if remote {
-        format!(
-            "Send this message to the developer thread there with the output schema below, wait for it, and copy its output into your report.\n\n\
-Output schema:\n```json\n{}\n```\n\nMessage:\n-----\n{ask}\n-----\n",
-            serde_json::to_string_pretty(&push_schema()).unwrap_or_default()
-        )
-    } else {
-        ask
-    }
+    // Before QA (a draft merge request), the default does not say that QA
+    // passed: the agent copies it into its next summary, and QA reads that summary.
+    fill(
+        "push",
+        json!({
+            "key": key,
+            "branch": branch,
+            "repository": repo,
+            "remote": remote,
+            "qa": match qa { Some(true) => "passed", Some(false) => "draft", None => "" },
+            "schema": serde_json::to_string_pretty(&push_schema()).unwrap_or_default(),
+        }),
+    )
+}
+
+/// The parts of a message, with one blank line between them. Empty parts are left out.
+pub fn join(parts: &[String]) -> String {
+    let parts: Vec<&str> = parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    format!("{}\n", parts.join("\n\n"))
+}
+
+/// The newest comments as the templates see them: author, date (day) and body on one line.
+fn comments_json(comments: &[Comment]) -> Vec<Value> {
+    let max = crate::defaults::limits().comment_chars;
+    comments
+        .iter()
+        .map(|c| {
+            json!({
+                "author": c.author,
+                "date": c.created.get(..10).unwrap_or(&c.created),
+                "body": truncate(&c.body.replace('\n', " "), max),
+            })
+        })
+        .collect()
 }
 
 fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
-    let mut s = String::new();
-    if t.local {
-        s.push_str(&format!("Task: {} - {}\n", t.key, t.summary));
-        s.push_str("A local task: it is in Prompt Factory only, not in Jira.\n");
-    } else {
-        s.push_str(&format!("Jira ticket: {} - {}\n", t.key, t.summary));
-        s.push_str(&format!("Link: {}\n", t.url));
-    }
-    let mut meta = vec![];
-    if !t.issue_type.is_empty() {
-        meta.push(format!("Type: {}", t.issue_type));
-    }
-    if !t.priority.is_empty() {
-        meta.push(format!("Priority: {}", t.priority));
-    }
-    if !t.project_name.is_empty() && !t.local {
-        meta.push(format!("Project: {}", t.project_name));
-    }
-    if !meta.is_empty() {
-        s.push_str(&meta.join(" · "));
-        s.push('\n');
-    }
-    s.push_str("\n## Description\n");
-    let desc = t.description.trim();
-    if desc.is_empty() {
-        s.push_str("(No description. Use the title and the code to decide what to do.)\n");
-    } else {
-        s.push_str(&truncate(desc, 12_000));
-        s.push('\n');
-    }
-    if !comments.is_empty() {
-        s.push_str("\n## Recent comments\n");
-        for c in comments {
-            let date = c.created.get(..10).unwrap_or(&c.created);
-            s.push_str(&format!(
-                "- {} ({}): {}\n",
-                c.author,
-                date,
-                truncate(&c.body.replace('\n', " "), 1_500)
-            ));
-        }
-    }
-    s
+    fill(
+        "ticket",
+        json!({
+            "key": t.key,
+            "summary": t.summary,
+            "url": t.url,
+            "local": t.local,
+            "type": t.issue_type,
+            "priority": t.priority,
+            "project": t.project_name,
+            "description": truncate(t.description.trim(), crate::defaults::limits().description_chars),
+            "comments": comments_json(comments),
+        }),
+    )
 }
 
 // ---------------------------------------------------------------- templates
@@ -627,12 +524,9 @@ fn pick(template: &str, default: &'static str) -> String {
 }
 
 pub(crate) fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str, String)> {
-    let comment_lines = comments
+    let comment_lines = comments_json(comments)
         .iter()
-        .map(|c| {
-            let date = c.created.get(..10).unwrap_or(&c.created);
-            format!("- {} ({}): {}", c.author, date, truncate(&c.body.replace('\n', " "), 1_500))
-        })
+        .map(|c| format!("- {} ({}): {}", c["author"].as_str().unwrap_or_default(), c["date"].as_str().unwrap_or_default(), c["body"].as_str().unwrap_or_default()))
         .collect::<Vec<_>>()
         .join("\n");
     vec![
@@ -645,7 +539,7 @@ pub(crate) fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str
         ("project", t.project_name.clone()),
         ("labels", t.labels.join(", ")),
         ("components", t.components.join(", ")),
-        ("description", truncate(t.description.trim(), 12_000)),
+        ("description", truncate(t.description.trim(), crate::defaults::limits().description_chars)),
         ("comments", if comment_lines.is_empty() { "(No comments.)".into() } else { comment_lines }),
     ]
 }
@@ -663,31 +557,9 @@ pub fn implement_brief(t: &Ticket, comments: &[Comment], template: &str) -> Stri
     s
 }
 
-/// The commit rule for the implementation agent. Without attribution, it
-/// also forbids credit lines, in this turn and in the later fix turns.
-fn commit_rule(key: &str, attribution: bool) -> String {
-    let mut s = format!(
-        "- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n\
-- Commit tests together with the code change that they test. Do not make a branch that has only tests, unless the ticket asks only for tests.\n\
-- If the code already does what the ticket asks (for example, another commit fixed it), commit nothing, not even a test that proves it. \
-Report `no_change`, and put the evidence in `summary`: the commit, or the file and line. The user decides what to do next.\n"
-    );
-    if !attribution {
-        s.push_str("- Do not add attribution to commit messages or pull request text: no `Co-Authored-By` trailers, no \"Generated with\" lines and no agent or tool names. This rule also applies to all later commits in this thread.\n");
-    }
-    s
-}
-
 /// Rules when the user chose the T3 project: T3 already made the worktree.
 pub fn workflow_in_project(key: &str, branch: &str, attribution: bool) -> String {
-    format!(
-        "\n## Branch, commits and report\n\
-- You are in a new git worktree on branch `{branch}`. Make all changes on this branch.\n\
-{}\n\
-Report `done` when the work is committed, `no_change` when nothing needs a change, or `needs_input` with your question. \
-Fill `repository`, `worktree`, `branch` and `base_branch` in the report.\n",
-        commit_rule(key, attribution)
-    )
+    fill("implement-in-project", json!({ "key": key, "branch": branch, "attribution": attribution }))
 }
 
 /// Rules when the agent must find the repository itself.
@@ -698,22 +570,9 @@ pub fn workflow_find_repo(
     branch: &str,
     attribution: bool,
 ) -> String {
-    let match_on = match_on(project_key, project_name);
-    format!(
-        "\n## Find the repository\n\
-You start in an empty scratch folder. The ticket does not say which repository it belongs to, so find it:\n\
-1. Call `t3_project_list` to see the repositories in T3 Code. Look at their names, README files, git remotes and code.\n\
-2. Match them against {match_on}the words in the ticket, and any code, files or services the ticket names.\n\
-3. If no repository is a clear match, do not guess. Report `needs_input` and name your best candidates in the question.\n\n\
-## Branch, commits and report\n\
-- Do not change the repository's main checkout. Make a new git worktree inside your scratch folder, on a new branch `{branch}`:\n\
-  `git -C <repo> fetch --quiet` (only if it has a remote), then `git -C <repo> worktree add <scratch folder>/<repo name> -b {branch} <base>`.\n\
-  Use the default branch as `<base>` (for example `origin/main` when there is a remote, else `main`). If the branch exists, add `-2`, `-3` and so on.\n\
-- Make all changes in that worktree.\n\
-{}\n\
-Report `done` when the work is committed, `no_change` when nothing needs a change, or `needs_input` with your question. \
-Always fill `repository`, `worktree`, `branch` and `base_branch` once you know them.\n",
-        commit_rule(key, attribution)
+    fill(
+        "implement-find-repo",
+        json!({ "key": key, "branch": branch, "attribution": attribution, "project_key": project_key, "project_name": project_name }),
     )
 }
 
@@ -734,79 +593,32 @@ pub struct QaContext<'a> {
 
 /// Where the QA agent finds the change: the `{{implementation}}` value.
 fn implementation_block(c: &QaContext) -> String {
-    let (branch, base) = (c.impl_branch, c.base_branch);
-    let mut s = String::new();
-    if c.own_worktree_from.is_empty() {
-        s.push_str(&format!(
-            "- Branch: `{branch}`, made from `{base}`. Your worktree is a new branch made from it, so you have all of its commits.\n"
-        ));
-    } else {
-        let repo = c.own_worktree_from;
-        s.push_str(&format!(
-            "- Repository: `{repo}`. Branch: `{branch}`, made from `{base}`.\n\
-- You start in an empty scratch folder. Check out the branch in a detached worktree there:\n\
-  `git -C {repo} worktree add --detach <scratch folder>/review {branch}`. Do all checks in that worktree.\n\
-- When you finish, remove it: `git -C {repo} worktree remove --force <scratch folder>/review`.\n"
-        ));
-    }
-    s.push_str(&format!(
-        "- See the change with `git log {base}..HEAD` and `git diff {base}...HEAD`.\n"
-    ));
-    if !c.impl_worktree.is_empty() {
-        s.push_str(&format!(
-            "- The implementation worktree is `{}`. Look there only if you think work was not committed.\n",
-            c.impl_worktree
-        ));
-    }
-    if !c.impl_summary.trim().is_empty() {
-        s.push_str(&format!(
-            "- The developer's summary: {}\n",
-            c.impl_summary.trim()
-        ));
-    }
-    s
+    fill(
+        "qa-implementation",
+        json!({
+            "branch": c.impl_branch,
+            "base_branch": c.base_branch,
+            "repository": c.own_worktree_from,
+            "worktree": c.impl_worktree,
+            "developer_summary": c.impl_summary.trim(),
+        }),
+    )
 }
 
 /// The `{{previous_findings}}` value: empty in round 1. From round 2 it
 /// narrows the review to the last findings and the new commits, so QA does
 /// not start a full review again and find new things every round.
 fn previous_findings_block(c: &QaContext) -> String {
-    if c.round <= 1 || c.previous_findings.is_empty() {
-        return String::new();
-    }
-    let since = if c.last_reviewed.is_empty() {
-        "The commits since the last round".to_string()
-    } else {
-        format!("The new commits (`git diff {}..HEAD`)", c.last_reviewed)
-    };
-    let code = if c.last_reviewed.is_empty() {
-        "code that did not change since the last round".to_string()
-    } else {
-        format!("code that did not change since `{}`", c.last_reviewed)
-    };
-    format!(
-        "## This is QA round {round}\n\
-The last round found these problems. The developer's reply, or the user's decision, is under each one.\n\
-{list}\n\
-Do not do a full review again. In this round, these two checks replace the full list of checks below. Do them in this order:\n\
-1. Each finding above that the user did not dismiss. Is it fixed? Accept a \"won't fix\" reason, unless you have new evidence that the ticket needs the change. Then report the finding again with that evidence.\n\
-2. {since}: do they break anything?\n\
-A new blocker in {code} is allowed only for a crash, a freeze, data loss or a security hole. Report anything else that you see there as minor.\n\
-For each finding, set `repeat_of` to the number above that it repeats, or 0 for a new one.\n",
-        round = c.round,
-        list = numbered(c.previous_findings, true),
+    fill(
+        "qa-previous-findings",
+        json!({ "round": c.round, "findings": findings_json(c.previous_findings), "last_reviewed": c.last_reviewed }),
     )
 }
 
 /// The rules the workflow needs. The app adds them after the QA template.
-pub const QA_REPORT: &str = "\n## Report\n\
-Do not change the code and do not commit. Only check and report.\n\n\
-A finding is a blocker only when one of these is true, and you can show the evidence:\n\
-- A requirement or acceptance criterion of the ticket is not met.\n\
-- The change causes a bug or a regression.\n\
-- The tests fail.\n\
-Everything else is minor: style, naming, edge cases that the ticket does not ask for, problems that were there before the change, tests that would be nice to have, and work that needs something outside the repository (data, access, another team). Minor findings do not send the work back.\n\n\
-Report `pass` when there is no blocker. Write each finding as one concrete sentence that the developer can act on, with its evidence. Set `reviewed_commit` to the SHA of the branch head that you reviewed.\n";
+pub fn qa_report() -> String {
+    fill("qa-report", json!({}))
+}
 
 /// The QA message: the template, then the fixed report rules. The parts the
 /// QA agent cannot work without (the ticket, where the change is, the last
@@ -837,7 +649,8 @@ pub fn qa_prompt(c: &QaContext, template: &str) -> String {
         s.push('\n');
         s.push_str(&previous);
     }
-    s.push_str(QA_REPORT);
+    s.push('\n');
+    s.push_str(&qa_report());
     s
 }
 
@@ -849,128 +662,68 @@ pub fn findings_message(
     summary: &str,
     push: bool,
 ) -> String {
-    let mut s = format!("QA checked {key} and found problems (round {round}).\n");
-    if !summary.trim().is_empty() {
-        s.push_str(&format!("QA summary: {}\n", summary.trim()));
-    }
-    s.push('\n');
-    s.push_str(&numbered(findings, false));
-    s.push_str(&format!(
-        "\nFor each finding, do one of these:\n\
-- Fix it.\n\
-- If it is outside the ticket, not possible from the repository, or not true, do not change the code for it. Reply `wont_fix` with the reason. QA and the user read your reason.\n\n\
-Run the tests, then commit the fixes on branch `{branch}`.{push} Report `done` with one reply for each finding in `replies`, or `needs_input` with your question.\n",
-        push = if push { " Then push the branch: its merge request is open. If the remote branch has commits that you do not have (for example, a rebase in GitLab), run `git pull --rebase` first, then push." } else { "" }
-    ));
-    s
+    fill(
+        "findings",
+        json!({ "key": key, "round": round, "branch": branch, "findings": findings_json(findings), "summary": summary.trim(), "push": push }),
+    )
 }
 
 /// Asks the developer agent to fix a failed merge request pipeline.
 pub fn fix_pipeline_message(key: &str, mr: &crate::gitlab::MergeRequest, branch: &str, jobs: &[crate::gitlab::FailedJob]) -> String {
-    let mut s = format!(
-        "The pipeline of merge request !{iid} for {key} failed ({url}). The branch is `{branch}`.\n",
-        iid = mr.iid,
-        url = if mr.pipeline_url.is_empty() { &mr.web_url } else { &mr.pipeline_url },
-    );
-    if jobs.is_empty() {
-        s.push_str("Prompt Factory could not read the failed jobs. Find them in GitLab, or run the project's checks (lint, types, tests, build) to find the failure.\n");
-    } else {
-        s.push_str("\n## Failed jobs\n");
-        for j in jobs {
-            s.push_str(&format!("- {} (stage {}): {}\n", j.name, j.stage, j.web_url));
-            if !j.log.trim().is_empty() {
-                s.push_str(&format!("  The end of its log:\n```\n{}\n```\n", j.log.trim()));
-            }
-        }
-    }
-    s.push_str(&format!(
-        "\nFind the cause and fix it on branch `{branch}`. Change only what makes the pipeline fail. \
-If a job fails for a cause outside the code (the runner, the network, a service that was down), do not change the code: report `done` and say so in `summary`.\n\
-Run the same checks on your machine. Commit the fix, then push the branch. If the remote branch has commits that you do not have, run `git pull --rebase` first. \
-Report `done` with a short summary, or `needs_input` with your question. Leave `replies` empty.\n"
-    ));
-    s
+    let jobs: Vec<Value> = jobs
+        .iter()
+        .map(|j| json!({ "name": j.name, "stage": j.stage, "url": j.web_url, "log": j.log.trim() }))
+        .collect();
+    fill(
+        "fix-pipeline",
+        json!({
+            "key": key,
+            "iid": mr.iid,
+            "url": if mr.pipeline_url.is_empty() { &mr.web_url } else { &mr.pipeline_url },
+            "branch": branch,
+            "jobs": jobs,
+        }),
+    )
 }
 
 /// Asks the developer agent to fix the merge conflicts of its merge request.
 pub fn fix_conflicts_message(key: &str, mr: &crate::gitlab::MergeRequest, branch: &str) -> String {
-    let target = &mr.target_branch;
-    format!(
-        "Merge request !{iid} for {key} ({url}) has merge conflicts with `{target}`. The branch is `{branch}`.\n\n\
-1. Run `git fetch origin`, then `git rebase origin/{target}` on branch `{branch}`.\n\
-2. Resolve each conflict so that the change on `{target}` and the change for this ticket both work. Do not drop a change from either side, unless the other side clearly replaces it.\n\
-3. Run the tests.\n\
-4. Push with `git push --force-with-lease`.\n\n\
-If a conflict needs a decision that the code and the ticket do not answer, run `git rebase --abort` and report `needs_input` with your question. \
-Report `done` with a short summary of how you resolved the conflicts. Leave `replies` empty.\n",
-        iid = mr.iid,
-        url = mr.web_url,
+    fill(
+        "fix-conflicts",
+        json!({ "key": key, "iid": mr.iid, "url": mr.web_url, "branch": branch, "target": mr.target_branch }),
     )
 }
 
 /// The message for the finding reviewer: a cheap check of each QA blocker
 /// against the ticket before it goes back to the developer.
 pub fn review_message(t: &Ticket, round: u32, qa_summary: &str, findings: &[Finding], previous: &[Finding]) -> String {
-    let mut s = String::from(
-        "You review the findings of a QA agent before they go back to the developer. \
-You do not have the code: judge from the ticket and the evidence only. \
-Each round of fixes costs a lot, so send back only what the ticket needs.\n\n",
-    );
-    s.push_str(&ticket_block(t, &[]));
-    s.push_str(&format!("\n## QA round {round}\n"));
-    if !qa_summary.trim().is_empty() {
-        s.push_str(&format!("QA summary: {}\n", qa_summary.trim()));
-    }
-    if previous.iter().any(|f| !f.reply.is_empty()) {
-        s.push_str("\nThe last round's findings and the developer's replies:\n");
-        s.push_str(&numbered(previous, true));
-    }
-    s.push_str("\n## Findings to decide\n");
-    for (i, f) in findings.iter().enumerate() {
-        s.push_str(&numbered(std::slice::from_ref(f), false).replacen("1.", &format!("{}.", i + 1), 1));
-        if round > 1 {
-            s.push_str(&match f.repeat_of {
-                0 => "   New in this round.\n".to_string(),
-                n => format!("   Repeats finding {n} of the last round.\n"),
-            });
-        }
-    }
-    s.push_str(
-        "\nFor each finding, decide:\n\
-- send: the ticket needs it (a requirement is not met, the change broke something, or the tests fail), and the evidence supports it.\n\
-- note: it is true, but the ticket does not need it (an edge case outside the ticket, polish, a problem that was there before, work that needs something outside the repository). The user sees it; the developer does not get it.\n\
-- drop: the evidence does not support it, it asks for something that is not possible, or the developer gave a valid reason before and QA brings no new evidence.\n\
-When you are not sure, choose send. Do not use tools. Answer only with the decisions.\n",
-    );
-    s
+    fill(
+        "finding-review",
+        json!({
+            "ticket": ticket_block(t, &[]),
+            "round": round,
+            "qa_summary": qa_summary.trim(),
+            "findings": findings_json(findings),
+            "previous": findings_json(previous),
+            "has_replies": previous.iter().any(|f| !f.reply.is_empty()),
+        }),
+    )
 }
 
 /// What the stand-in agent knows: the ticket, the question, and where the
 /// work is. It answers only when it is sure.
 pub fn standin_message(t: &Ticket, asker: &str, question: &str, worktree: &str, branch: &str, summary: &str) -> String {
-    let mut s = String::from(
-        "An agent works on a ticket and asked the user a question. You answer for the user, but only when you are sure. \
-The user reads your answer later.\n\n",
-    );
-    s.push_str(&ticket_block(t, &[]));
-    if !summary.trim().is_empty() {
-        s.push_str(&format!("\n## The work so far\n{}\n", summary.trim()));
-    }
-    if !worktree.trim().is_empty() {
-        s.push_str(&format!(
-            "\n## The code\nThe agent's checkout is {} (branch {}). Read the files there to check facts. Do not change, create or delete a file, and do not run git commands that change the checkout.\n",
-            worktree.trim(),
-            if branch.trim().is_empty() { "unknown" } else { branch.trim() }
-        ));
-    }
-    s.push_str(&format!("\n## The question of the {asker}\n{}\n", question.trim()));
-    s.push_str(
-        "\nRules:\n\
-- sure = true only when the ticket, the code or a clear convention of the repository gives the answer. Give it in a few sentences, with where you found it.\n\
-- sure = false when the answer is a product or business decision that the ticket does not make, when it adds work outside the ticket, when it removes or changes data, accounts, secrets or a deployment, or when the agent asks for an approval. Then the question waits for the user; give in `reason` why you are not sure.\n\
-- Never invent facts. When two answers are possible and the ticket does not choose, you are not sure.\n",
-    );
-    s
+    fill(
+        "standin",
+        json!({
+            "ticket": ticket_block(t, &[]),
+            "asker": asker,
+            "question": question.trim(),
+            "worktree": worktree.trim(),
+            "branch": branch.trim(),
+            "summary": summary.trim(),
+        }),
+    )
 }
 
 pub fn standin_schema() -> Value {
@@ -982,52 +735,24 @@ pub fn standin_schema() -> Value {
 }
 
 pub fn answer_message(text: &str) -> String {
-    format!(
-        "{}\n\n(When you finish, report the result in the required output.)",
-        text.trim()
-    )
+    fill("answer", json!({ "text": text.trim() }))
 }
 
 /// A comment (Jira, or on a local task) the user sends to the implementation agent as more work.
 pub fn comment_message(key: &str, author: &str, text: &str) -> String {
-    format!(
-        "New comment on {key}, from {author}:\n\n{}\n\n\
-Act on it if it asks for a change to your work: make the change on the same branch and commit it. \
-If it needs no change, say why. If it is not clear, ask with `needs_input`. \
-(When you finish, report the result in the required output.)",
-        quote(text.trim())
-    )
-}
-
-fn quote(text: &str) -> String {
-    text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+    let quoted = text.trim().lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+    fill("comment", json!({ "key": key, "author": author, "text": text.trim(), "quoted": quoted }))
 }
 
 pub fn recovery_message(key: &str, qa: bool, remote: bool) -> String {
-    if remote {
-        return format!(
-            "Report the result for {key} now in the required output. If the agent thread there still works, \
-wait for it with `t3_thread_wait` first. If you have no thread there yet, do steps 1 and 2 now."
-        );
-    }
-    if qa {
-        format!(
-            "Report your QA verdict for {key} now in the required output. Do not change anything."
-        )
-    } else {
-        format!(
-            "Report the current state of your work on {key} now in the required output. Do not make more changes. \
-Use `done` if the work is committed, `no_change` if nothing needed a change, or `needs_input` with your question."
-        )
-    }
+    fill("recovery", json!({ "key": key, "qa": qa, "remote": remote }))
 }
 
 pub fn pr_message(key: &str) -> String {
-    format!(
-        "QA passed for {key}. Push your branch and open a pull request for it. Put {key} in the title."
-    )
+    fill("pull-request", json!({ "key": key }))
 }
 
+/// The Jira comment when QA passes. Empty: the user's template posts no comment.
 pub fn jira_pass_comment(
     credit: bool,
     round: u32,
@@ -1036,51 +761,26 @@ pub fn jira_pass_comment(
     impl_link: &str,
     qa_link: &str,
 ) -> String {
-    let mut s = format!(
-        "QA passed ({}round {round}).\n\n{}\n\nBranch: {branch}",
-        if credit { "Prompt Factory, " } else { "" },
-        qa_summary.trim()
-    );
-    if !impl_link.is_empty() {
-        s.push_str(&format!("\nImplementation thread: {impl_link}"));
-    }
-    if !qa_link.is_empty() {
-        s.push_str(&format!("\nQA thread: {qa_link}"));
-    }
-    s
+    fill(
+        "jira-pass",
+        json!({ "credit": credit, "round": round, "branch": branch, "qa_summary": qa_summary.trim(), "impl_link": impl_link, "qa_link": qa_link }),
+    )
+    .trim_end()
+    .to_string()
 }
 
 /// The Jira comment when the user marks a ticket done in Prompt Factory.
 pub fn jira_done_comment(credit: bool, round: u32, branch: &str, notes: &[String], impl_link: &str) -> String {
-    let mut s = format!(
-        "Marked done by hand{} after {round} QA round(s).\n\nBranch: {branch}",
-        if credit { " in Prompt Factory" } else { "" }
-    );
-    if !impl_link.is_empty() {
-        s.push_str(&format!("\nImplementation thread: {impl_link}"));
-    }
-    if !notes.is_empty() {
-        s.push_str("\n\nOpen QA notes:");
-        for n in notes {
-            s.push_str(&format!("\n- {n}"));
-        }
-    }
-    s
+    fill("jira-done", json!({ "credit": credit, "round": round, "branch": branch, "notes": notes, "impl_link": impl_link }))
+        .trim_end()
+        .to_string()
 }
 
 /// The Jira comment when the user marks a ticket done that needed no code change.
 pub fn jira_no_change_comment(credit: bool, summary: &str, impl_link: &str) -> String {
-    let mut s = format!(
-        "Marked done by hand{}: no code change was needed.",
-        if credit { " in Prompt Factory" } else { "" }
-    );
-    if !summary.trim().is_empty() {
-        s.push_str(&format!("\n\n{}", summary.trim()));
-    }
-    if !impl_link.is_empty() {
-        s.push_str(&format!("\n\nImplementation thread: {impl_link}"));
-    }
-    s
+    fill("jira-no-change", json!({ "credit": credit, "summary": summary.trim(), "impl_link": impl_link }))
+        .trim_end()
+        .to_string()
 }
 
 /// A branch prefix that git accepts. Characters git does not allow become
@@ -1154,7 +854,7 @@ mod tests {
     fn comment_is_quoted() {
         let m = comment_message("PAY-1", "Sam Lee", "Use a 2s delay.\nNot 5s.");
         assert!(m.starts_with("New comment on PAY-1, from Sam Lee:\n\n> Use a 2s delay.\n> Not 5s.\n\n"));
-        assert!(m.ends_with("required output.)"));
+        assert!(m.trim_end().ends_with("required output.)"));
     }
 
     #[test]
@@ -1229,7 +929,7 @@ mod tests {
         assert!(plain["properties"].get("ready").is_none());
         let gate = action_schema(true);
         assert_eq!(gate["required"], json!(["summary", "ready", "already_done", "missing"]));
-        assert!(READINESS.contains("`already_done`"));
+        assert!(crate::templates::render("readiness", json!({})).contains("`already_done`"));
         assert_eq!(gate["properties"]["missing"]["type"], "array");
         // The coordinator copies every field, so the remote schema keeps them.
         let remote = remote_schema(action_schema(true));
@@ -1286,12 +986,12 @@ mod tests {
         let d = qa_prompt(&ctx, "");
         assert!(d.contains("`git diff abc123..HEAD`") && d.contains("Developer: won't fix: the ticket asks for 5"));
         assert!(d.contains("## The implementation\n- Branch: `handoff/pay-7`"));
-        assert!(d.contains("## This is QA round 2") && d.ends_with(QA_REPORT));
+        assert!(d.contains("## This is QA round 2") && d.ends_with(&qa_report()));
         // A short template: the ticket, the implementation and the findings are added.
         let c = qa_prompt(&ctx, "Check {{key}} for security problems only.");
         assert!(c.starts_with("Check PAY-7 for security problems only.\n"));
         assert!(c.contains("Jira ticket: PAY-7") && c.contains("## The implementation") && c.contains("The retry count is 5."));
-        assert!(c.ends_with(QA_REPORT));
+        assert!(c.ends_with(&qa_report()));
         // Round 1: {{previous_findings}} is empty and leaves no gap.
         let r1 = qa_prompt(&QaContext { round: 1, ..ctx }, "");
         assert!(!r1.contains("QA round") && !r1.contains("\n\n\n"));

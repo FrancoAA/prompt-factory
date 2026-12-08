@@ -64,17 +64,14 @@ pub struct RemoteAgents {
 }
 
 impl Default for Agents {
+    /// From defaults.json (`agents`).
     fn default() -> Self {
-        let claude = |model: &str, effort: &str| Harness {
-            provider: "claudeAgent".into(),
-            model: model.into(),
-            options: vec![HarnessOption { id: "effort".into(), value: effort.into() }],
-        };
+        use crate::defaults::get;
         Self {
-            implement: claude("claude-opus-5-5", "high"),
-            qa: claude("claude-sonnet-5-5", "high"),
-            coordinator: claude("claude-sonnet-5-5", "low"),
-            reviewer: claude("claude-haiku-5-5", "low"),
+            implement: get("agents.implement"),
+            qa: get("agents.qa"),
+            coordinator: get("agents.coordinator"),
+            reviewer: get("agents.reviewer"),
         }
     }
 }
@@ -99,13 +96,15 @@ pub struct Automation {
 }
 
 impl Default for Automation {
+    /// From defaults.json (`newBoard.automation`).
     fn default() -> Self {
+        use crate::defaults::get;
         Self {
-            after_agent: to::NEXT.into(),
-            after_pass: to::NEXT.into(),
-            after_fail: to::AGENT.into(),
-            max_rounds: 2,
-            review_findings: true,
+            after_agent: get("newBoard.automation.afterAgent"),
+            after_pass: get("newBoard.automation.afterPass"),
+            after_fail: get("newBoard.automation.afterFail"),
+            max_rounds: get("newBoard.automation.maxRounds"),
+            review_findings: get("newBoard.automation.reviewFindings"),
         }
     }
 }
@@ -554,31 +553,19 @@ pub enum ActionKind {
     Webhook,
 }
 
-/// The lanes of a new board. Only a start: the ids have no meaning of their own.
-const DEFAULT_LANES: [(&str, &str); 4] =
+/// The names of the four first lanes, for settings of the first lanes
+/// version that saved them with no name.
+const FIRST_LANE_NAMES: [(&str, &str); 4] =
     [("todo", "To Do"), ("inProgress", "In Progress"), ("qa", "QA"), ("done", "Done")];
 
-fn default_lane(id: &str) -> Lane {
-    let name = DEFAULT_LANES.iter().find(|(b, _)| *b == id).map(|(_, n)| *n).unwrap_or(id);
-    let first = match id {
-        "inProgress" => Some(step::START_AGENT),
-        "qa" => Some(step::START_QA),
-        _ => None,
-    };
-    Lane {
-        id: id.into(),
-        name: name.into(),
-        label: if id == "qa" { "agent-qa".into() } else { String::new() },
-        actions: first
-            .map(|a| LaneStep { action: a.into(), ..Default::default() })
-            .into_iter()
-            .collect(),
-        ..Default::default()
-    }
-}
-
+/// The lanes of a new board, from defaults.json (`newBoard.lanes`). Only a
+/// start: the ids have no meaning of their own.
 pub fn default_lanes() -> Vec<Lane> {
-    DEFAULT_LANES.iter().map(|(id, _)| default_lane(id)).collect()
+    let lanes: Vec<Lane> = crate::defaults::get("newBoard.lanes");
+    if lanes.is_empty() {
+        return vec![Lane { id: "todo".into(), name: "To Do".into(), ..Default::default() }];
+    }
+    lanes
 }
 
 /// Settings → Web access: serve the board to browsers on the network.
@@ -930,7 +917,7 @@ impl Board {
             l.name = l.name.trim().to_string();
             if l.name.is_empty() {
                 // The first lanes version saved the four first lanes with no name.
-                l.name = DEFAULT_LANES.iter().find(|(id, _)| *id == l.id).map_or("New lane", |(_, n)| *n).into();
+                l.name = FIRST_LANE_NAMES.iter().find(|(id, _)| *id == l.id).map_or("New lane", |(_, n)| *n).into();
             }
             l.statuses = l
                 .statuses
@@ -1101,26 +1088,28 @@ pub struct Autopilot {
 }
 
 impl Default for Autopilot {
+    /// From defaults.json (`autopilot`).
     fn default() -> Self {
+        use crate::defaults::get;
         Self {
-            preset: "assist".into(),
+            preset: get("autopilot.preset"),
             paused: false,
-            pick_up: false,
-            from_lane: String::new(),
-            only: vec![ApRule { field: "label".into(), value: "agent-ok".into() }],
-            never: vec![ApRule { field: "label".into(), value: "no-agent".into() }],
-            order: "priority".into(),
-            qa_fail: "stop".into(),
-            qa_fail_lane: String::new(),
-            retries: 0,
-            retry_wait_min: 5,
-            fix_pipeline: false,
-            pipeline_tries: 2,
-            fix_conflicts: false,
-            questions: "wait".into(),
+            pick_up: get("autopilot.pickUp"),
+            from_lane: get("autopilot.fromLane"),
+            only: get("autopilot.only"),
+            never: get("autopilot.never"),
+            order: get("autopilot.order"),
+            qa_fail: get("autopilot.qaFail"),
+            qa_fail_lane: get("autopilot.qaFailLane"),
+            retries: get("autopilot.retries"),
+            retry_wait_min: get("autopilot.retryWaitMin"),
+            fix_pipeline: get("autopilot.fixPipeline"),
+            pipeline_tries: get("autopilot.pipelineTries"),
+            fix_conflicts: get("autopilot.fixConflicts"),
+            questions: get("autopilot.questions"),
             merge_after_approval: false,
-            max_agents: 3,
-            daily_budget: 0.0,
+            max_agents: get("autopilot.maxAgents"),
+            daily_budget: get("autopilot.dailyBudget"),
             hours: WorkHours::default(),
         }
     }
@@ -1158,8 +1147,15 @@ pub struct WorkHours {
 }
 
 impl Default for WorkHours {
+    /// From defaults.json (`autopilot.hours`).
     fn default() -> Self {
-        Self { on: false, days: "weekdays".into(), start: "09:00".into(), end: "19:00".into() }
+        use crate::defaults::get;
+        Self {
+            on: get("autopilot.hours.on"),
+            days: get("autopilot.hours.days"),
+            start: get("autopilot.hours.start"),
+            end: get("autopilot.hours.end"),
+        }
     }
 }
 

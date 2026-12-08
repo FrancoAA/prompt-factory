@@ -1,0 +1,73 @@
+{
+  "agents": {
+    "implement": { "provider": "claudeAgent", "model": "claude-opus-5-5", "options": [{ "id": "effort", "value": "high" }] },
+    "qa": { "provider": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "high" }] },
+    "coordinator": { "provider": "claudeAgent", "model": "claude-sonnet-5-5", "options": [{ "id": "effort", "value": "low" }] },
+    "reviewer": { "provider": "claudeAgent", "model": "claude-haiku-5-5", "options": [{ "id": "effort", "value": "low" }] }
+  },
+  "newBoard": {
+    "lanes": [
+      { "id": "todo", "name": "To Do" },
+      { "id": "inProgress", "name": "In Progress", "actions": [{ "action": "startAgent" }] },
+      { "id": "qa", "name": "QA", "label": "agent-qa", "actions": [{ "action": "startQa" }] },
+      { "id": "done", "name": "Done" }
+    ],
+    "automation": { "afterAgent": "@next", "afterPass": "@next", "afterFail": "@agent", "maxRounds": 2, "reviewFindings": true }
+  },
+  "autopilot": {
+    "preset": "assist",
+    "pickUp": false,
+    "fromLane": "",
+    "only": [{ "field": "label", "value": "agent-ok" }],
+    "never": [{ "field": "label", "value": "no-agent" }],
+    "order": "priority",
+    "qaFail": "stop",
+    "qaFailLane": "",
+    "retries": 0,
+    "retryWaitMin": 5,
+    "fixPipeline": false,
+    "pipelineTries": 2,
+    "fixConflicts": false,
+    "questions": "wait",
+    "maxAgents": 3,
+    "dailyBudget": 0,
+    "hours": { "on": false, "days": "weekdays", "start": "09:00", "end": "19:00" }
+  },
+  "autopilotPresets": [
+    { "id": "assist", "title": "Assist", "text": "You start each ticket. As before.", "pickUp": false, "qaFail": "stop", "retries": 0, "fixPipeline": false, "fixConflicts": false, "questions": "wait" },
+    { "id": "supervised", "title": "Supervised", "text": "Tickets flow. You answer questions and merge.", "pickUp": true, "qaFail": "lane", "retries": 2, "fixPipeline": true, "fixConflicts": true, "questions": "wait" },
+    { "id": "full", "title": "Full", "text": "A stand-in also answers questions. You merge.", "pickUp": true, "qaFail": "lane", "retries": 2, "fixPipeline": true, "fixConflicts": true, "questions": "standin" }
+  ],
+  "limits": {
+    "ticketComments": 5,
+    "descriptionChars": 12000,
+    "commentChars": 1500,
+    "answerChars": 4000,
+    "earlierFindingChars": 6000,
+    "earlierStages": 6,
+    "stageFieldsChars": 3000,
+    "jobLogLines": 60,
+    "jobLogChars": 5000,
+    "conflictFixTries": 2,
+    "standinAnswers": 3,
+    "actionLogKeep": 200
+  },
+  "timing": {
+    "tickSeconds": 6,
+    "threadsEveryTicks": 5,
+    "autopilotEveryTicks": 5,
+    "syncEveryTicks": 10
+  },
+  "steps": {
+    "startAgent": { "name": "Start the implementation agent", "icon": "play", "hint": "Start an agent",
+      "help": "Opens the start dialog. If QA findings wait, they go back to the agent. A card that an agent step sends here only moves: the agent does not start again." },
+    "startQa": { "name": "Start the QA agent", "icon": "shield", "hint": "Start QA", "help": "Starts the QA agent on the agent's branch." },
+    "openMr": { "name": "Open a merge request", "icon": "gitMerge", "hint": "Open a merge request",
+      "help": "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket.",
+      "helpNoGitlab": "The agent pushes its branch and opens the merge request. Connect GitLab so Prompt Factory opens it and shows its pipeline." },
+    "comment": { "name": "Add a Jira comment", "icon": "message", "hint": "Add a Jira comment", "help": "" },
+    "merge": { "name": "Merge when approved", "icon": "gitMerge", "hint": "Merge when approved",
+      "help": "The card waits here. When a reviewer approved the merge request (and every approval that GitLab requires), its pipeline passed and GitLab can merge, Prompt Factory merges it, or adds it to the merge train. If QA ran, only the commit that QA checked. Nothing here approves. The board's Autopilot pause holds merges. A merge cannot be undone.",
+      "helpNoGitlab": "Connect GitLab in Settings → GitLab: this step needs it." }
+  }
+}

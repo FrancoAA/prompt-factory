@@ -163,9 +163,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
     let d = SLOT.lock().unwrap().draft.clone().unwrap_or_default();
     let statuses = jira_statuses(sh, &d.projects).await;
     let mut message = if change {
-        format!(
-            "Change the board file that you wrote. The user asks:\n\n{text}\n\nKeep all that the user did not ask to change. Return the whole file in `board` again, with `summary` and `assumptions` for the whole board."
-        )
+        crate::templates::render("board-draft-change", serde_json::json!({ "text": text }))
     } else {
         first_message(&cfg, sh, text, &d.projects, &statuses)
     };
@@ -200,7 +198,7 @@ async fn run(sh: &S, text: &str, change: bool, harness: crate::config::Harness) 
             Err(e) if attempt < TRIES && !thread_id.is_empty() => {
                 crate::debug::log("board-draft", &format!("not valid, try {}: {e}", attempt + 1));
                 target = TurnTarget::Send { thread_id: thread_id.clone() };
-                message = format!("Prompt Factory cannot import the file: {e}\n\nFix it and return the whole file in `board` again.");
+                message = crate::templates::render("board-draft-fix", serde_json::json!({ "error": e.to_string() }));
             }
             Err(e) => bail!("The agent's board is not valid: {e}"),
         }
@@ -225,37 +223,25 @@ async fn jira_statuses(sh: &S, projects: &[String]) -> Vec<StatusInfo> {
 }
 
 fn first_message(cfg: &Config, sh: &S, text: &str, projects: &[String], statuses: &[StatusInfo]) -> String {
-    let mut ctx = Vec::new();
-    match sh.jira() {
-        Ok(_) => {
-            let keys = if projects.is_empty() { "the projects of the user's tickets".to_string() } else { projects.join(", ") };
-            if statuses.is_empty() {
-                ctx.push(format!("Jira is connected, but Prompt Factory could not read the statuses of {keys}. Leave `statuses` and `noLane` empty, and say so in `assumptions`."));
-            } else {
-                let list: Vec<String> = statuses.iter().map(|s| format!("- {} (category: {})", s.name, s.category)).collect();
-                ctx.push(format!("Jira is connected. The statuses of {keys} (use only these names, in lower case):\n{}", list.join("\n")));
-            }
-        }
-        Err(_) => ctx.push("Jira is not connected: write `\"jql\": \"\"`, and leave `statuses` and `noLane` empty.".into()),
-    }
-    ctx.push(if sh.gitlab().is_ok() { "GitLab is connected: sources and merge request effects work.".into() } else { "GitLab is not connected. Add a GitLab source only when the user asks for merge requests, and say in `assumptions` that GitLab must be connected.".into() });
-    let names: Vec<&str> = cfg.boards.iter().map(|b| b.name.as_str()).collect();
-    ctx.push(format!("The user's boards now: {}. Give the new board a different name.", names.join(", ")));
-    if !cfg.actions.is_empty() {
-        let list: Vec<String> = cfg.actions.iter().map(|a| format!("- `{}`: {} ({:?})", a.id, a.name, a.kind)).collect();
-        ctx.push(format!("The user's custom actions. A lane step can use one by its id; then copy it into the file's `actions` unchanged:\n{}", list.join("\n")));
-    }
-    format!(
-        "Write a Prompt Factory board file for the user. Do not change files, and do not run commands: write the file only.\n\n\
-         # The user's description\n\n{text}\n\n\
-         # What Prompt Factory knows\n\n{}\n\n\
-         # Your answer\n\n\
-         - `board`: the whole board file as JSON text (`{{\"promptFactory\": \"board\", \"version\": 1, \"board\": {{...}}, \"actions\": [...]}}`).\n\
-         - `summary`: two or three sentences for the user: the lanes and what happens in them.\n\
-         - `assumptions`: each choice that the description did not make for you, in one short sentence. Empty when there is none.\n\
-         The user reads `summary` and `assumptions` in the app: use the names that the app shows (lane, stage and status names; \"no lane\"), never the field names of the file.\n\n\
-         # The board guide\n\n{GUIDE}",
-        ctx.join("\n\n")
+    let projects = if projects.is_empty() { "the projects of the user's tickets".to_string() } else { projects.join(", ") };
+    let statuses: Vec<serde_json::Value> = statuses.iter().map(|s| serde_json::json!({ "name": s.name, "category": s.category })).collect();
+    let actions: Vec<serde_json::Value> = cfg
+        .actions
+        .iter()
+        .map(|a| serde_json::json!({ "id": a.id, "name": a.name, "kind": format!("{:?}", a.kind) }))
+        .collect();
+    crate::templates::render(
+        "board-draft",
+        serde_json::json!({
+            "description": text,
+            "jira": sh.jira().is_ok(),
+            "projects": projects,
+            "statuses": statuses,
+            "gitlab": sh.gitlab().is_ok(),
+            "boards": cfg.boards.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            "actions": actions,
+            "guide": GUIDE,
+        }),
     )
 }
 

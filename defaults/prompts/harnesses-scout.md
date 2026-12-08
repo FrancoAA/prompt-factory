@@ -1,0 +1,3 @@
+Call the T3 Code tool `orchestrator_capabilities` with `environmentId: "{{ env_id }}"` (the linked environment "{{ env_label }}"). Do nothing else: do not start threads, do not read or change files.
+
+Return every provider instance that it lists, enabled and disabled, in the output schema. Copy the ids exactly. Set `enabled` to false when the instance is disabled (for example a constraint says so). For each model, give every option with select values (such as effort or reasoning effort), with each allowed value and its default. Leave out options that are not a choice of values. If the tool fails or the environment cannot be reached, return an empty `providers` list and the error in `error`.
