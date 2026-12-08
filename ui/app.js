@@ -1991,25 +1991,39 @@ function stableJson(v) {
   return JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 }
 
-/** The panel row for a held card: what Jira says, and the ways to make them agree. */
-function holdRowHtml(t) {
+/**
+ * The Jira status at the top of the ticket panel: a button with a link icon
+ * (broken when the board shows the card where Jira's status does not put it,
+ * or the sync is off). Its menu says why and holds the ways to make them agree.
+ */
+function statusBadgeHtml(t) {
+  if (t.local || !snap.connected) return `<span class="badge outline" title="${t.local ? "Lane" : "Jira status"}">${esc(t.status)}</span>`;
   const h = t.hold;
-  if (!h || h.fits) return "";
-  // A board-only move is the user's choice: the panel head already shows the
-  // Jira status, and the Jira moves are in the ⋯ menu.
-  if (h.boardOnly) return "";
-  const here = lane(t.column)?.name || t.column;
-  const text = h.unsynced
-    ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`
-    : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
-  const acts = h.unsynced
-    ? [["sync-on", "link", "Sync the status again"], ["hold-status", "", "Set a Jira status…"]]
-    : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
-  return `<div class="hold-row">${ic(h.unsynced ? "unlink" : "link")}<div class="hold-tx"><p>${text}</p>${
-    h.reason ? `<p class="hold-why">${esc(h.reason)}</p>` : ""
-  }<div class="hold-acts">${acts
-    .map(([a, icon, l]) => `<button class="btn ghost xs" data-act="${a}" ${ui.busy.has(`${t.key}:${a}`) ? "disabled" : ""}>${icon ? ic(icon) : ""}${esc(l)}</button>`)
-    .join("")}</div></div></div>`;
+  const apart = !!h && (h.unsynced || !h.fits);
+  const here = esc(lane(t.column)?.name || t.column);
+  const st = `<b>${esc(t.status)}</b>`;
+  const info = !h || !apart
+    ? ""
+    : h.unsynced
+      ? `<p>Status sync is off. Jira says ${st}; the card stays where you put it.</p>`
+      : h.boardOnly
+        ? `<p>Jira says ${st}. The board shows <b>${here}</b>: you moved it on the board only.</p>`
+        : `<p>Jira says ${st}. The board shows <b>${here}</b>.</p>${h.reason ? `<p class="why">${esc(h.reason)}</p>` : ""}`;
+  const item = (act, icon, label, hint) =>
+    `<button role="menuitem" data-act="${act}">${ic(icon)}<div><b>${esc(label)}</b><span>${esc(hint)}</span></div></button>`;
+  const items = [];
+  if (apart && !h.unsynced)
+    items.push(h.boardOnly ? item("hold-retry", "link", "Move in Jira", `Jira gets a status of ${lane(t.column)?.name || "the card's lane"}.`) : item("hold-retry", "refresh", "Try Jira again", `Jira gets a status of ${lane(t.column)?.name || "the card's lane"}.`));
+  items.push(item("hold-status", "list", "Set a Jira status…", "The moves that Jira allows now. The card stays here."));
+  items.push(
+    h?.unsynced
+      ? item("sync-on", "link", "Sync the status again", "Jira gets the card's lane when it can.")
+      : item("sync-off", "unlink", "Stop syncing the status", "The card stays where you put it, also when the status changes in Jira.")
+  );
+  const open = ui.menuOpen === "status";
+  const tip = apart ? (h.unsynced ? "Status sync is off" : "Jira and the board do not agree") : "Jira status";
+  return `<div class="menu-wrap"><button class="badge outline status-btn ${apart ? "apart" : ""}" data-act="status-menu" title="${tip}" aria-haspopup="menu" aria-expanded="${open}">${ic(apart ? "unlink" : "link")}${esc(t.status)}${ic("chevronDown", "chev")}</button>
+    <div class="menu status-menu ${open ? "" : "hidden"}" role="menu" aria-label="Jira status">${info ? `<div class="status-info">${info}</div>` : ""}${items.join("")}</div></div>`;
 }
 
 /** "Set a Jira status…": the moves Jira allows now. The card stays in its lane. */
@@ -2540,7 +2554,7 @@ function renderDrawer() {
   // Items to send stay in view: the user sees them before the send button.
   const open = !foldable || (ui.stateOpen.get(ck) ?? (card.keepOpen || !smallPanel()));
   const menu = menuItems(t, r);
-  if (!menu.length) ui.menuOpen = false;
+  if (!menu.length && ui.menuOpen === "more") ui.menuOpen = false;
   const link = (url, icon, label) => `<button class="btn ghost xs" data-url="${esc(url)}">${ic(icon)}${esc(label)}${ic("external")}</button>`;
   const links = isMrCard(t)
     ? [link(t.url, "gitMerge", "GitLab")]
@@ -2576,12 +2590,12 @@ function renderDrawer() {
     .join("");
 
   setHtml($("#drawer-head"), `
-    <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button><span class="badge outline" title="${t.local ? "Lane" : "Jira status"}">${esc(t.status)}</span>
+    <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button>${statusBadgeHtml(t)}
       <span class="spacer"></span>
       ${
         menu.length
-          ? `<div class="menu-wrap"><button class="btn ghost-muted icon-sm" data-act="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="${!!ui.menuOpen}">${ic("more")}</button>
-        <div class="menu ${ui.menuOpen ? "" : "hidden"}" role="menu" aria-label="More actions">${menuHtml}</div></div>`
+          ? `<div class="menu-wrap"><button class="btn ghost-muted icon-sm" data-act="menu" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="${ui.menuOpen === "more"}">${ic("more")}</button>
+        <div class="menu ${ui.menuOpen === "more" ? "" : "hidden"}" role="menu" aria-label="More actions">${menuHtml}</div></div>`
           : ""
       }
       <button class="btn ghost-muted icon-sm" data-act="close" title="Close (Esc)" aria-label="Close">${ic("x")}</button></div>
@@ -2594,7 +2608,6 @@ function renderDrawer() {
         : ""
     }
     <div class="dh-links">${links.join("")}</div>
-    ${holdRowHtml(t)}
     <div class="state ${card.tone}" role="status">
       ${
         foldable
@@ -2936,16 +2949,6 @@ function menuItems(t, r) {
     items.push({ head: "Task" });
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
-  }
-  if (!t.local && snap.connected) {
-    items.push({ head: "Jira status" });
-    const h = t.hold;
-    if (h?.boardOnly && !h.fits) {
-      items.push({ act: "hold-retry", icon: "link", label: "Move in Jira", hint: `Jira gets a status of ${lane(t.column)?.name || "the card's lane"}.` });
-      items.push({ act: "hold-status", icon: "list", label: "Set a Jira status…", hint: "Choose from the moves that Jira allows now. The card stays here." });
-    }
-    if (h?.unsynced) items.push({ act: "sync-on", icon: "link", label: "Sync the status again", hint: "Jira gets the card's lane when it can." });
-    else items.push({ act: "sync-off", icon: "unlink", label: "Stop syncing the status", hint: "The card stays where you put it, also when the status changes in Jira." });
   }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
   if (t.local && !isMrCard(t) && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
@@ -3792,10 +3795,11 @@ $("#drawer-head").addEventListener("click", async (e) => {
     ui.stateOpen.set(b.dataset.ck, b.getAttribute("aria-expanded") !== "true");
     return renderDrawer();
   }
-  if (what === "menu") {
-    ui.menuOpen = !ui.menuOpen;
+  if (what === "menu" || what === "status-menu") {
+    const name = what === "menu" ? "more" : "status";
+    ui.menuOpen = ui.menuOpen === name ? false : name;
     renderDrawer();
-    if (ui.menuOpen) $("#drawer-head .menu [role=menuitem]")?.focus();
+    if (ui.menuOpen) $("#drawer-head .menu:not(.hidden) [role=menuitem]")?.focus();
     return;
   }
   if (ui.menuOpen) {
@@ -3937,7 +3941,7 @@ $("#drawer-body").addEventListener("click", (e) => {
     more.setAttribute("aria-expanded", String(open));
   }
 });
-// Close the ⋯ menu on a click anywhere else.
+// Close the ⋯ menu or the status menu on a click anywhere else.
 document.addEventListener("pointerdown", (e) => {
   if (ui.menuOpen && !e.target.closest(".menu-wrap")) {
     ui.menuOpen = false;
