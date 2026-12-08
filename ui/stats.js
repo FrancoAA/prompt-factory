@@ -136,7 +136,7 @@ function niceMax(v) {
 
 // ------------------------------------------------------------ view
 
-const statsUi = { days: 30, measure: "tokens", open: new Set(), data: null, loading: false, error: "", page: "stats" };
+const statsUi = { days: 30, measure: "tokens", open: new Set(), data: null, loading: false, error: "" };
 
 async function loadStats() {
   statsUi.loading = true;
@@ -144,7 +144,6 @@ async function loadStats() {
   renderStats();
   try {
     statsUi.data = await invoke("stats_data");
-    await optLoadState();
   } catch (e) {
     statsUi.error = String(e);
   }
@@ -155,7 +154,6 @@ async function loadStats() {
 function openStats() {
   if (ui.drawerKey) closeDrawer();
   ui.view = "stats";
-  statsUi.page = "stats";
   document.body.classList.add("view-stats");
   render();
   renderStats();
@@ -164,7 +162,6 @@ function openStats() {
 }
 function closeStats() {
   ui.view = "board";
-  statsUi.page = "stats";
   document.body.classList.remove("view-stats");
   render();
 }
@@ -172,8 +169,6 @@ function closeStats() {
 function renderStats() {
   const view = $("#stats-view");
   if (ui.view !== "stats" || !view) return;
-  // The Optimize page (ui/optimize.js) shows in place of the stats.
-  if (statsUi.page === "optimize") return setHtml(view, `<div class="sx">${renderOptimize()}</div>`);
   if (!statsUi.data)
     return setHtml(
       view,
@@ -211,7 +206,7 @@ function renderStats() {
   const html = `
     <div class="sx-head">
       <div class="sx-title"><span class="sx-note">${statsUi.loading ? `${spinner()} Reading…` : `${fmtInt(statsUi.data.tasks.length)} tasks · read ${esc(new Date(statsUi.data.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}`}</span><button class="btn ghost-muted icon-xs" data-sx-reload title="Read the numbers again" aria-label="Read the numbers again" ${statsUi.loading ? "disabled" : ""}>${ic("refresh")}</button></div>
-      <div class="sx-tools"><button class="btn outline sm" data-opt-period title="Find why the runs of this period used so many tokens">${ic("zap")}Optimize runs</button>${seg("days", String(statsUi.days), [["7", "7 days"], ["30", "30 days"], ["90", "90 days"]])}</div>
+      <div class="sx-tools">${seg("days", String(statsUi.days), [["7", "7 days"], ["30", "30 days"], ["90", "90 days"]])}</div>
     </div>
     ${notes.length ? `<div class="sx-notes">${notes.map((n) => `<div>${n}</div>`).join("")}</div>` : ""}
     <div class="sx-tiles">
@@ -230,7 +225,6 @@ function renderStats() {
       <div class="sx-card-h"><h3>${cost ? "Estimated cost" : "Tokens"} per ${p.days > 30 ? "week" : "day"}</h3>${seg("measure", statsUi.measure, [["tokens", "Tokens"], ["cost", "Cost"]])}</div>
       ${statsChart(statsBuckets(p, statsUi.measure), (v) => (cost ? fmtCost(v) : fmtCompact(v)), "big")}
     </section>
-    ${optChangesCard()}
     <section class="sx-card">
       <div class="sx-card-h"><h3>Per task</h3><span class="sx-note">Click a task for its agent steps.</span></div>
       ${statsTable(p)}
@@ -399,7 +393,7 @@ function statsSteps(t) {
   </table>`
       : ""
   }
-  <div class="sx-sub-acts"><button class="btn ghost xs" data-opt-task="${esc(taskId(t))}" ${t.steps.length ? "" : "disabled"}>${ic("zap")}Optimize this run</button><button class="btn ghost-muted xs" data-sx-open="${esc(t.key)}">${ic("ticket")}Open the ticket</button>${t.mr?.url ? `<button class="btn ghost-muted xs" data-url="${esc(t.mr.url)}">${ic("gitMerge")}Open the merge request</button>` : ""}</div></div>`;
+  <div class="sx-sub-acts"><button class="btn ghost-muted xs" data-sx-open="${esc(t.key)}">${ic("ticket")}Open the ticket</button>${t.mr?.url ? `<button class="btn ghost-muted xs" data-url="${esc(t.mr.url)}">${ic("gitMerge")}Open the merge request</button>` : ""}</div></div>`;
 }
 
 /** A ranked list with one bar per group: models or steps. */
@@ -490,6 +484,5 @@ document.addEventListener("pointermove", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || ui.view !== "stats" || ui.modalOpen || e.defaultPrevented) return;
-  if (statsUi.page === "optimize") closeOptimize();
-  else closeStats();
+  closeStats();
 });
