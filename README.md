@@ -491,7 +491,7 @@ Every agent turn must return JSON that matches a schema (`src/prompts.rs`):
 - QA: `{ verdict: "pass" | "fail", summary, reviewed_commit, findings[{ text, severity: "blocker" | "minor", requirement, evidence, repeat_of }] }`. Prompt Factory decides the verdict from the blockers.
 - Finding reviewer: `{ decisions[{ finding, decision: "send" | "note" | "drop", reason }] }`
 
-The CLI has no `project list`, so the app reads projects from T3 Code's state database (`~/.t3/userdata/statev2.sqlite`) in read-only mode. Harnesses and models come from `~/.t3/userdata/model-manifest.json` and `settings.json`.
+The CLI has no `project list`, so the app reads projects from T3 Code's state database (`~/.t3/userdata/statev2.sqlite`) in read-only mode. Harnesses and models come from the provider lists that T3 Code keeps in `~/.t3/caches/<provider>.json` (the models of its model picker), with `~/.t3/userdata/settings.json` for the provider names and on/off. `~/.t3/userdata/model-manifest.json` hides old (`legacy`) models, and it gives the list for a provider with no list yet.
 
 ## Restarts
 
