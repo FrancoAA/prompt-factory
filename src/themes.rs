@@ -2,7 +2,7 @@
 //! a new file. Prompt Factory reads three folders, in this order; the first file
 //! with an id wins:
 //!
-//! 1. The user's folder: `~/.config/handoff/themes` (Settings → Appearance
+//! 1. The user's folder: `~/.config/handoff/themes` (Settings → App → Appearance
 //!    opens it).
 //! 2. Prompt Factory's themes: `~/.local/share/handoff/themes`. `scripts/install.sh`
 //!    copies them there from the repository's `themes` folder. A development

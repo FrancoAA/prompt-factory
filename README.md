@@ -12,7 +12,7 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - When the agent finishes, the app moves the ticket to **QA** and starts a second agent that checks the first agent's branch.
 - When QA passes, the ticket goes to **Done** and gets a Jira comment with the QA summary and thread links.
 - When QA fails, the ticket goes back to **In Progress** and the findings go to the first agent. After the set number of rounds (default 2), the app stops and asks you.
-- **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. For a ticket with no Prompt Factory thread, Prompt Factory searches GitLab for the ticket key in merge request titles and descriptions. With GitLab connected (Settings → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
+- **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. For a ticket with no Prompt Factory thread, Prompt Factory searches GitLab for the ticket key in merge request titles and descriptions. With GitLab connected (Settings → Connections → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
 - **The state card is one row**: what the agent does, short facts (time, model, repository, branch or the error) and the buttons. Put the pointer on the title or on a button to read more. **The state card folds.** When the card has a list (QA findings, triage questions, error details), a click on its row hides or shows the list. A folded card keeps its row, with a one-line summary and its buttons, so the tabs below keep their room. The card starts folded on a phone, in a low window, or when the open card would leave the tabs less than 240 px. Prompt Factory keeps your choice for the ticket until the state changes.
 - **Mark as done** (on the state card when QA fails, or in the **⋯** menu) ends the QA rounds when you decide that the work is enough. The ticket goes to **Done**, and the open findings stay on the run as notes.
 - In the start dialog, **Open a draft merge request before QA** opens the merge request as a draft when the agent finishes. The fixes go to it, and it becomes ready when QA passes or you mark the ticket done. When it is off, the merge request opens after QA passes. On a board with no QA step, the option is **Open a merge request when the agent finishes**, and the merge request opens ready, not as a draft. Without it, open the merge request from the ticket panel.
@@ -53,7 +53,7 @@ What Autopilot can do:
 - **The Up next lane.** When you turn on **Start tickets without me** (or choose a preset that does), Prompt Factory adds an **Up next** lane before the agent's lane. **From lane** in Settings → Autopilot can choose another lane, but only a lane that Jira never fills: a lane with no Jira status, drop status or label, that is not the first lane, the agent's lane or the last lane. Settings from before this version with Autopilot's old ticket rules (**Only tickets with**, **Never tickets with**) get an **Up next** lane, and the rules go.
 
 - **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
-- **Fix a failed pipeline.** When the work is done (QA passed, or the agent finished with QA off) and the pipeline of its merge request fails, Autopilot does what **Fix the pipeline** does: it sends the failed jobs and the end of their logs to the developer agent. It sends each failed pipeline once, and at most the number of times you set (default 2) for a ticket. Then it stops and says so on the card and in the log. Needs GitLab (Settings → GitLab).
+- **Fix a failed pipeline.** When the work is done (QA passed, or the agent finished with QA off) and the pipeline of its merge request fails, Autopilot does what **Fix the pipeline** does: it sends the failed jobs and the end of their logs to the developer agent. It sends each failed pipeline once, and at most the number of times you set (default 2) for a ticket. Then it stops and says so on the card and in the log. Needs GitLab (Settings → Connections → GitLab).
 - **Answer questions (stand-in).** When an agent asks a question, a stand-in agent (the QA agent of Settings → Agents, in a T3 Code thread with no project) reads the ticket, the work so far, the code in the agent's checkout (read only) and the question. It answers only when the ticket or the code gives the answer. A product decision, more work outside the ticket, a change to data, accounts, secrets or a deployment, or an approval stays with you. The answer and its reason go on the timeline ("The stand-in answered for you"); when it is not sure, the timeline says why and the question waits for you. It takes each question once, and at most 3 questions for a ticket.
 - **Fix merge conflicts.** Autopilot does what **Fix the conflicts** does: the developer agent rebases onto the target branch and fixes the conflicts. At most 2 times for a ticket. When a merge request has conflicts and a failed pipeline, the conflicts come first, because the rebase starts a new pipeline.
 
@@ -129,7 +129,7 @@ The first screen is a checklist. Prompt Factory checks each step again when you 
 4. **Add your repositories.** Choose a folder: Prompt Factory finds the git repositories in it and in the folders under it (3 levels; not in hidden folders, `node_modules`, `target` and the like). Each one you choose becomes a T3 Code project (`t3 project add`). A repository with no remote starts unchecked, and one that is a project already cannot be chosen.
 5. **Choose where your tickets come from:** connect Jira, or use local tasks.
 
-**Skip for now** opens the board (with local tasks, when you chose no ticket source). The checklist shows again only when there is no ticket source. **Settings → Setup** has the same checks, and also: **Restart** and **Stop and remove the service**, **Add a folder of repositories…**, the agents' sign-in, and **Repair**: `t3 doctor --dry-run` shows what it would repair, then **Repair** runs `t3 doctor --fix`.
+**Skip for now** opens the board (with local tasks, when you chose no ticket source). The checklist shows again only when there is no ticket source. **Settings → Connections → Setup** has the same checks, and also: **Restart** and **Stop and remove the service**, **Add a folder of repositories…**, the agents' sign-in, and **Repair**: `t3 doctor --dry-run` shows what it would repair, then **Repair** runs `t3 doctor --fix`.
 
 When T3 Code does not run, the board says so, with **Start T3 Code** (it installs or restarts the service) and **Open Setup**.
 
@@ -140,17 +140,17 @@ The setup actions work only in the Prompt Factory window. In a browser (web acce
 - **Jira Cloud:** site URL, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The app uses REST v3.
 - **Jira Data Center / Server:** site URL and a personal access token. Leave the email empty. The app uses REST v2 with a Bearer token.
 
-The app reads who you are from the token (`/myself`). The query of the Development board defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. Each board has its own query: change it in Settings → Board.
+The app reads who you are from the token (`/myself`). The query of the Development board defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. Each board has its own query: change it in Settings → Board → Sources.
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
 
 ## Without Jira: local tasks
 
-On the first screen, **Use local tasks** (setup step 5) opens the board with no Jira. You can connect Jira later in Settings → Jira. When you disconnect Jira, your local tasks stay.
+On the first screen, **Use local tasks** (setup step 5) opens the board with no Jira. You can connect Jira later in Settings → Connections → Jira. When you disconnect Jira, your local tasks stay.
 
 **New task** (in the filter bar, the **N** key, or **New task here…** in a lane's ⋯ menu) opens one dialog:
 
-- **Prompt Factory only** makes a local task: title, description (Markdown), type, priority, lane and labels. Its key is `PF-1`, `PF-2` and so on; change the prefix in Settings → Jira → Local tasks. Local tasks are in `tasks.json` in the app's data folder.
+- **Prompt Factory only** makes a local task: title, description (Markdown), type, priority, lane and labels. Its key is `PF-1`, `PF-2` and so on; change the prefix in Settings → Connections → Jira → Local tasks. Local tasks are in `tasks.json` in the app's data folder.
 - **Jira** (when Jira is connected) makes a Jira issue: choose the project and the issue type. The dialog asks for the fields that the create screen of that issue type requires and that have no default (select, multi-select, text, number and date fields). If Jira needs a field of another kind, make the issue in Jira. **Assign it to me** assigns the issue, so it shows on your board. If the create screen has no assignee field, Prompt Factory assigns the issue after Jira makes it. A new issue goes to the lane you choose. If something fails after Jira made the issue (the assignee or the lane), a warning says so; the issue is there, so do not make it again.
 - **Start an agent after it is made** opens the start dialog for the new ticket.
 
@@ -168,7 +168,7 @@ The sidebar lists your boards. A board has its own sources (a Jira query, GitLab
   - **Exploratory testing**: no source (add a Jira query, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
   - **Empty board** (the four lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
   - A template and a file show a preview first: the sources, lanes, stages, effects and actions that you get.
-- Settings has a **This board** group with a board selector: **Board** (name, icon, delete), **Sources**, **Lanes**, **Stages**, **Autopilot** and **Export**.
+- Settings has 8 pages. **This board** (with a board selector): **Board** (General: name, icon, delete; Sources; Export), **Lanes**, **Stages** and **Autopilot**. **All boards**: **Connections** (Setup, Jira, GitLab, Git), **Agents** (Agents, Prompts), **Actions** and **App** (Appearance, Web access, About, and Debug in debug mode). A page with more parts shows them as tabs at its top.
 - **Export** saves the board as a board file (`merge-request-review.pfboard.json`), or copies its text. The file has the board's sources, lanes, pipeline, stages and effects, and the custom actions that its lanes use. It has no cards, runs, tokens, filters or Autopilot settings, and no T3 Code project ids (they are of this computer). The file has the saved board: save your changes first.
 - **New board → From a file** reads a board file (choose it, or paste its text). Nothing runs by itself on an imported board: Autopilot is off, each effect asks first, and new cards from its sources do not run the steps of their lane. A copy of one of your boards starts the same way. The preview shows each shell command in full and each webhook address that the file adds, in a warning. An action that is the same as one of yours is used again; a different action with the same id gets a new id. A stage that works in a T3 Code project needs its project again (the preview says so). A file from a newer Prompt Factory is refused.
 - **Write a board file yourself, or with an agent.** [docs/board-guide.md](docs/board-guide.md) describes the file and its rules. `prompt-factory board guide` prints the guide of the installed version, and `prompt-factory board check <file>` reads a file the same way as the import and prints the lanes and the preview notes (exit code 1 when the file is not valid). The skill in [skills/prompt-factory-board](skills/prompt-factory-board/SKILL.md) tells an agent (Claude Code, Codex) how to write a board from a description: copy the folder to `~/.claude/skills/` (or your agent's skills folder) and ask for a board.
@@ -180,10 +180,10 @@ The sidebar lists your boards. A board has its own sources (a Jira query, GitLab
 
 ## Sources
 
-**Settings → Sources** says where the cards of a board come from. Prompt Factory reads each source again every minute.
+**Settings → Board → Sources** says where the cards of a board come from. Prompt Factory reads each source again every minute.
 
 - **Jira query**: the board's JQL. A ticket goes to the lane of its Jira status. A ticket that leaves the query leaves the board, unless an agent works on it.
-- **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → GitLab). A board can have more than one.
+- **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → Connections → GitLab). A board can have more than one.
   - **Which**: review requested from me, assigned to me, made by me, or "All in these projects" (every open merge request of the projects).
   - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
   - **Labels**: the merge request must have all of them. **Also draft merge requests**: drafts make cards too.
@@ -252,7 +252,7 @@ A move to another lane changes the board only. The ticket keeps its Jira status,
 This is the same for the agent pipeline: the run log says "Moved to QA on the board only".
 
 Two cases also move the ticket in Jira:
-- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Sources, in the Jira query of the board).
+- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Board → Sources, in the Jira query of the board).
 - The board's Autopilot is on and not paused: nobody is there to answer the offer.
 
 ### When Jira does not follow
@@ -321,20 +321,20 @@ The filter bar above the board narrows the tickets. Prompt Factory saves the fil
 
 The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or else it searches GitLab for the ticket key in the title, the description and the branch (at most every 10 minutes for each ticket). **Not checked yet** shows the tickets that Prompt Factory did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
-A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Board.
+A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Board → Sources.
 
 The end of the filter bar shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the filter bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
 
 ## Git
 
-**Settings → Git** has two settings:
+**Settings → Connections → Git** has two settings:
 
 - **Branch prefix** (default `factory/`; settings from before the new name keep `handoff/`). The name of a new agent branch is the prefix, the ticket key and the start of the summary, for example `factory/pay-12-fix-refund-retries`. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a `/`, and characters that git does not allow become `-`. The page shows the next branch name. You can still change the name in the start dialog. Branches that exist keep their names.
 - **Add attribution** (off by default). On: Prompt Factory names itself in its Jira comments ("QA passed (Prompt Factory, round 1)", "Merge request (Prompt Factory)") and in the merge request description ("Opened by Prompt Factory"), and the agents can add their usual credit lines to commits and pull requests. Off: Prompt Factory leaves its name out, and the implementation agent's instructions say not to add `Co-Authored-By` trailers, "Generated with" lines or agent names to commits and pull request text. The rule also applies to the fix turns in the same thread.
 
 ## Web access
 
-**Settings → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Prompt Factory window, so the window must stay open.
+**Settings → App → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Prompt Factory window, so the window must stay open.
 
 - **Serve the board to browsers** turns the server on or off. Changes on this page apply at once, and Prompt Factory starts the server again when it starts.
 - **Who can connect**: *This computer only* (`127.0.0.1`, the default) or *All networks of this computer* (`0.0.0.0`). **Port**: default 7437.
@@ -343,11 +343,11 @@ The end of the filter bar shows when Prompt Factory last loaded the tickets ("Sy
 
 **The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
 
-Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. The filters are one row that you swipe sideways, a filter menu opens at the bottom of the screen, and the refresh button stays at the end of the row.
+Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. The filters are one row that you swipe sideways, a filter menu opens at the bottom of the screen, and the refresh button stays at the end of the row.
 
 ## GitLab
 
-Connect GitLab in Settings → GitLab with its URL and a personal access token with the `api` scope. Prompt Factory keeps the token in the system keyring.
+Connect GitLab in Settings → Connections → GitLab with its URL and a personal access token with the `api` scope. Prompt Factory keeps the token in the system keyring.
 
 When a ticket enters a lane with the step **Open a merge request** (for example Done, after QA passes), or when you click **Open merge request** in the ticket panel:
 
@@ -370,7 +370,7 @@ There is no mapping from Jira projects to repositories. The start dialog has a *
 
 Prompt Factory uses the T3 Code style: the same sidebar shell, controls, type and icons. `DESIGN.md` records the design rules.
 
-**Settings → Appearance** has the same settings as T3 Code's Appearance page:
+**Settings → App → Appearance** has the same settings as T3 Code's Appearance page:
 
 - **Theme.** The default is *Same as T3 Code*: Prompt Factory reads your current T3 Code theme from `~/.t3/userdata` and makes its colours from it in the same way T3 Code does. It changes when the Prompt Factory window gets focus. You can also pick a theme for Prompt Factory only.
 - **Mode** (system, light or dark), **Contrast** (50–200%) and **Panel animation** (0–400 ms).
@@ -429,7 +429,7 @@ Prompt Factory reads the comments and attachments when you open a ticket, and ag
 
 ## Prompt templates
 
-**Settings → Prompts** has the templates of the messages to the agents:
+**Settings → Agents → Prompts** has the templates of the messages to the agents:
 
 - **Implementation agent**: its first message. The start dialog shows the result, and you can still change it there for one ticket.
 - **QA agent**: its message. QA starts by itself, so this is exactly what the QA agent gets.
@@ -442,7 +442,7 @@ Prompt Factory adds the rules that the workflow needs after the template: for th
 
 ## About
 
-**Settings → About** shows the version, the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
+**Settings → App → About** shows the version, the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
 
 ## Debug mode
 
@@ -468,7 +468,7 @@ Start Prompt Factory with `prompt-factory --debug` (or set `HANDOFF_DEBUG=1`) to
   - each UI command with its arguments, time and error, JavaScript errors, rejected promises, and `console.error`. A browser's lines start with `[browser]`.
 
   Known tokens, the token of a login link, and arguments named like `token`, `secret`, `value`, `code` or `password` are replaced with `‹secret›` or `‹hidden›`.
-- **Settings → Debug.** It shows the log live, with an **Errors** filter. **Copy report** copies the versions, the connections, the runs, the settings (prompt texts as their size) and the last 300 log lines, ready for a bug report or a chat. **Open the inspector** opens the WebKit inspector of the window. A red **Debug** badge in the top bar opens this page.
+- **Settings → App → Debug.** It shows the log live, with an **Errors** filter. **Copy report** copies the versions, the connections, the runs, the settings (prompt texts as their size) and the last 300 log lines, ready for a bug report or a chat. **Open the inspector** opens the WebKit inspector of the window. A red **Debug** badge in the top bar opens this page.
 
 ## How it talks to T3 Code
 
@@ -514,7 +514,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
 | `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |
 | `src/config.rs` | Settings file and token storage |
-| `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → Appearance |
+| `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → App → Appearance |
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
 | `src/debug.rs` | Debug mode: its profile, the log and `credentials.json` |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |

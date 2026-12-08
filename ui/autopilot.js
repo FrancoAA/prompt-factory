@@ -363,7 +363,7 @@ function showAutopilotPage(main, cfg, b, changed) {
         </div>
       </div>
       <div class="ap-sec"><h3>Merge requests</h3>
-        ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}Autopilot reads the pipeline and the conflicts from GitLab. Connect GitLab in Settings → GitLab.</p>`}
+        ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}Autopilot reads the pipeline and the conflicts from GitLab. Connect GitLab in Settings → Connections → GitLab.</p>`}
         <p class="help ap-note">${ic("gitMerge")}<span>To merge after approval, add the step <b>Merge when approved</b> to a lane in Settings → Lanes. The pause holds those merges too.</span></p>
         <div class="ap-rows">
           ${row(

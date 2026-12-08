@@ -31,7 +31,7 @@ pub fn key_of(mr: &MergeRequest) -> String {
     format!("{}!{}", mr.project_path, mr.iid)
 }
 
-/// The last read of a source, for Settings → Sources.
+/// The last read of a source, for Settings → Board → Sources.
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceStatus {

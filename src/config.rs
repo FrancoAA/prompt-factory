@@ -568,7 +568,7 @@ pub fn default_lanes() -> Vec<Lane> {
     DEFAULT_LANES.iter().map(|(id, _)| default_lane(id)).collect()
 }
 
-/// Settings → Web access: serve the board to browsers on the network.
+/// Settings → App → Web access: serve the board to browsers on the network.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WebSettings {
@@ -584,7 +584,7 @@ impl Default for WebSettings {
     }
 }
 
-/// Branch names and credit lines. Settings → Git.
+/// Branch names and credit lines. Settings → Connections → Git.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitSettings {
@@ -603,7 +603,7 @@ impl Default for GitSettings {
     }
 }
 
-/// Settings → Appearance. The same choices as T3 Code's Appearance page,
+/// Settings → App → Appearance. The same choices as T3 Code's Appearance page,
 /// where Prompt Factory has the surface for them, and the compact view.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -745,9 +745,9 @@ pub struct Config {
     pub gitlab: GitLabConfig,
     pub git: GitSettings,
     pub web: WebSettings,
-    /// Prompt templates from Settings → Prompts.
+    /// Prompt templates from Settings → Agents → Prompts.
     pub prompts: PromptTemplates,
-    /// Settings → Appearance.
+    /// Settings → App → Appearance.
     pub appearance: Appearance,
     /// Local tasks: tasks that live only in Prompt Factory.
     pub tasks: TaskSettings,
@@ -1412,7 +1412,7 @@ pub enum Vault {
     GitLab,
     /// The secret header value of a webhook action (by action id).
     Action,
-    /// The access token of the web server (Settings → Web access).
+    /// The access token of the web server (Settings → App → Web access).
     Web,
 }
 

@@ -165,7 +165,7 @@ commands! {
         Ok(sh.snapshot())
     }
 
-    /// The theme files in the theme folders (Settings → Appearance).
+    /// The theme files in the theme folders (Settings → App → Appearance).
     sync fn list_themes(&sh) -> themes::ThemeList {
         Ok(themes::list(&sh.t3.userdata()))
     }
@@ -187,7 +187,7 @@ commands! {
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
             // The Jira and GitLab connections and the board filters have their own commands.
-            // Web access too (Settings → Web access applies at once).
+            // Web access too (Settings → App → Web access applies at once).
             let (jira, gitlab, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone());
             let filters: Vec<(String, config::BoardFilter)> = cur.boards.iter().map(|b| (b.id.clone(), b.filter.clone())).collect();
             // A deleted action's secret goes too.
@@ -319,7 +319,7 @@ commands! {
         snap(&sh, engine::forward_comment(&sh, &key, &author, &text).await)
     }
 
-    /// The default templates and the placeholders, for Settings → Prompts.
+    /// The default templates and the placeholders, for Settings → Agents → Prompts.
     sync fn prompt_defaults() -> PromptDefaults {
         Ok(PromptDefaults {
             implement: prompts::DEFAULT_IMPLEMENT,
@@ -660,7 +660,7 @@ fn open_themes_folder(app: tauri::AppHandle) -> Res<()> {
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
 }
 
-/// The interface size of the desktop app: the webview zoom (Settings → Appearance).
+/// The interface size of the desktop app: the webview zoom (Settings → App → Appearance).
 #[tauri::command]
 fn set_zoom(app: tauri::AppHandle, scale: f64) -> Res<()> {
     let Some(w) = app.get_webview_window("main") else { return Ok(()) };
@@ -881,7 +881,7 @@ fn notify(app: tauri::AppHandle, key: String, title: String, body: String) {
     });
 }
 
-/// Settings → Web access. Only the window can change it, not a browser.
+/// Settings → App → Web access. Only the window can change it, not a browser.
 #[tauri::command]
 fn web_status(sh: State<'_, S>) -> web::WebStatus {
     web::status(&sh)
