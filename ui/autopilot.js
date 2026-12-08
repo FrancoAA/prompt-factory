@@ -10,7 +10,7 @@ const AP_PRESETS = {
   supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "wait" },
   full: { title: "Full", text: "A stand-in also answers questions. You merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "standin" },
 };
-// No preset turns on "Merge after approval": only the user does.
+// Merges are not here: the "Merge when approved" lane step does them (Settings → Lanes).
 
 /** A lane for cards that QA failed: a lane named like "Blocked" that starts nothing. */
 function apGuessLane(cfg) {
@@ -46,7 +46,6 @@ function apChanges(cfg) {
   if (!!ap.fixPipeline !== p.fixPipeline) out.push(ap.fixPipeline ? "fixes failed pipelines" : "does not fix failed pipelines");
   if (!!ap.fixConflicts !== p.fixConflicts) out.push(ap.fixConflicts ? "fixes merge conflicts" : "does not fix merge conflicts");
   if ((ap.questions || "wait") !== p.questions) out.push(ap.questions === "standin" ? "lets a stand-in answer questions" : "leaves questions to you");
-  if (ap.mergeAfterApproval) out.push("merges after approval");
   return out;
 }
 
@@ -367,6 +366,7 @@ function showAutopilotPage(main, cfg, b, changed) {
       </div>
       <div class="ap-sec"><h3>Merge requests</h3>
         ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}Autopilot reads the pipeline and the conflicts from GitLab. Connect GitLab in Settings → GitLab.</p>`}
+        <p class="help ap-note">${ic("gitMerge")}To merge after approval, add the step <b>Merge when approved</b> to a lane in Settings → Lanes. The pause holds those merges too.</p>
         <div class="ap-rows">
           ${row(
             "Fix a failed pipeline",
@@ -377,11 +377,6 @@ function showAutopilotPage(main, cfg, b, changed) {
             "Fix merge conflicts",
             "Autopilot asks the developer agent to rebase onto the target branch and fix the conflicts. At most 2 times for a ticket.",
             sw("fixConflicts", ap.fixConflicts, "Fix merge conflicts")
-          )}
-          ${row(
-            "Merge after approval",
-            "Off by default. No preset turns it on. When the work passed QA, at least one reviewer approved (and every approval that GitLab requires), the pipeline passed and GitLab can merge, Autopilot merges, or adds to the merge train. Autopilot never approves.",
-            sw("mergeAfterApproval", ap.mergeAfterApproval, "Merge after approval")
           )}
         </div>
       </div>
@@ -420,20 +415,6 @@ function showAutopilotPage(main, cfg, b, changed) {
       let v = el.type === "checkbox" ? el.checked : el.value;
       if (el.type === "number") v = Math.max(Number(el.min) || 0, Math.min(Number(el.max) || 1e9, Number(el.value) || 0));
       if (k === "pickUp" && v && !ap.fromLane) ap.fromLane = b.lanes[0]?.id || "";
-      if (k === "mergeAfterApproval" && v) {
-        // Merges cannot be undone: ask first.
-        el.checked = false;
-        confirmDialog({
-          title: "Let Autopilot merge?",
-          text: "Autopilot merges a merge request without asking you when a reviewer approved it and its pipeline passed. A merge cannot be undone. Save the settings to turn it on.",
-          ok: "Merge after approval",
-        }).then((yes) => {
-          if (!yes) return;
-          set(k, true);
-          draw();
-        });
-        return;
-      }
       set(k, v);
       if (el.type !== "number") draw();
     } else if (el.dataset.ruleField) {

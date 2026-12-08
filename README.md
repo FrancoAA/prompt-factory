@@ -67,7 +67,7 @@ Autopilot looks at the boards every 30 seconds, and at once when you save a chan
 
 When Autopilot is on, the top bar has an **Autopilot** button. It shows the state: the number of agents at work, *paused*, the next start of the working hours, *budget used*, or *T3 Code is not running*. A click opens a panel with the next tickets in the lane, the tickets it skips and why, the last steps it did, **Pause** (or the switch), **Full log** and **Settings**. Each step also goes on the card's timeline, and a card that Autopilot started has an **Auto** tag. The log (`autopilot-log.json` in the app data folder) keeps the last 300 steps.
 
-**Merge after approval** is off by default, and no preset turns it on. When you turn it on (Prompt Factory asks first), Autopilot merges a merge request, or adds it to the merge train, when all of these are true: the work passed QA, at least one reviewer approved (and every approval that GitLab requires), the pipeline passed, it has no conflicts and is no draft, and GitLab says it can merge. QA checked the head commit of the merge request: after a new push, Autopilot waits for QA again, and when the head changes just before the merge, it merges nothing. It tries each head commit once. The working hours and the pause stop it. Autopilot never approves a merge request.
+Autopilot does not merge. To merge after approval, add the lane step **Merge when approved** (see Lanes). Settings from before this version with Autopilot's old **Merge after approval** switch on get the step on the lane where a QA pass lands.
 
 ## Keyboard
 
@@ -233,7 +233,15 @@ Each lane has:
 | **Jira statuses** | The statuses the lane shows. A move to the lane sets one of them: the drop status first, then the others in their order. A status with an eye icon only shows in the lane: a move never sets it. Set them here or in the **Jira statuses** table (below). |
 | **A drop sets the status** | The Jira status Prompt Factory sets when you drop a card on the lane. *Any status of this lane* uses the first one Jira allows. |
 | **Label** (optional) | Tickets with this label show in the lane. When Jira has no status for the lane, Prompt Factory adds the label instead, and removes it when the card leaves. The QA lane uses `agent-qa`, so a workflow with no QA status still works. |
-| **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request** and **Add a Jira comment** (placeholders such as `{{summary}}` work). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
+| **When a card enters, in order** | The steps that run when a card enters the lane, one after the other. Built-in steps: **Start the implementation agent** (opens the start dialog, or sends waiting QA findings back), **Start the QA agent**, **Open a merge request**, **Add a Jira comment** (placeholders such as `{{summary}}` work) and **Merge when approved** (see below). You can also add a stage of the board (see Stages) or your own actions (see below). Each step can have **Only for cards from**: a list of lanes. An empty list means any lane. |
+
+**Merge when approved** merges the merge request of each card in the lane, or adds it to the merge train, when all of these are true:
+- The agent finished and no agent works on the card. If QA ran, it passed.
+- At least one reviewer approved, and every approval that GitLab requires is there.
+- The pipeline passed, the merge request has no conflicts and is no draft, and GitLab says it can merge.
+- If QA ran, QA checked the head commit of the merge request. After a new push the card waits for QA again. If the head changes just before the merge, nothing merges.
+
+The card waits in the lane until then; it tries each head commit once. A card that leaves the lane does not merge. The step runs for every card in the lane, so it has no **Only for cards from**. Prompt Factory asks before it adds the step, because a merge cannot be undone. The board's Autopilot pause holds the merges; the working hours and the budget do not, because a merge starts no agent. Prompt Factory never approves a merge request. The step needs GitLab.
 
 Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that an agent step sends to a lane that starts the implementation agent only moves: the agent does not start again.
 

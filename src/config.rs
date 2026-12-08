@@ -133,7 +133,10 @@ pub mod step {
     pub const OPEN_MR: &str = "openMr";
     /// Add a Jira comment (the step's `comment` text).
     pub const COMMENT: &str = "comment";
-    pub const BUILTIN: [&str; 4] = [START_AGENT, START_QA, OPEN_MR, COMMENT];
+    /// Merge the card's merge request when it is approved and its pipeline
+    /// passed (see `autopilot::merges`). The card waits in the lane until then.
+    pub const MERGE: &str = "merge";
+    pub const BUILTIN: [&str; 5] = [START_AGENT, START_QA, OPEN_MR, COMMENT, MERGE];
     /// A step `stage:<id>` starts the board's stage with that id.
     pub const STAGE: &str = "stage:";
 
@@ -948,7 +951,8 @@ impl Board {
         for l in lanes.iter_mut() {
             l.actions.retain(|s| step::BUILTIN.contains(&s.action.as_str()) || actions.contains(&s.action));
             for s in l.actions.iter_mut() {
-                s.from.retain(|f| lane_ids.contains(f) && *f != l.id);
+                // The merge step acts on every card in the lane, wherever it came from.
+                s.from.retain(|f| lane_ids.contains(f) && *f != l.id && s.action != step::MERGE);
                 s.comment = s.comment.trim().to_string();
             }
         }
@@ -968,6 +972,15 @@ impl Board {
         }
         if a.max_rounds == 0 {
             a.max_rounds = 1;
+        }
+        // Autopilot's old "Merge after approval": the merge step goes on the
+        // lane where a QA pass lands ("Stay in its lane": the QA lane).
+        if std::mem::take(&mut self.autopilot.merge_after_approval) {
+            let qa = self.qa_lane();
+            let land = if !qa.is_empty() && self.automation.after_pass.is_empty() { qa } else { self.done_lane() };
+            if let Some(l) = self.lanes.iter_mut().find(|l| l.id == land && !l.has(step::MERGE)) {
+                l.actions.push(LaneStep { action: step::MERGE.into(), ..Default::default() });
+            }
         }
         self.jql = self.jql.trim().to_string();
         self.name = self.name.trim().to_string();
@@ -1068,8 +1081,9 @@ pub struct Autopilot {
     /// When an agent asks a question: wait (for the user) | standin (a
     /// stand-in agent answers when it is sure).
     pub questions: String,
-    /// Merge when the reviewers approved and the pipeline passed. Off by
-    /// default; no preset turns it on. Autopilot never approves.
+    /// Settings before the "Merge when approved" lane step: read once, never
+    /// written. `Board::normalize` puts the step on the lane where a QA pass lands.
+    #[serde(skip_serializing)]
     pub merge_after_approval: bool,
     /// Agents at the same time, the agents the user starts included.
     pub max_agents: u32,
@@ -1113,7 +1127,6 @@ impl Autopilot {
         self.pick_up || self.qa_fail == "lane" || self.retries > 0 || self.fix_pipeline
             || self.fix_conflicts
             || self.questions == "standin"
-            || self.merge_after_approval
     }
 }
 
@@ -1600,6 +1613,37 @@ mod tests {
         assert_eq!(done.actions[0].from, ["qa"]);
         assert_eq!(done.steps_from("qa").len(), 1);
         assert!(done.steps_from("inProgress").is_empty());
+    }
+
+    #[test]
+    fn merge_switch_becomes_a_lane_step() {
+        let board = |after_pass: &str| {
+            let v = format!(
+                r#"{{"boards":[{{"id":"dev","lanes":[{{"id":"todo"}},{{"id":"work","actions":[{{"action":"startAgent"}}]}},{{"id":"qa","actions":[{{"action":"startQa"}}]}},{{"id":"review"}},{{"id":"done"}}],
+                "automation":{{"afterAgent":"@next","afterPass":"{after_pass}"}},"autopilot":{{"mergeAfterApproval":true}}}}]}}"#
+            );
+            let mut cfg: Config = serde_json::from_str(&v).unwrap();
+            cfg.normalize();
+            cfg.boards.remove(0)
+        };
+        let lanes_with_merge = |b: &Board| b.lanes.iter().filter(|l| l.has(step::MERGE)).map(|l| l.id.clone()).collect::<Vec<_>>();
+        // The lane where a QA pass lands.
+        let b = board("@next");
+        assert_eq!(lanes_with_merge(&b), ["review"]);
+        assert!(!b.autopilot.merge_after_approval);
+        // "Stay in its lane": the QA lane.
+        assert_eq!(lanes_with_merge(&board("")), ["qa"]);
+        // Once: saved and read again, nothing more.
+        let out = serde_json::to_string(&b).unwrap();
+        assert!(!out.contains("mergeAfterApproval"));
+        let mut again: Board = serde_json::from_str(&out).unwrap();
+        again.normalize(&Default::default());
+        assert_eq!(again, b);
+        // The merge step runs for every card in its lane: no "from".
+        let mut b = b;
+        b.lanes[3].actions[0].from = vec!["qa".into()];
+        b.normalize(&Default::default());
+        assert!(b.lanes[3].actions[0].from.is_empty());
     }
 
     #[test]
