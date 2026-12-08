@@ -1817,6 +1817,12 @@ body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work { dis
 .ap-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; color: var(--run-text); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: 5px; padding: 0 5px; height: 17px; flex: none; }
 .ap-tag svg.i { width: 10px; height: 10px; }
+.ap-tag.ready { border-style: dashed; }
+.ap-qrow { display: flex; align-items: center; gap: 6px; }
+.ap-qrow .ap-qr { flex: 1; min-width: 0; }
+.ap-mk { flex: none; height: 24px; }
+.ap-qr .sub.ready { display: inline-flex; align-items: center; gap: 3px; color: var(--run-text); }
+.ap-qr .sub.ready svg.i { width: 11px; height: 11px; flex: none; }
 .ap-sec { display: grid; gap: 2px; }
 .ap-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .ap-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 3px 0 9px; border: 1px solid var(--input); border-radius: var(--control-radius); font-size: 12.5px; }
