@@ -1980,6 +1980,7 @@ async function holdToJira(key, what) {
     btn: document.querySelector(`#drawer-head [data-act="${what}"]`),
   });
   if (!done) return;
+  document.querySelectorAll(`#toasts .toast[data-offer="${CSS.escape(key)}"]`).forEach((t) => t.remove());
   const h = ticket(key)?.hold;
   if (h && !h.unsynced && !h.fits) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
   else toast(retry ? `${key}: Jira follows the board` : `${key}: status sync on`, "", "good");
@@ -1994,17 +1995,16 @@ function stableJson(v) {
 function holdRowHtml(t) {
   const h = t.hold;
   if (!h || h.fits) return "";
+  // A board-only move is the user's choice: one quiet line. The Jira moves are in the ⋯ menu.
+  if (h.boardOnly)
+    return `<p class="hold-note" title="Move in Jira and Set a Jira status are in the ⋯ menu.">${ic("link")}<span>On the board only. Jira says <b>${esc(t.status)}</b>.</span></p>`;
   const here = lane(t.column)?.name || t.column;
   const text = h.unsynced
     ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`
-    : h.boardOnly
-      ? `Moved to <b>${esc(here)}</b> on the board only. Jira says <b>${esc(t.status)}</b>.`
-      : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
+    : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
   const acts = h.unsynced
     ? [["sync-on", "link", "Sync the status again"], ["hold-status", "", "Set a Jira status…"]]
-    : h.boardOnly
-      ? [["hold-retry", "link", "Move in Jira"], ["hold-status", "", "Set a Jira status…"]]
-      : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
+    : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
   return `<div class="hold-row">${ic(h.unsynced ? "unlink" : "link")}<div class="hold-tx"><p>${text}</p>${
     h.reason ? `<p class="hold-why">${esc(h.reason)}</p>` : ""
   }<div class="hold-acts">${acts
@@ -2374,11 +2374,13 @@ async function onDrop(key, from, to) {
   try {
     applySnapshot(await invoke("move_ticket", { key, lane: to }));
     const h = ticket(key)?.hold;
-    if (h && h.boardOnly && !h.fits && h.lane === to)
+    if (h && h.boardOnly && !h.fits && h.lane === to) {
       toast(`Moved ${key} to ${target?.name || to}`, `On the board only. Jira stays in ${ticket(key).status}.`, "", {
         action: { label: "Move in Jira too", run: () => holdToJira(key, "hold-retry") },
       });
-    else if (h && !h.unsynced && !h.fits && h.lane === to)
+      // holdToJira closes the offer when Jira moves another way (the ⋯ menu).
+      $("#toasts").lastElementChild.dataset.offer = key;
+    } else if (h && !h.unsynced && !h.fits && h.lane === to)
       toast(`Moved ${key} to ${target?.name || to}`, `${h.reason} The card stays where you put it.`, "warn");
     dropFeedback(key, from, target);
   } catch (err) {
@@ -2937,8 +2939,13 @@ function menuItems(t, r) {
   }
   if (!t.local && snap.connected) {
     items.push({ head: "Jira status" });
-    if (t.hold?.unsynced) items.push({ act: "sync-on", icon: "link", label: "Sync the status again", hint: "Jira gets the card's lane when it can." });
-    else items.push({ act: "sync-off", icon: "unlink", label: "Stop syncing the status", hint: "The card stays where you put it. A move changes the board only." });
+    const h = t.hold;
+    if (h?.boardOnly && !h.fits) {
+      items.push({ act: "hold-retry", icon: "link", label: "Move in Jira", hint: `Jira gets a status of ${lane(t.column)?.name || "the card's lane"}.` });
+      items.push({ act: "hold-status", icon: "list", label: "Set a Jira status…", hint: "Choose from the moves that Jira allows now. The card stays here." });
+    }
+    if (h?.unsynced) items.push({ act: "sync-on", icon: "link", label: "Sync the status again", hint: "Jira gets the card's lane when it can." });
+    else items.push({ act: "sync-off", icon: "unlink", label: "Stop syncing the status", hint: "The card stays where you put it, also when the status changes in Jira." });
   }
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
   if (t.local && !isMrCard(t) && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
