@@ -578,30 +578,6 @@ commands! {
         tokio::task::spawn_blocking(move || stats::collect(&sh)).await.map_err(err)
     }
 
-    async fn stats_digest(&sh, key: String, started: String) -> stats::Digest {
-        let sh = sh.inner().clone();
-        tokio::task::spawn_blocking(move || stats::digest(&sh, &key, &started)).await.map_err(err)?.map_err(err)
-    }
-
-    async fn stats_period_digest(&sh, days: u32) -> stats::PeriodDigest {
-        let sh = sh.inner().clone();
-        tokio::task::spawn_blocking(move || stats::period_digest(&sh, days)).await.map_err(err)?.map_err(err)
-    }
-
-    sync fn optimize_state(&sh) -> stats::OptStore {
-        Ok(stats::opt_state(&sh))
-    }
-
-    sync fn optimize_start(&sh, scope: String) -> stats::OptStore {
-        stats::opt_start(&sh, scope).map_err(err)?;
-        Ok(stats::opt_state(&sh))
-    }
-
-    sync fn optimize_decide(&sh, scope: String, id: String, decision: String) -> stats::OptStore {
-        stats::opt_decide(&sh, &scope, &id, &decision).map_err(err)?;
-        Ok(stats::opt_state(&sh))
-    }
-
     async fn set_filter(&sh, filter: BoardFilter, board: Option<String>) -> Snapshot {
         let board = board.unwrap_or_else(|| sh.config().first_board());
         snap(&sh, engine::set_filter(&sh, &board, filter).await)

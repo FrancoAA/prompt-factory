@@ -537,7 +537,6 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/debug.rs` | Debug mode: its profile, the log and `credentials.json` |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
 | `themes/` | The stock theme files (JSON) and their format |
-| `mockups/` | The first design mockups |
 
 ## Limits
 
