@@ -665,11 +665,9 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let autopilot = cfg
-            .boards
-            .iter()
-            .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown }, t3_online)))
-            .collect();
+        let ready = crate::autopilot::ready_marks();
+        let info = crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown, ready: &ready };
+        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &info, t3_online))).collect();
         Snapshot {
             load_problems: crate::store::problems(),
             autopilot,

@@ -51,7 +51,7 @@ function apChanges(cfg) {
 
 // ------------------------------------------------------------ top bar
 
-const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"], answer: ["run", "message"], ask: ["wait", "help"], merge: ["pass", "gitMerge"] };
+const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"], answer: ["run", "message"], ask: ["wait", "help"], merge: ["pass", "gitMerge"], mark: ["run", "pilot"] };
 
 function apPillHtml(st, ap) {
   const agents = `<span class="dim">· ${st.working} of ${st.maxAgents} agent${st.maxAgents === 1 ? "" : "s"}</span>`;
@@ -121,10 +121,15 @@ function apDrawPanel() {
   const pct = st.budget > 0 && st.spent != null ? Math.min(100, (st.spent / st.budget) * 100) : null;
   const preset = `${AP_PRESETS[ap.preset]?.title || "Assist"}${apChanges(curBoard()).length ? " · changed" : ""}`;
 
-  const q = (n, x) =>
+  const row = (n, x) =>
     `<button type="button" class="ap-qr ${x.reason ? "skip" : ""}" data-ap-open="${esc(x.key)}" title="${esc(x.reason || x.summary)}"><span class="n">${n}</span><span class="k">${esc(x.key)}</span><span class="t">${esc(
       x.summary
-    )}</span><span class="sub">${esc(x.reason ? x.reason : x.priority)}</span></button>`;
+    )}</span>${x.marked && !x.reason ? `<span class="sub ready" title="Ready for Autopilot">${ic("pilot")}Ready</span>` : `<span class="sub">${esc(x.reason ? x.reason : x.priority)}</span>`}</button>`;
+  // Only the "Only tickets with" rules stop it: a mark lets Autopilot take it.
+  const q = (n, x) =>
+    x.markable
+      ? `<div class="ap-qrow">${row(n, x)}<button type="button" class="btn outline xs ap-mk" data-ap-ready="${esc(x.key)}" title="Ready for Autopilot: Autopilot starts it when an agent slot is free">${ic("pilot")}Ready</button></div>`
+      : row(n, x);
   // Autopilot starts only the tickets that the board filters show.
   const hidden = st.hidden
     ? `<p class="help ap-hidden">${ic("filter")}${st.hidden === 1 ? "1 ticket" : `${st.hidden} tickets`} in this lane ${st.hidden === 1 ? "is" : "are"} hidden by the filters. Autopilot does not start ${st.hidden === 1 ? "it" : "them"}.</p>`
@@ -193,6 +198,11 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#ap-full")) {
     apClose();
     return openAutopilotLog();
+  }
+  const mk = e.target.closest("[data-ap-ready]");
+  if (mk) {
+    const key = mk.dataset.apReady;
+    return act(() => invoke("autopilot_ready", { key, ready: true }), { ok: `${key} is ready for Autopilot`, err: "Could not change the mark", btn: mk });
   }
   const open = e.target.closest("[data-ap-open]");
   if (open) {
