@@ -1995,9 +1995,9 @@ function stableJson(v) {
 function holdRowHtml(t) {
   const h = t.hold;
   if (!h || h.fits) return "";
-  // A board-only move is the user's choice: one quiet line. The Jira moves are in the ⋯ menu.
-  if (h.boardOnly)
-    return `<p class="hold-note" title="Move in Jira and Set a Jira status are in the ⋯ menu.">${ic("link")}<span>On the board only. Jira says <b>${esc(t.status)}</b>.</span></p>`;
+  // A board-only move is the user's choice: the panel head already shows the
+  // Jira status, and the Jira moves are in the ⋯ menu.
+  if (h.boardOnly) return "";
   const here = lane(t.column)?.name || t.column;
   const text = h.unsynced
     ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`

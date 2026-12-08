@@ -247,7 +247,7 @@ Steps run when you drop a card, use **Move to** in the ticket panel, or when the
 
 ### Moves and the Jira status
 
-A move to another lane changes the board only. The ticket keeps its Jira status, and the toast offers **Move in Jira too**. The card and the ticket panel show a quiet line with the Jira status ("On the board only. Jira says *In Dev*."). **Move in Jira** and **Set a Jira status…** are in the ⋯ menu of the ticket panel. A status change made in Jira wins: the card follows Jira again.
+A move to another lane changes the board only. The ticket keeps its Jira status, and the toast offers **Move in Jira too**. The card shows a quiet line with the Jira status ("Jira: In Dev"); the ticket panel shows it at the top, as for every ticket. **Move in Jira** and **Set a Jira status…** are in the ⋯ menu of the ticket panel. A status change made in Jira wins: the card follows Jira again.
 
 This is the same for the agent pipeline: the run log says "Moved to QA on the board only".
 
