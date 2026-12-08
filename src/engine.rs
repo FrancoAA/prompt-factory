@@ -654,7 +654,7 @@ impl Shared {
                     pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found).map(|m| (key.clone(), m.clone()))
                 })
                 .collect();
-            let unknown = tickets
+            let unknown: Vec<String> = tickets
                 .iter()
                 .map(|t| &t.ticket.key)
                 .filter(|k| !mrs.contains_key(*k) && !found.get(*k).is_some_and(|f| f.searched))
@@ -668,7 +668,7 @@ impl Shared {
         let autopilot = cfg
             .boards
             .iter()
-            .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online)))
+            .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown }, t3_online)))
             .collect();
         Snapshot {
             load_problems: crate::store::problems(),

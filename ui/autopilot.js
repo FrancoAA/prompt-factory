@@ -125,12 +125,16 @@ function apDrawPanel() {
     `<button type="button" class="ap-qr ${x.reason ? "skip" : ""}" data-ap-open="${esc(x.key)}" title="${esc(x.reason || x.summary)}"><span class="n">${n}</span><span class="k">${esc(x.key)}</span><span class="t">${esc(
       x.summary
     )}</span><span class="sub">${esc(x.reason ? x.reason : x.priority)}</span></button>`;
+  // Autopilot starts only the tickets that the board filters show.
+  const hidden = st.hidden
+    ? `<p class="help ap-hidden">${ic("filter")}${st.hidden === 1 ? "1 ticket" : `${st.hidden} tickets`} in this lane ${st.hidden === 1 ? "is" : "are"} hidden by the filters. Autopilot does not start ${st.hidden === 1 ? "it" : "them"}.</p>`
+    : "";
   const next = ap.pickUp
     ? `<section><div class="ap-lbl">Next in ${esc(laneName(ap.fromLane) || "the first lane")}</div><div class="ap-q">${
         st.next.length || st.skipped.length
           ? st.next.map((x, i) => q(i + 1, x)).join("") + st.skipped.slice(0, 3).map((x) => q("", x)).join("")
-          : `<p class="help" style="margin:0">No ticket waits in this lane.</p>`
-      }</div></section>`
+          : `<p class="help" style="margin:0">${st.hidden ? "No ticket that the filters show waits in this lane." : "No ticket waits in this lane."}</p>`
+      }</div>${hidden}</section>`
     : "";
   const log = st.log.length
     ? st.log
