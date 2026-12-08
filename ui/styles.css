@@ -589,22 +589,23 @@ body.resizing .drawer { animation: none; }
 .status-move .sm-tx > span { color: var(--text-muted); font-size: 12px; }
 
 /* status card: what happens now and the next step */
-.state { margin-top: 12px; border-radius: 12px; padding: 14px 16px; border: 1px solid var(--border); background: var(--muted); display: grid; gap: 5px; }
-.state-h { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 14px; }
-.state-h .st svg.i { width: 16px; height: 16px; }
-/* A card with a list folds: the head is the toggle, the actions stay. */
-.state-body { display: grid; gap: 5px; }
+.state { margin-top: 12px; border-radius: 10px; padding: 6px 6px 6px 12px; border: 1px solid var(--border); background: var(--muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+/* One row: icon, title, short facts, then the actions at the right. They wrap under it in a narrow panel. */
+.state-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 32px; }
+.state-h { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 0; font-weight: 650; font-size: 13.5px; }
+.state-h .st svg.i { width: 15px; height: 15px; }
+.state-t { flex: none; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state-m { flex: 1 1 0; min-width: 0; color: var(--text-muted); font-weight: 400; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A card with a list folds: the row is the toggle. */
+.state-body { display: grid; gap: 5px; padding: 0 6px 6px 0; }
 .state-body[hidden] { display: none; }
 .state-body:empty { display: none; }
-.state-toggle { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; width: 100%; cursor: pointer; border-radius: 6px; font-weight: 650; font-size: 14px; }
+.state-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 0; cursor: pointer; border-radius: 6px; font-weight: 650; font-size: 13.5px; }
 .state-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.state-toggle .state-t { flex: 1; min-width: 0; }
 .state-chev { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 6px; color: var(--text-muted); transition: rotate 0.15s; }
 .state-toggle:hover .state-chev { color: var(--text); background: var(--accent-surface); }
 .state-toggle[aria-expanded="true"] .state-chev { rotate: 180deg; }
 .state-chev svg.i { width: 15px; height: 15px; }
-.state-sum { flex: 1 1 100%; padding-left: 24px; color: color-mix(in srgb, var(--text) 75%, var(--text-muted)); font-size: 13px; font-weight: 400; }
-.state-p { color: color-mix(in srgb, var(--text) 80%, var(--text-muted)); font-size: 13px; padding-left: 24px; overflow-wrap: anywhere; user-select: text; line-height: 1.55; }
 /* The open question, in full: the one place it shows in the panel. */
 .state-q { margin: 8px 0 2px 24px; color: var(--text); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 40vh; overflow: auto; }
 .questions { gap: 12px; max-height: none; }
@@ -649,7 +650,8 @@ body.resizing .drawer { animation: none; }
 .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: none; }
 .tab-dot[class*="tone-"] { display: inline-block; }
 .card-mr { margin-top: 10px; padding-top: 8px; }
-.state-acts { display: flex; gap: 8px; padding-left: 24px; margin-top: 12px; flex-wrap: wrap; }
+.state-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; min-width: 0; max-width: 100%; }
+.state-acts.below { justify-content: flex-start; margin: 6px 0 6px 23px; }
 .state.run { background: var(--run-surface); border-color: color-mix(in srgb, var(--accent) 26%, transparent); }
 .state.run .state-h { color: var(--run-text); }
 .state.qa { background: var(--qa-surface); border-color: color-mix(in srgb, var(--qa) 26%, transparent); }
@@ -661,6 +663,7 @@ body.resizing .drawer { animation: none; }
 .state.fail { background: var(--error-surface); border-color: color-mix(in srgb, var(--error) 30%, transparent); }
 .state.fail .state-h { color: var(--error-fg); }
 .state.idle .state-h .st { color: var(--icon-muted); }
+.state .state-h .state-m { color: var(--text-muted); }
 
 /* ⋯ menu (T3 Code's Menu) */
 .menu-wrap { position: relative; }
@@ -1259,11 +1262,9 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .drawer h2 { font-size: 17px; line-height: 1.28; }
 :where(.compact) .dh-meta { font-size: 12px; }
 :where(.compact) .dh-links { margin-top: 4px; }
-:where(.compact) .state { margin-top: 10px; padding: 10px 12px; border-radius: 10px; }
-:where(.compact) .state-h, :where(.compact) .state-toggle { font-size: 13.5px; }
-:where(.compact) .state-sum, :where(.compact) .state-p { font-size: 12.5px; }
+:where(.compact) .state { margin-top: 10px; padding: 4px 4px 4px 10px; }
+:where(.compact) .state-h, :where(.compact) .state-toggle { font-size: 13px; }
 :where(.compact) .state-q { font-size: 13.5px; line-height: 1.55; }
-:where(.compact) .state-acts { margin-top: 8px; }
 :where(.compact) .tabs { margin: 0 10px 0 14px; }
 :where(.compact) .tabs button { padding: 0 10px; font-size: 12.5px; }
 :where(.compact) .db { padding: 12px 12px max(14px, env(safe-area-inset-bottom)) 14px; gap: 14px; }

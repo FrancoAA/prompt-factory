@@ -2595,7 +2595,7 @@ function renderDrawer() {
   const actionBtn = (a, i) => {
     const kind = a.kind || (i === 0 ? "primary" : "outline");
     const pending = a.act && busyBtn(a.act);
-    return `<button class="btn sm ${kind}" ${a.act ? `data-act="${a.act}"` : `data-url="${esc(a.url)}"`} ${pending || a.disabled ? "disabled" : ""}>${
+    return `<button class="btn sm ${kind}" ${a.act ? `data-act="${a.act}"` : `data-url="${esc(a.url)}"`}${a.tip ? ` title="${esc(a.tip)}"` : ""} ${pending || a.disabled ? "disabled" : ""}>${
       pending ? spinner() : a.icon ? ic(a.icon) : ""
     }${esc(a.label)}</button>`;
   };
@@ -2609,6 +2609,14 @@ function renderDrawer() {
     })
     .join("");
 
+  // One row: icon, title, short facts, actions. The explanation is the tooltip.
+  // A card with a list shows its actions under the list while the list is open.
+  const meta = open ? card.meta : card.sum || card.meta;
+  const stateHead = `${card.icon}<span class="state-t"${card.tip ? ` title="${esc(card.tip)}"` : ""}>${esc(card.title)}</span>${
+    meta ? `<span class="state-m" title="${esc(meta)}">${esc(meta)}</span>` : ""
+  }`;
+  const rowActs = !(foldable && open);
+  const acts = card.actions.length ? `<div class="state-acts${rowActs ? "" : " below"}">${card.actions.map(actionBtn).join("")}</div>` : "";
   setHtml($("#drawer-head"), `
     <div class="dh-bar">${t.issueType ? typeIcon(t.issueType) : ""}<button class="key-copy" data-copy="${esc(t.key)}" data-copy-what="Ticket key copied" title="Copy ${esc(t.key)}">${esc(t.key)}${ic("copy")}</button>${statusBadgeHtml(t)}
       <span class="spacer"></span>
@@ -2629,18 +2637,13 @@ function renderDrawer() {
     }
     <div class="dh-links">${links.join("")}</div>
     <div class="state ${card.tone}" role="status">
-      ${
+      <div class="state-row">${
         foldable
-          ? `<button class="state-h state-toggle" data-act="state-toggle" data-ck="${esc(ck)}" data-field="state-toggle" aria-expanded="${open}" aria-controls="state-body" title="${open ? "Hide" : "Show"} the details">${card.icon}<span class="state-t">${esc(card.title)}</span><span class="state-chev">${ic("chevronDown")}</span>${
-              open || !card.sum ? "" : `<span class="state-sum">${esc(card.sum)}</span>`
-            }</button>`
-          : `<div class="state-h">${card.icon}<span>${esc(card.title)}</span></div>`
-      }
-      <div class="state-body" id="state-body" ${open ? "" : "hidden"}>
-        ${card.text ? `<div class="state-p">${esc(card.text)}</div>` : ""}
-        ${card.html || ""}
-      </div>
-      ${card.actions.length ? `<div class="state-acts">${card.actions.map(actionBtn).join("")}</div>` : ""}
+          ? `<button class="state-h state-toggle" data-act="state-toggle" data-ck="${esc(ck)}" data-field="state-toggle" aria-expanded="${open}" aria-controls="state-body" title="${open ? "Hide" : "Show"} the details">${stateHead}<span class="state-chev">${ic("chevronDown")}</span></button>`
+          : `<div class="state-h">${stateHead}</div>`
+      }${rowActs ? acts : ""}</div>
+      ${foldable ? `<div class="state-body" id="state-body" ${open ? "" : "hidden"}>${card.html}</div>` : ""}
+      ${rowActs ? "" : acts}
     </div>`);
   $("#drawer-head").querySelectorAll(".q-answer").forEach(growTextarea);
   // An open card that leaves the tabs too little room starts closed (until the user opens it).
@@ -2733,21 +2736,23 @@ function stateCard(t, r) {
         tone: needsYou(other) ? "wait" : "idle",
         icon: st("kanban"),
         title: `An agent works on it on ${b?.name || "another board"}`,
-        text: `${runLine(other)}. A ticket has one agent run at a time.`,
+        meta: runLine(other),
+        tip: "A ticket has one agent run at a time.",
         actions: [{ act: "open-other-board", label: `Open it on ${b?.name || "that board"}`, icon: "arrowRight" }],
       };
     }
     const sx = stageNow(t) || stageSent(t);
     if (sx) return stageCard(t, sx);
-    if (inDoneLane(t)) return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", text: "", actions: [] };
+    if (inDoneLane(t)) return { tone: "idle", icon: st("checkCircle"), title: "This ticket is done", actions: [] };
     const v = readiness(t.key);
     const thread = v?.link ? [{ url: v.link, label: "Open the thread", icon: "external", kind: "ghost" }] : [];
     if (v?.verdict === "checking")
       return {
         tone: "run",
         icon: spin,
-        title: `${v.name} checks the ticket · ${ago(v.started)}`,
-        text: "It says if an agent can implement the ticket now, or what information is missing.",
+        title: `${v.name} checks the ticket`,
+        meta: ago(v.started),
+        tip: "It says if an agent can implement the ticket now, or what information is missing.",
         actions: [{ act: "dispatch", label: "Start agent now", icon: "play", kind: "outline" }, ...thread],
       };
     if (v?.verdict === "alreadyDone") {
@@ -2756,9 +2761,9 @@ function stateCard(t, r) {
         tone: "wait",
         icon: st("checkCircle"),
         title: "Already done in the code",
-        text: `${v.name} found that the code already does what the ticket asks, so no agent is needed. Check its evidence, then move the ticket to ${done.name}.`,
+        tip: `${v.name} found that the code already does what the ticket asks, so no agent is needed. Check its evidence, then move the ticket to ${done.name}.`,
         html: v.detail ? `<div class="state-q">${esc(v.detail)}</div>` : "",
-        sum: "The evidence",
+        sum: clip(v.detail || "", 90),
         actions: [
           { act: `move:${done.id}`, label: `Move to ${done.name}`, icon: "checkCircle" },
           { act: "dispatch", label: "Start agent anyway", icon: "play", kind: "ghost" },
@@ -2771,7 +2776,7 @@ function stateCard(t, r) {
         tone: "wait",
         icon: st("help"),
         title: "The ticket needs more information",
-        text: `${v.name} found questions to answer before an agent can implement it. Answer the ones you know here. Ask the reporter the rest.`,
+        tip: `${v.name} found questions to answer before an agent can implement it. Answer the ones you know here. Ask the reporter the rest.`,
         html: questionsHtml(v),
         sum: openQuestions(v).length ? plural(openQuestions(v).length, "open question") : "All questions answered",
         actions: [
@@ -2786,15 +2791,14 @@ function stateCard(t, r) {
         tone: "pass",
         icon: st("checkCircle"),
         title: "Ready to implement",
-        text: `${v.name} found enough information. Its result goes into the agent's instructions.`,
+        tip: `${v.name} found enough information. Its result goes into the agent's instructions.`,
         actions: [{ act: "dispatch", label: "Start agent", icon: "play" }, ...thread],
       };
     return {
       tone: "idle",
       icon: st("bot"),
-      title: "No agent works on this ticket",
-      text: `An agent implements it on a new branch. ${afterAgentText(boardById(t.board) || curBoard())}`.trim(),
-      actions: [{ act: "dispatch", label: "Start agent", icon: "play" }],
+      title: "No agent yet",
+      actions: [{ act: "dispatch", label: "Start agent", icon: "play", tip: `An agent implements it on a new branch. ${afterAgentText(boardById(t.board) || curBoard())}`.trim() }],
     };
   }
   const branch = r.implThread?.branch || r.branch;
@@ -2807,6 +2811,7 @@ function stateCard(t, r) {
     if (r.implThread?.worktreePath && !r.environmentId) acts.push({ act: "open-worktree", label: "Open worktree", icon: "folder", kind: "ghost" });
     return acts;
   };
+  const branchLine = () => [branch && `Branch ${branch}`, repo, where(r)].filter(Boolean).join(" · ");
   switch (r.phase) {
     case "implementing":
     case "qa": {
@@ -2815,9 +2820,9 @@ function stateCard(t, r) {
       return {
         tone: qa ? "qa" : "run",
         icon: spin,
-        title: `${runLine(r)} · ${ago(r.phaseSince)}`,
-        text: [harnessLabel(qa ? r.qa : r.implement, r.environmentId), repo, where(r)].filter(Boolean).join(" · "),
-        actions: href ? [{ url: href, label: "Open in T3 Code", icon: "external", kind: "outline" }] : [],
+        title: runLine(r),
+        meta: [ago(r.phaseSince), harnessLabel(qa ? r.qa : r.implement, r.environmentId), repo, where(r)].filter(Boolean).join(" · "),
+        actions: href ? [{ url: href, label: "T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread in T3 Code" }] : [],
       };
     }
     case "needsInput": {
@@ -2829,8 +2834,8 @@ function stateCard(t, r) {
           icon: st("help"),
           title: runLine(r),
           html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
-          sum: "Why the agent changed nothing",
-          text: "The agent committed nothing, so Prompt Factory did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
+          sum: clip(r.question || "", 90),
+          tip: "The agent committed nothing, so Prompt Factory did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
           actions: [{ act: "done", label: "Mark as done", icon: "checkCircle" }],
         };
       if (r.pendingRequests > 0)
@@ -2838,16 +2843,18 @@ function stateCard(t, r) {
           tone: "wait",
           icon: st("alert"),
           title: runLine(r),
-          text: "The agent asks for an approval. You can answer approvals only in T3 Code.",
-          actions: thread?.link ? [{ url: thread.link, label: "Open in T3 Code", icon: "external" }] : [],
+          meta: "Answer it in T3 Code",
+          tip: "The agent asks for an approval. You can answer approvals only in T3 Code.",
+          actions: thread?.link ? [{ url: thread.link, label: "T3 Code", icon: "external", tip: "Open the agent's thread in T3 Code" }] : [],
         };
       return {
         tone: "wait",
         icon: st("help"),
         title: runLine(r),
         html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
-        sum: "The agent's question",
-        text: r.question ? "" : "Read the last step below, then answer in the box at the bottom.",
+        sum: clip(r.question || "", 90),
+        meta: r.question ? "" : "See the last step below",
+        tip: "Answer in the box at the bottom of the panel.",
         actions: [],
       };
     }
@@ -2857,7 +2864,7 @@ function stateCard(t, r) {
           tone: "wait",
           icon: st("shield"),
           title: runLine(r),
-          text: "The agent finished. Automatic QA is off for this run.",
+          meta: "Automatic QA is off",
           actions: [{ act: "qa", label: "Start QA", icon: "shield" }, ...branchActs()],
         };
       // A board with no QA step: the agent's result ends the agent work.
@@ -2866,15 +2873,14 @@ function stateCard(t, r) {
         tone: "pass",
         icon: st("checkCircle"),
         title: runLine(r),
-        text: `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`,
+        meta: branchLine(),
         actions: [...mr, ...branchActs()],
       };
     }
     case "passed": {
-      const branchText = `Branch ${branch}${repo ? ` in ${repo}` : ""}${r.environmentId ? ` ${where(r)}` : ""}.`;
       const title = `${runLine(r)}${r.round > 1 ? ` in round ${r.round}` : ""}`;
       if (r.mrStep === "pushing")
-        return { tone: "pass", icon: spin, title, text: "The agent pushes the branch. Then Prompt Factory opens the merge request.", actions: [] };
+        return { tone: "pass", icon: spin, title, meta: "Pushing the branch", tip: "The agent pushes the branch. Then Prompt Factory opens the merge request.", actions: [] };
       const canMr = snap.gitlab && r.implThread?.id;
       if (r.mr) {
         // The merge request section under this card shows the details.
@@ -2882,7 +2888,7 @@ function stateCard(t, r) {
           tone: "pass",
           icon: st("checkCircle"),
           title,
-          text: r.mr.state === "closed" ? "The merge request is closed. The branch is still there." : "",
+          meta: r.mr.state === "closed" ? "Merge request closed; the branch stays" : "",
           html: notesHtml(r),
           actions:
             r.mr.state === "closed" && canMr
@@ -2892,8 +2898,8 @@ function stateCard(t, r) {
       }
       const acts = canMr ? [{ act: "mr", label: r.mrStep === "error" ? "Try again" : "Open merge request", icon: "gitMerge" }] : [];
       if (r.mrStep === "error")
-        return { tone: "fail", icon: st("alert"), title: "Could not open the merge request", text: clip(r.mrError, 240), actions: [...acts, ...branchActs()] };
-      return { tone: "pass", icon: st("checkCircle"), title, text: branchText, html: notesHtml(r), actions: [...acts, ...branchActs()] };
+        return { tone: "fail", icon: st("alert"), title: "Could not open the merge request", meta: clip(r.mrError, 240), actions: [...acts, ...branchActs()] };
+      return { tone: "pass", icon: st("checkCircle"), title, meta: branchLine(), html: notesHtml(r), actions: [...acts, ...branchActs()] };
     }
     case "needsYou": {
       const list = findingList(r);
@@ -2904,9 +2910,10 @@ function stateCard(t, r) {
         tone: "wait",
         icon: `<span class="st tone-fail">${ic("xCircle")}</span>`,
         title: runLine(r),
-        text: all
+        meta: all ? "All findings dismissed" : r.question || `Round ${r.round}`,
+        tip: all
           ? "You dismissed all findings. Mark the ticket done, or run QA again."
-          : r.question || `After ${r.round} round${r.round === 1 ? "" : "s"}. Send the findings back for one more round, or mark the ticket done.`,
+          : "Send the findings back for one more round, or mark the ticket done.",
         html: findingsHtml(r) + notesHtml(r),
         // The title has the count; the summary shows what the first one says.
         sum:
@@ -2925,9 +2932,8 @@ function stateCard(t, r) {
         tone: "wait",
         icon: `<span class="st tone-fail">${ic("alert")}</span>`,
         title: runLine(r),
-        text: ev ? `${ev.text.replace(/\.$/, "")}.` : "The agent stopped with no result.",
+        meta: ev ? ev.text.replace(/\.$/, "") : "The agent stopped with no result",
         html: ev?.detail ? `<details class="state-details"><summary>Details</summary><pre>${esc(ev.detail)}</pre></details>` : "",
-        sum: "The error and its details",
         actions: hasThread
           ? [
               { act: "retry", label: "Ask for the result again", icon: "rotate" },
@@ -2937,7 +2943,7 @@ function stateCard(t, r) {
       };
     }
   }
-  return { tone: "idle", icon: st("circle"), title: r.phase, text: "", actions: [] };
+  return { tone: "idle", icon: st("circle"), title: r.phase, actions: [] };
 }
 
 /** Rare or destructive actions, kept out of the way in the ⋯ menu. */
@@ -3215,11 +3221,11 @@ function stageCard(t, x) {
   const dismiss = { act: `stage-done:${x.id}`, label: "Dismiss", icon: "x", kind: "ghost" };
   const bar = stageBarHtml(t);
   if (x.state === "running")
-    return { tone: "run", icon: spinner(), title: `${x.name} works · ${ago(x.started)}`, text: `${WORKSPACES[st?.workspace]?.short || ""} The result shows here.`, html: bar, actions: thread };
+    return { tone: "run", icon: spinner(), title: `${x.name} works`, meta: [ago(x.started), (WORKSPACES[st?.workspace]?.short || "").replace(/\.$/, "")].filter(Boolean).join(" · "), tip: "The result shows here.", html: bar, actions: thread };
   if (x.state === "input")
-    return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name} asks you a question`, text: x.detail || "Answer it in T3 Code.", html: bar, actions: [...thread, dismiss] };
+    return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name} asks you a question`, meta: x.detail || "Answer it in T3 Code", html: bar, actions: [...thread, dismiss] };
   if (x.state === "failed")
-    return { tone: "fail", icon: `<span class="st">${ic("alert")}</span>`, title: `${x.name} failed`, text: x.detail, html: bar, actions: [...again, ...thread, dismiss] };
+    return { tone: "fail", icon: `<span class="st">${ic("alert")}</span>`, title: `${x.name} failed`, meta: x.detail, html: bar, actions: [...again, ...thread, dismiss] };
   // Lists that an effect sends show once, with their check boxes.
   const fxLists = new Set((x.effects || []).map((er) => fxOf(x, er)?.list).filter(Boolean));
   const sends = fxOpen(x).map((er) => fxAction(t, x, er)).filter(Boolean);
@@ -3228,7 +3234,7 @@ function stageCard(t, x) {
     tone: finished ? "pass" : "wait",
     icon: `<span class="st">${ic(finished ? "checkCircle" : "help")}</span>`,
     title: x.outcome ? `${x.name}: ${x.outcome}` : `${x.name} gave no known outcome`,
-    text: x.detail,
+    meta: x.detail,
     html: bar + resultHtml(x, fxLists) + effectsHtml(t, x),
     sum: fxNeedLine(x) || clip(x.detail || "", 90),
     // Open while items wait to go, and after a send, so the links to what went out show.
