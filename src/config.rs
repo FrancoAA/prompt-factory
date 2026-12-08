@@ -697,13 +697,16 @@ pub struct GitLabConfig {
     pub url: String,
 }
 
-/// Board filter. `updated_days` and `sprint` go into the JQL; the other
+/// Board filter. `updated_days`, `created_days` and `sprint` go into the JQL; the other
 /// fields filter the loaded tickets. Empty lists mean "all".
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BoardFilter {
     /// Show only tickets updated in the last N days. 0 = all.
     pub updated_days: u32,
+    /// Show only tickets created in the last N days. 0 = all. Jira tickets in
+    /// the JQL; cards made here (a GitLab card: its merge request) on the board.
+    pub created_days: u32,
     /// Show only tickets in open sprints.
     pub sprint: bool,
     pub statuses: Vec<String>,
@@ -715,6 +718,11 @@ pub struct BoardFilter {
     /// unknown (not checked yet) | mergedNotDone (merged, but the ticket is
     /// not in a Jira Done status).
     pub mrs: Vec<String>,
+    /// The merge request's repository (`group/app`), author and pipeline
+    /// (Passed | Failed | Running | No pipeline | another GitLab state).
+    pub repos: Vec<String>,
+    pub authors: Vec<String>,
+    pub pipelines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

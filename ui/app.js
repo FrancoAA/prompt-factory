@@ -319,7 +319,7 @@ const ui = {
   /** Harness lists of linked environments, by id: { fetchedAt, harnesses }. */
   envHarnesses: {},
   filterOpen: null, // name of the open filter menu
-  filterLoading: false, // Jira reloads after an Updated or Open sprints change
+  filterLoading: false, // Jira reloads after an Updated, Created or Open sprints change
   composerOpen: null, // ticket key whose quiet "Message the agent" row is open
   moreOpen: false, // start dialog: the "More" section
   lastAttention: -1,
@@ -403,6 +403,9 @@ const ICONS = {
   gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
   filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54z"/>',
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  calendarPlus: '<path d="M8 2v4"/><path d="M16 2v4"/><path d="M21 13V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8"/><path d="M3 10h18"/><path d="M16 19h6"/><path d="M19 16v6"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  repo: '<path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><path d="M18 19c-2.8 0-5-2.2-5-5v8"/><circle cx="20" cy="19" r="2"/>',
   sprint: '<path d="M20 10c0-4.4-3.6-8-8-8s-8 3.6-8 8 3.6 8 8 8h8"/><path d="m16 14 4 4-4 4"/>',
   tag: '<path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
   box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
@@ -1393,9 +1396,12 @@ $("#banner").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------ filter bar
 
-// `jira`: the filter changes the Jira query, so the board loads again.
+// `jira`: the filter changes the Jira query, so the board loads again. `local`: it also works with no Jira.
+const DAYS = [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]];
 const FILTERS = [
-  { id: "updatedDays", jira: true, label: "Updated", icon: "calendar", single: [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]] },
+  { id: "updatedDays", jira: true, label: "Updated", icon: "calendar", single: DAYS },
+  // Jira tickets in the query; cards made here (a GitLab card: its merge request) on the board.
+  { id: "createdDays", jira: true, local: true, label: "Created", icon: "calendarPlus", single: DAYS, title: "Changes the Jira query, so the board loads again. GitLab cards: when the merge request was opened" },
   { id: "sprint", jira: true, label: "Open sprints", icon: "sprint", toggle: true, title: "Load only tickets in an open sprint (Jira query)" },
   { id: "statuses", label: "Status", icon: "circleHalf", values: (t) => [t.status] },
   { id: "types", label: "Type", icon: "bookmark", values: (t) => [t.issueType] },
@@ -1403,7 +1409,24 @@ const FILTERS = [
   { id: "labels", label: "Label", icon: "tag", values: (t) => t.labels, optional: true },
   { id: "components", label: "Component", icon: "box", values: (t) => t.components || [], optional: true },
   { id: "mrs", label: "Merge request", icon: "gitMerge", values: (t) => mrKinds(t), fixed: true },
+  // The merge request of the card: a GitLab card's own, or the ticket's (agent or GitLab search).
+  { id: "repos", label: "Repository", icon: "repo", values: (t) => [ticketMr(t.key)?.projectPath || (isMrCard(t) ? t.projectName : "")], optional: true },
+  { id: "authors", label: "Author", icon: "user", values: (t) => [ticketMr(t.key)?.author || (isMrCard(t) ? t.reporter : "")], optional: true },
+  { id: "pipelines", label: "Pipeline", icon: "play", values: (t) => [pipelineKind(ticketMr(t.key))], optional: true },
 ];
+const FILTER_BY_ID = Object.fromEntries(FILTERS.map((d) => [d.id, d]));
+/** The pipeline filter's value of a merge request: Passed, Failed, Running, No pipeline, or GitLab's state. */
+function pipelineKind(mr) {
+  if (!mr) return "";
+  const s = mr.pipelineStatus;
+  if (!s) return "No pipeline";
+  if (s === "success") return "Passed";
+  if (s === "failed") return "Failed";
+  if (PIPE_RUNNING.includes(s)) return "Running";
+  return cap(s.replace(/_/g, " "));
+}
+/** A Jira or GitLab time in ms. Jira writes the zone as +hhmm; WebKit wants +hh:mm. */
+const timeOf = (ts) => new Date(String(ts || "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")).getTime();
 
 /** The options of the merge request filter, in menu order: [value, label, tooltip, short label for the chip]. */
 const MR_KINDS = [
@@ -1448,8 +1471,8 @@ function renderFilters() {
   const bar = $("#filterbar");
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
   const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
-  // With no Jira, the filters of the Jira query do nothing.
-  const defs = snap.connected ? FILTERS : FILTERS.filter((d) => !d.jira);
+  // With no Jira, the filters of the Jira query do nothing (Created also checks the cards made here).
+  const defs = snap.connected ? FILTERS : FILTERS.filter((d) => !d.jira || d.local);
   const chips = defs.map((def, i) => {
     const open = ui.filterOpen === def.id;
     // A thin rule between the Jira query filters and the board filters.
@@ -1495,7 +1518,7 @@ window.addEventListener("resize", () => {
 });
 
 function chipHtml(def, f, open) {
-    const jiraTip = def.jira ? ' title="Changes the Jira query, so the board loads again"' : "";
+    const jiraTip = def.jira ? ` title="${esc(def.title || "Changes the Jira query, so the board loads again")}"` : "";
     if (def.toggle) {
       return `<button class="chip ${f[def.id] ? "on" : ""}" data-filter="${def.id}" aria-pressed="${f[def.id]}" title="${esc(def.title)}">${ic(def.icon)}${esc(def.label)}</button>`;
     }
@@ -1542,8 +1565,8 @@ async function applyFilter(f) {
   ui.keep.clear();
   const b = curBoard();
   b.filter = f;
-  // Updated and Open sprints change the Jira query: show that the board loads.
-  ui.filterLoading = prev.updatedDays !== f.updatedDays || prev.sprint !== f.sprint;
+  // Updated, Created and Open sprints change the Jira query: show that the board loads.
+  ui.filterLoading = snap.connected && (prev.updatedDays !== f.updatedDays || prev.createdDays !== f.createdDays || prev.sprint !== f.sprint);
   render();
   try {
     applySnapshot(await invoke("set_filter", { filter: f }));
@@ -1555,7 +1578,8 @@ async function applyFilter(f) {
     render();
   }
 }
-const NO_FILTER = { updatedDays: 0, sprint: false, statuses: [], types: [], priorities: [], labels: [], components: [], mrs: [] };
+const LIST_FILTERS = ["statuses", "types", "priorities", "labels", "components", "mrs", "repos", "authors", "pipelines"];
+const NO_FILTER = { updatedDays: 0, createdDays: 0, sprint: false, ...Object.fromEntries(LIST_FILTERS.map((k) => [k, []])) };
 /** Clear all: the filters and the search. */
 function clearAll() {
   ui.filterOpen = null;
@@ -1756,27 +1780,23 @@ window.addEventListener("resize", syncDock);
 
 // ------------------------------------------------------------ board
 
-/** The board filter: `updatedDays` and `sprint` apply in Jira, the lists here. */
+/** The board filter: `updatedDays`, `createdDays` and `sprint` apply in Jira, the lists here. */
 function boardFilter() {
   const f = curBoard().filter || {};
   return {
     updatedDays: f.updatedDays || 0,
+    createdDays: f.createdDays || 0,
     sprint: !!f.sprint,
-    statuses: f.statuses || [],
-    types: f.types || [],
-    priorities: f.priorities || [],
-    labels: f.labels || [],
-    components: f.components || [],
-    mrs: f.mrs || [],
+    ...Object.fromEntries(LIST_FILTERS.map((k) => [k, f[k] || []])),
   };
 }
 function filterCount(f = boardFilter()) {
-  return (f.updatedDays ? 1 : 0) + (f.sprint ? 1 : 0) + ["statuses", "types", "priorities", "labels", "components", "mrs"].filter((k) => f[k].length).length;
+  return (f.updatedDays ? 1 : 0) + (f.createdDays ? 1 : 0) + (f.sprint ? 1 : 0) + LIST_FILTERS.filter((k) => f[k].length).length;
 }
+/** Created in the last `days` days. Jira tickets are already in the query; this checks the cards made here. */
+const createdIn = (t, days) => !days || !t.created || !(timeOf(t.created) < Date.now() - days * 864e5);
 function passesFilter(t, f) {
-  const has = (list, v) => !list.length || list.includes(v);
-  const any = (list, vs) => !list.length || vs.some((v) => list.includes(v));
-  return has(f.statuses, t.status) && has(f.types, t.issueType) && has(f.priorities, t.priority) && any(f.labels, t.labels) && any(f.components, t.components || []) && (!f.mrs.length || any(f.mrs, mrKinds(t)));
+  return createdIn(t, f.createdDays) && LIST_FILTERS.every((k) => !f[k].length || FILTER_BY_ID[k].values(t).some((v) => f[k].includes(v)));
 }
 function visibleTickets() {
   const f = boardFilter();

@@ -303,9 +303,11 @@ The filter bar above the board narrows the tickets. Prompt Factory saves the fil
 | Filter | Where it applies |
 |---|---|
 | **Updated** (7, 30, 90 days, 6 months) | In Jira: adds `updated >= -Nd` to the board query, so old tickets do not load |
+| **Created** (7, 30, 90 days, 6 months) | In Jira: adds `created >= -Nd` to the board query. On the board: local tasks by the day you made them, and GitLab cards by the day their merge request opened. It works with no Jira too |
 | **Open sprints** | In Jira: adds `sprint in openSprints()`. Needs Jira Software |
 | **Status, Type, Priority, Label, Component** | On the board, from the values of the loaded tickets |
 | **Merge request** (Open, Draft, Merged, Merged but not Done in Jira, Closed, No merge request, Not checked yet) | On the board, from the merge request that Prompt Factory found for each ticket |
+| **Repository, Author, Pipeline** (Passed, Failed, Running, No pipeline, and GitLab's other states) | On the board, from the card's merge request: a GitLab card's own, or the one Prompt Factory found for a ticket. A card with no merge request does not match. The chips show only when some card has a merge request |
 
 The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or else it searches GitLab for the ticket key in the title, the description and the branch (at most every 10 minutes for each ticket). **Not checked yet** shows the tickets that Prompt Factory did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
