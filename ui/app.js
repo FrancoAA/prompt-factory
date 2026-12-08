@@ -1961,8 +1961,28 @@ function holdLineHtml(t) {
   const h = t.hold;
   // Jira's status fits the lane (a middle lane with no status): nothing to say.
   if (!h || h.fits) return "";
-  const why = h.unsynced ? "Status sync is off for this ticket" : `Jira did not follow the card. ${h.reason}`;
+  const why = h.unsynced
+    ? "Status sync is off for this ticket"
+    : h.boardOnly
+      ? "Moved on the board only. Open the card to move it in Jira."
+      : `Jira did not follow the card. ${h.reason}`;
   return `<div class="card-jira" title="${esc(why)}">${ic(h.unsynced ? "unlink" : "link")}<span>Jira: ${esc(t.status)}${h.unsynced ? " · sync off" : ""}</span></div>`;
+}
+
+/**
+ * "Move in Jira", "Try Jira again" (`hold-retry`) or "Sync the status again"
+ * (`sync-on`): Jira gets the lane where the board holds the card.
+ */
+async function holdToJira(key, what) {
+  const retry = what === "hold-retry";
+  const done = await act(() => invoke(retry ? "retry_hold" : "set_status_sync", retry ? { key } : { key, on: true }), {
+    err: retry ? `Could not move ${key} in Jira` : `Could not turn the status sync on for ${key}`,
+    btn: document.querySelector(`#drawer-head [data-act="${what}"]`),
+  });
+  if (!done) return;
+  const h = ticket(key)?.hold;
+  if (h && !h.unsynced && !h.fits) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
+  else toast(retry ? `${key}: Jira follows the board` : `${key}: status sync on`, "", "good");
 }
 
 /** JSON with sorted object keys: two values compare equal whatever their key order. */
@@ -1977,10 +1997,14 @@ function holdRowHtml(t) {
   const here = lane(t.column)?.name || t.column;
   const text = h.unsynced
     ? `Status sync is off. Jira says <b>${esc(t.status)}</b>; the card stays where you put it.`
-    : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
+    : h.boardOnly
+      ? `Moved to <b>${esc(here)}</b> on the board only. Jira says <b>${esc(t.status)}</b>.`
+      : `Jira says <b>${esc(t.status)}</b>. The board shows <b>${esc(here)}</b>.`;
   const acts = h.unsynced
     ? [["sync-on", "link", "Sync the status again"], ["hold-status", "", "Set a Jira status…"]]
-    : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
+    : h.boardOnly
+      ? [["hold-retry", "link", "Move in Jira"], ["hold-status", "", "Set a Jira status…"]]
+      : [["hold-retry", "refresh", "Try Jira again"], ["hold-status", "", "Set a Jira status…"]];
   return `<div class="hold-row">${ic(h.unsynced ? "unlink" : "link")}<div class="hold-tx"><p>${text}</p>${
     h.reason ? `<p class="hold-why">${esc(h.reason)}</p>` : ""
   }<div class="hold-acts">${acts
@@ -2350,7 +2374,11 @@ async function onDrop(key, from, to) {
   try {
     applySnapshot(await invoke("move_ticket", { key, lane: to }));
     const h = ticket(key)?.hold;
-    if (h && !h.unsynced && !h.fits && h.lane === to)
+    if (h && h.boardOnly && !h.fits && h.lane === to)
+      toast(`Moved ${key} to ${target?.name || to}`, `On the board only. Jira stays in ${ticket(key).status}.`, "", {
+        action: { label: "Move in Jira too", run: () => holdToJira(key, "hold-retry") },
+      });
+    else if (h && !h.unsynced && !h.fits && h.lane === to)
       toast(`Moved ${key} to ${target?.name || to}`, `${h.reason} The card stays where you put it.`, "warn");
     dropFeedback(key, from, target);
   } catch (err) {
@@ -3866,18 +3894,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
     if (!yes) return;
   }
   if (what === "hold-status") return openStatusDialog(key);
-  if (what === "hold-retry" || what === "sync-on") {
-    const retry = what === "hold-retry";
-    const done = await act(() => invoke(retry ? "retry_hold" : "set_status_sync", retry ? { key } : { key, on: true }), {
-      err: retry ? `Could not move ${key} in Jira` : `Could not turn the status sync on for ${key}`,
-      btn: document.querySelector(`#drawer-head [data-act="${what}"]`),
-    });
-    if (!done) return;
-    const h = ticket(key)?.hold;
-    if (h && !h.unsynced && !h.fits) toast(retry ? `Jira did not move ${key}` : `${key}: status sync on, but Jira did not follow`, `${h.reason} The card stays in ${lane(ticket(key).column)?.name || ""}.`, "warn");
-    else toast(retry ? `${key}: Jira follows the board` : `${key}: status sync on`, "", "good");
-    return;
-  }
+  if (what === "hold-retry" || what === "sync-on") return holdToJira(key, what);
   if (what === "sync-off")
     return act(() => invoke("set_status_sync", { key, on: false }), { ok: `${key}: status sync off`, err: `Could not turn the status sync off for ${key}` });
   if (what === "tab-mr") return showTab("mr");
@@ -5734,7 +5751,15 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           ? `<div class="src-row">
         <div class="src-h">${ic("ticket")}<b>Jira query</b><span class="spacer"></span><span class="badge outline">${snap.connected ? `${jiraNow} now` : "Jira is not connected"}</span><button type="button" class="btn ghost-muted icon-sm" id="s-jql-del" aria-label="Remove the Jira query" title="Remove the Jira query">${ic("trash")}</button></div>
         <label class="field"><span class="field-l">JQL</span><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="assignee = currentUser() AND statusCategory != Done">${esc(bd.jql)}</textarea></label>
-        <p class="help"><code>currentUser()</code> is the owner of the token. A ticket goes to the lane of its Jira status.</p></div>`
+        <p class="help"><code>currentUser()</code> is the owner of the token. A ticket goes to the lane of its Jira status.</p>
+        <label class="field"><span class="field-l">When a card moves to another lane</span><select class="input" id="s-jmoves" style="max-width:420px">${optionsHtml(
+          [
+            ["ask", "Move it on the board only, and offer the Jira move"],
+            ["always", "Also move the ticket in Jira"],
+          ],
+          bd.jiraMoves || "ask"
+        )}</select></label>
+        <p class="help">When the board's Autopilot is on, the ticket always moves in Jira too: nobody is there to answer the offer. A later status change in Jira moves the card again.</p></div>`
           : ""
       }
       ${bd.sources.map(gitlabRow).join("")}
@@ -5753,6 +5778,11 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     main.oninput = main.onchange = (e) => {
       if (e.target.id === "s-jql") {
         bd.jql = e.target.value;
+        return;
+      }
+      if (e.target.id === "s-jmoves") {
+        bd.jiraMoves = e.target.value;
+        touched = true;
         return;
       }
       const row = e.target.closest("[data-src]");

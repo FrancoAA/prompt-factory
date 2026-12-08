@@ -245,6 +245,16 @@ The card waits in the lane until then; it tries each head commit once. A card th
 
 Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that an agent step sends to a lane that starts the implementation agent only moves: the agent does not start again.
 
+### Moves and the Jira status
+
+A move to another lane changes the board only. The ticket keeps its Jira status, and the toast offers **Move in Jira too**. The card shows a quiet line with the Jira status ("Jira: In Dev"), and the ticket panel shows "Moved to *Review* on the board only. Jira says *In Dev*." with **Move in Jira** and **Set a Jira status…**. A status change made in Jira wins: the card follows Jira again.
+
+This is the same for the agent pipeline: the run log says "Moved to QA on the board only".
+
+Two cases also move the ticket in Jira:
+- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Sources, in the Jira query of the board).
+- The board's Autopilot is on and not paused: nobody is there to answer the offer.
+
 ### When Jira does not follow
 
 Each Jira workflow is different, and Jira often has no move from one status to another (for example from *Eng Review* back to *In Progress*). Prompt Factory does not stop you: a card stays in the lane where you drop it, and the lane steps run.
