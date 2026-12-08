@@ -166,7 +166,8 @@ The sidebar lists your boards. A board has its own sources (a Jira query, GitLab
   - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
   - **Merge request review**: the merge requests that wait for your review. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself until you set the source to put new cards in Agent review and run its steps.
   - **Exploratory testing**: no source (add a Jira query, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
-  - **Empty board** (the four lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
+  - **Empty board** (the default lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
+  - Your own templates: put a board file with a `"template"` object (`id`, `icon`, `name`, `text`, `notes`) in the `templates/` folder of the config folder (see [Messages and defaults](#messages-and-defaults)). New board shows it after the built-in templates. A file with the id of a built-in template takes its place.
   - A template and a file show a preview first: the sources, lanes, stages, effects and actions that you get.
 - Settings has a **This board** group with a board selector: **Board** (name, icon, delete), **Sources**, **Lanes**, **Stages**, **Autopilot** and **Export**.
 - **Export** saves the board as a board file (`merge-request-review.pfboard.json`), or copies its text. The file has the board's sources, lanes, pipeline, stages and effects, and the custom actions that its lanes use. It has no cards, runs, tokens, filters or Autopilot settings, and no T3 Code project ids (they are of this computer). The file has the saved board: save your changes first.
@@ -456,6 +457,15 @@ Prompt Factory adds the rules that the workflow needs after the template: for th
 
 **Reset to default** puts back Prompt Factory's template. A template that is the same as the default is saved as "default", so a better default in a later version reaches you.
 
+## Messages and defaults
+
+All the other texts and start values are files too. **Settings → Messages** shows them, and you can change each one there or in the files. Each change applies at once.
+
+- **Messages**: each text that Prompt Factory writes to an agent or to Jira, outside the two prompts above. For example the branch and commit rules, the QA report rules, the QA findings that go back to the developer, the pipeline and merge conflict fixes, the finding review, the stand-in, the coordinator on a linked machine, the wrapper of an action or stage, the Optimize agent, the New board agent and the Jira comments. The defaults are in [defaults/prompts](defaults/prompts). A changed message goes in `prompts/<id>.md` in the config folder. **Reset to default** removes the file. A Jira comment message that you leave empty posts no comment.
+- The messages use Jinja syntax: `{{ name }}` puts in a value, `{% if name %}`…`{% endif %}` and `{% for x in list %}`…`{% endfor %}` choose and repeat lines, and `{% include "commit-rules" %}` puts in another message. A run of blank lines becomes one blank line. The page lists the values of each message. A message with a syntax error is not saved; if a file has one, the page shows it and Prompt Factory uses the default.
+- **Default settings**: [defaults/defaults.json](defaults/defaults.json) has the agents of a new install, the lanes and pipeline of a new board, the Autopilot settings and presets, the limits of the messages (description and comment lengths, comments per ticket, earlier stages, the end of a failed job's log), the conflict fix tries, the stand-in answers per run, the action log size, how often Prompt Factory checks the agents, Autopilot, Jira and GitLab, and the names, icons and help texts of the lane steps. Your changes go in `defaults.json` in the config folder: only the values that differ, so a later version can change the others. An object changes key by key; a list replaces the whole list. A value with the wrong type is not saved. Your boards keep their own settings.
+- The config folder is `~/.config/handoff` on Linux (`handoff-debug` in debug mode). The page shows it, with a button that opens it.
+
 ## About
 
 **Settings → About** shows the version, the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
@@ -529,7 +539,9 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
-| `src/prompts.rs` | Agent instructions, prompt templates and placeholders, output schemas |
+| `src/prompts.rs` | Agent instructions (the values for each message), the implementation and QA prompt templates and placeholders, output schemas |
+| `src/templates.rs` | The message templates (`defaults/prompts/*.md`, the user's `prompts/`): render with minijinja, list, save, reset |
+| `src/defaults.rs` | The default settings (`defaults/defaults.json`, the user's `defaults.json`): merge, read, check, save |
 | `src/config.rs` | Settings file and token storage |
 | `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → Appearance |
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |

@@ -1,0 +1,4 @@
+## Readiness
+Also decide if a developer agent can implement this ticket now, with the information in the ticket, its comments and the code. Set `ready` to true when it can. Else set `ready` to false and list in `missing` each question or piece of information that the reporter must give. Make each item one short question that the reporter can answer. Do not list work that the developer agent can do itself (for example, finding the code).
+
+First check if the code on the default branch already does what the ticket asks. A bug can be fixed by a later commit, or a feature can exist already. If so, set `already_done` to true, `ready` to false and `missing` to empty. In `summary`, give the evidence: the commit, or the file and line. Do not suggest work only to prove it, for example a test that only shows that the code works. Else set `already_done` to false.

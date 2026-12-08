@@ -1,6 +1,17 @@
 {
   "promptFactory": "board",
   "version": 1,
+  "template": {
+    "id": "mrReview",
+    "icon": "gitMerge",
+    "name": "Merge request review",
+    "text": "Merge requests that wait for your review → an agent reviews → you post the findings.",
+    "notes": [
+      "Cards are the open merge requests that wait for your review. Change the source in Settings → Sources.",
+      "Drag a card to Agent review to start the review. To review each new merge request by itself, set the source to put new cards in Agent review and run its steps.",
+      "The review posts nothing. You choose the findings, then click to post them as comments on the merge request."
+    ]
+  },
   "board": {
     "name": "Merge request review",
     "icon": "gitMerge",

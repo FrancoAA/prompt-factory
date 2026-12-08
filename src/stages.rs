@@ -12,9 +12,6 @@ use crate::t3::TurnTarget;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 
-/// Earlier stage results in a stage's message: at most this many.
-const EARLIER: usize = 6;
-
 // ---------------------------------------------------------------- schema
 
 fn field_schema(f: &ResultField) -> Value {
@@ -63,96 +60,69 @@ fn earlier(sh: &S, board: &str, key: &str) -> Vec<(String, String, String, Value
         .rev()
         .filter(|r| r.key == key && r.board == board && r.kind == "stage" && (r.state == "ok" || r.state == "waits"))
         .filter(|r| seen.insert(r.action.clone()))
-        .take(EARLIER)
+        .take(crate::defaults::limits().earlier_stages)
         .map(|r| (r.name.clone(), r.outcome.clone(), r.detail.clone(), r.result.clone()))
         .collect();
     out.reverse();
     out
 }
 
-/// Where the agent works, in words, for the message.
-fn workspace_text(st: &Stage, ctx: &Context, project: &str, branch: &str) -> String {
-    match st.workspace {
-        Workspace::None => "Work without a repository. Do not create or change files.\n".into(),
-        Workspace::Repository => format!("You are in the repository of the T3 Code project \"{project}\". Read the code, and run commands that change nothing. Do not change files, commit or push.\n"),
-        Workspace::Branch => format!("You work on the new branch `{branch}` in its own worktree of \"{project}\". Commit your changes on it. Do not push and do not open a merge request.\n"),
-        Workspace::MergeRequest => {
-            let m = ctx.mr.clone().unwrap_or_default();
-            let iid = m.iid;
-            let src = &m.source_branch;
-            let dst = if m.target_branch.is_empty() { "main" } else { m.target_branch.as_str() };
-            let start = if project.is_empty() {
-                format!(
-                    "No T3 Code project has the repository `{path}`. Clone it in your folder, then get the code of merge request !{iid}:\n\n\
-```\ngit clone {url} mr-{iid}\ncd mr-{iid}\ngit fetch origin refs/merge-requests/{iid}/head\ngit checkout -B mr-{iid} FETCH_HEAD\n```\n\n\
-If the HTTPS clone asks for a password, use the SSH URL that your other clones of this GitLab use.\n\n",
-                    path = m.project_path,
-                    url = crate::gitlab::clone_url(&m.web_url),
-                )
-            } else {
-                format!(
-                    "You work in a new worktree of \"{project}\" on the branch `{branch}`. It starts on the default branch. \
-First get the code of merge request !{iid}:\n\n```\ngit fetch origin refs/merge-requests/{iid}/head\ngit reset --hard FETCH_HEAD\n```\n\n"
-                )
-            };
-            format!(
-                "{start}The merge request goes from `{src}` into `{dst}`. Its change: `git fetch origin {dst}`, then `git diff origin/{dst}...HEAD`. \
-Push only when the prompt asks you to, with `git push origin HEAD:{src}`.\n"
-            )
-        }
-        Workspace::Ticket => {
-            let mut s = String::from("Work in the worktree of the ticket's implementation agent:\n");
-            for (label, k) in [("Branch", "branch"), ("Base branch", "base_branch"), ("Repository", "repository"), ("Worktree", "worktree"), ("Merge request", "mr_url")] {
-                let v = ctx.get(k);
-                if !v.is_empty() {
-                    s.push_str(&format!("- {label}: {v}\n"));
-                }
-            }
-            s
-        }
-    }
-}
-
 pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, String, Value)], project: &str, branch: &str) -> String {
-    let mut s = prompts::render(&st.prompt, &ctx.vars);
-    if !prompts::uses(&st.prompt, "ticket") && !prompts::uses(&st.prompt, "key") {
-        s.push_str(&format!("\n\nCard: {} — {} ({})\n", ctx.get("key"), ctx.get("summary"), ctx.get("url")));
-    }
-    if let Some(m) = &ctx.mr {
-        s.push_str(&format!("\n## The merge request\n- !{}: {} ({})\n- Project: {}\n", m.iid, m.title, m.web_url, m.project_path));
-        if !m.author.is_empty() {
-            s.push_str(&format!("- Author: {}\n", m.author));
-        }
-        if !m.source_branch.is_empty() {
-            s.push_str(&format!("- From `{}` into `{}`\n", m.source_branch, m.target_branch));
-        }
+    let fields_max = crate::defaults::limits().stage_fields_chars;
+    let mr = {
+        let m = ctx.mr.clone().unwrap_or_default();
         let state = match (m.state.as_str(), m.draft) {
             ("opened", true) => "open, draft".to_string(),
             ("opened", false) => "open".to_string(),
             (x, _) => x.to_string(),
         };
-        s.push_str(&format!("- State: {state}{}\n", if m.pipeline_status.is_empty() { String::new() } else { format!(", pipeline {}", m.pipeline_status) }));
-    }
-    s.push_str("\n## Where you work\n");
-    s.push_str(&workspace_text(st, ctx, project, branch));
-    if !earlier.is_empty() {
-        s.push_str("\n## Earlier stages on this card\n");
-        for (name, outcome, summary, fields) in earlier {
-            s.push_str(&format!("- {name}{}: {}\n", if outcome.is_empty() { String::new() } else { format!(" ({outcome})") }, summary.trim()));
-            if fields.as_object().is_some_and(|o| !o.is_empty()) {
-                s.push_str(&format!("  Fields: {}\n", crate::stats::head_chars(&fields.to_string(), 3000)));
-            }
-        }
-    }
-    s.push_str(&prompts::answers_block(&ctx.answers));
-    s.push_str("\n## Report\nWhen you finish, give what you did and the result in `summary`, and choose `outcome`:\n");
-    for o in &st.outcomes {
-        s.push_str(&format!("- `{}`{}\n", o.name, if o.when.is_empty() { String::new() } else { format!(": {}", o.when) }));
-    }
-    if !st.fields.is_empty() {
-        s.push_str("Also fill each field of the output schema. Its description says what goes in it.\n");
-    }
-    s
+        json!({
+            "iid": m.iid,
+            "title": m.title,
+            "url": m.web_url,
+            "project": m.project_path,
+            "author": m.author,
+            "source_branch": m.source_branch,
+            "target_branch": m.target_branch,
+            "target": if m.target_branch.is_empty() { "main" } else { m.target_branch.as_str() },
+            "state": state,
+            "pipeline": m.pipeline_status,
+            "clone_url": crate::gitlab::clone_url(&m.web_url),
+        })
+    };
+    let earlier: Vec<Value> = earlier
+        .iter()
+        .map(|(name, outcome, summary, fields)| {
+            let has = fields.as_object().is_some_and(|o| !o.is_empty());
+            json!({
+                "name": name,
+                "outcome": outcome,
+                "summary": summary.trim(),
+                "fields": if has { crate::stats::head_chars(&fields.to_string(), fields_max) } else { String::new() },
+            })
+        })
+        .collect();
+    let outcomes: Vec<Value> = st.outcomes.iter().map(|o| json!({ "name": o.name, "when": o.when })).collect();
+    crate::templates::render(
+        "stage",
+        json!({
+            "prompt": prompts::render(&st.prompt, &ctx.vars).trim(),
+            "prompt_names_ticket": prompts::uses(&st.prompt, "ticket") || prompts::uses(&st.prompt, "key"),
+            "key": ctx.get("key"),
+            "summary": ctx.get("summary"),
+            "url": ctx.get("url"),
+            "mr": mr,
+            "has_mr": ctx.mr.is_some(),
+            "workspace": serde_json::to_value(st.workspace).unwrap_or_default(),
+            "project": project,
+            "branch": branch,
+            "work": actions::work_list(ctx),
+            "earlier": earlier,
+            "answers": prompts::answers_block(&ctx.answers).trim(),
+            "outcomes": outcomes,
+            "has_fields": !st.fields.is_empty(),
+        }),
+    )
 }
 
 // ---------------------------------------------------------------- running
@@ -449,11 +419,11 @@ mod tests {
             ..Default::default()
         };
         let ctx = Context { ticket: Default::default(), run: None, mr: Some(mr), vars: vec![], answers: vec![] };
-        let clone = workspace_text(&st, &ctx, "", "");
+        let clone = message(&st, &ctx, &[], "", "");
         assert!(clone.contains("git clone https://git.example.com/acme/api.git mr-12"), "{clone}");
         assert!(clone.contains("refs/merge-requests/12/head"));
         assert!(!clone.contains("worktree of"));
-        let worktree = workspace_text(&st, &ctx, "API", "factory/mr-12");
+        let worktree = message(&st, &ctx, &[], "API", "factory/mr-12");
         assert!(worktree.contains("new worktree of \"API\" on the branch `factory/mr-12`"), "{worktree}");
         assert!(!worktree.contains("git clone"));
         assert!(worktree.contains("git push origin HEAD:fix"));

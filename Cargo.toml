@@ -20,6 +20,7 @@ tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tokio = { version = "1.54.1", features = ["process", "time", "sync", "macros", "rt-multi-thread", "io-util", "net"] }
+minijinja = { version = "2", default-features = false, features = ["builtins", "macros", "multi_template", "loader", "serde"] }
 
 [build-dependencies]
 tauri-build = "2"

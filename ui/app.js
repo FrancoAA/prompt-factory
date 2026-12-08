@@ -140,20 +140,19 @@ function webBridge() {
   };
 }
 
-// Board lanes come from Settings → Lanes. New boards start with these four;
-// a board can remove any of them. This list is also the fallback before the first snapshot.
-const DEFAULT_LANES = [
-  { id: "todo", name: "To Do", actions: [], statuses: [] },
-  { id: "inProgress", name: "In Progress", actions: [{ action: "startAgent", from: [], comment: "" }], statuses: [] },
-  { id: "qa", name: "QA", actions: [{ action: "startQa", from: [], comment: "" }], statuses: [] },
-  { id: "done", name: "Done", actions: [], statuses: [] },
-];
+// Board lanes come from Settings → Lanes. New boards start with the lanes of
+// defaults.json (`newBoard.lanes`); a board can remove any of them. They are
+// also the fallback before the first snapshot.
+function defaultLanes() {
+  const list = ui.defaults?.values?.newBoard?.lanes || [{ id: "todo", name: "To Do" }];
+  return list.map((l) => ({ ...structuredClone(l), statuses: l.statuses || [], actions: (l.actions || []).map((a) => ({ from: [], comment: "", ...a })) }));
+}
 /** All boards, in sidebar order. */
 const boards = () => snap?.config?.boards || [];
 /** The board this viewer looks at (each window and browser has its own). */
 function curBoard() {
   const list = boards();
-  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", jql: "", lanes: DEFAULT_LANES, automation: {}, filter: {}, autopilot: {} };
+  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", jql: "", lanes: defaultLanes(), automation: {}, filter: {}, autopilot: {} };
 }
 const boardById = (id) => boards().find((b) => b.id === id) || null;
 /** Opens a board. The open ticket panel closes when its ticket is not on that board. */
@@ -167,7 +166,7 @@ function setBoard(id) {
   ui.filterOpen = null;
   if (ui.drawerKey && !snap.tickets.some((t) => t.key === ui.drawerKey && t.board === id)) closeDrawer();
 }
-const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : DEFAULT_LANES);
+const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : defaultLanes());
 const lane = (id) => lanes().find((l) => l.id === id);
 // Lane roles. No lane id has a meaning of its own: a role comes from the
 // lane's place, its steps and the agent pipeline. Same rules as config.rs.
@@ -246,13 +245,13 @@ function laneRole(l, b = curBoard()) {
 }
 // What a lane can run when a card enters it: the built-in steps, and the
 // user's own actions (Settings → Actions) by id.
-const BUILTIN_STEPS = {
-  startAgent: { name: "Start the implementation agent", icon: "play", hint: "Start an agent" },
-  startQa: { name: "Start the QA agent", icon: "shield", hint: "Start QA" },
-  openMr: { name: "Open a merge request", icon: "gitMerge", hint: "Open a merge request" },
-  comment: { name: "Add a Jira comment", icon: "message", hint: "Add a Jira comment" },
-  merge: { name: "Merge when approved", icon: "gitMerge", hint: "Merge when approved" },
-};
+// The ids are the app's; the texts (name, icon, hint, help) are in
+// defaults.json (`steps`; Settings → Messages).
+const BUILTIN_STEP_IDS = ["startAgent", "startQa", "openMr", "comment", "merge"];
+function builtinSteps() {
+  const texts = ui.defaults?.values?.steps || {};
+  return Object.fromEntries(BUILTIN_STEP_IDS.map((id) => [id, { name: id, icon: "zap", hint: "", help: "", ...texts[id] }]));
+}
 const KINDS = {
   agent: { name: "Agent", icon: "bot" },
   shell: { name: "Shell command", icon: "terminal" },
@@ -260,7 +259,8 @@ const KINDS = {
 };
 /** Name, icon and drop hint of a step id. `list`: the custom actions to look in. */
 function stepInfo(id, list = snap?.config?.actions || [], board = curBoard()) {
-  if (BUILTIN_STEPS[id]) return BUILTIN_STEPS[id];
+  const builtin = builtinSteps()[id];
+  if (builtin) return builtin;
   if (id.startsWith("stage:")) {
     const st = (board?.stages || []).find((x) => x.id === id.slice(6));
     return st ? { name: st.name, icon: "bot", hint: `Start ${st.name}`, kind: "Stage" } : { name: "Deleted stage", icon: "alert", hint: "" };
@@ -4612,15 +4612,17 @@ function boardPreviewHtml(imp) {
  * a template (merge request review, exploratory testing), as a copy of a
  * board, or from a board file. Settings changes it later.
  */
-function openNewBoard() {
+async function openNewBoard() {
   const list = boards();
   const st = { from: "ai", copy: curBoard().id, imp: null, file: "", seq: 0, draft: null, timer: 0, busy: false };
+  // The board templates are files: the built-in ones, and the user's in the templates folder.
+  const templates = await invoke("board_templates").catch(() => []);
+  const isTpl = (from) => templates.some((t) => t.id === from);
   const TPL = {
     ai: { icon: "sparkles", name: "Describe it", text: "Say what the board must do. An agent writes it, and you check it before it is made." },
     dev: { icon: "kanban", name: "Development", text: "Your Jira tickets → implementation agent → QA → merge request." },
-    mrReview: { icon: "gitMerge", name: "Merge request review", text: "Merge requests that wait for your review → an agent reviews → you post the findings." },
-    exploratory: { icon: "compass", name: "Exploratory testing", text: "Tickets or test charters → a test plan → an agent tests in the browser → you file the bugs." },
-    empty: { icon: "plus", name: "Empty board", text: "The four lanes, and nothing runs. No source: add one, or make local tasks." },
+    ...Object.fromEntries(templates.map((t) => [t.id, { icon: ICONS[t.icon] ? t.icon : "kanban", name: esc(t.name), text: esc(t.text) }])),
+    empty: { icon: "plus", name: "Empty board", text: "The default lanes, and nothing runs. No source: add one, or make local tasks." },
     copy: { icon: "copy", name: "Copy a board", text: "The same sources, lanes, stages and Autopilot as one of your boards." },
     file: { icon: "upload", name: "From a file", text: "A board that someone exported from Prompt Factory." },
   };
@@ -4629,7 +4631,7 @@ function openNewBoard() {
     <div class="mb nb">
       <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="Development" style="max-width:360px"></div>
       <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)
-        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "ai" ? "ai" : k === "empty" || k === "file" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}${k === "ai" ? '<span class="new">NEW</span>' : ""}</b><span>${t.text}</span></button>`)
+        .map(([k, t]) => `<button type="button" role="radio" data-from="${esc(k)}" class="${k === "ai" ? "ai" : k === "empty" || k === "file" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}${k === "ai" ? '<span class="new">NEW</span>' : ""}</b><span>${t.text}</span></button>`)
         .join("")}</div></div>
       <div class="nb-ai hidden">
         <div class="nb-ai-form nb">
@@ -4669,7 +4671,7 @@ function openNewBoard() {
   const okBtn = $("#nb-ok", modal);
   const showErr = (title, err) => showError(errBox, err, title);
   const fallbackName = () =>
-    ({ empty: "New board", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` })[st.from] || st.imp?.board.name || TPL[st.from]?.name || "Board";
+    ({ empty: "New board", copy: `${boardById($("#nb-copy", modal).value)?.name || "Board"} copy` })[st.from] || st.imp?.board.name || templates.find((t) => t.id === st.from)?.name || TPL[st.from]?.name || "Board";
   /** Reads the template or the file, and shows what it gives. */
   const load = async () => {
     const n = ++st.seq;
@@ -4677,7 +4679,7 @@ function openNewBoard() {
     errBox.classList.add("hidden");
     prev.innerHTML = "";
     if (st.from === "ai") return showDraft();
-    const tpl = st.from === "mrReview" || st.from === "exploratory";
+    const tpl = isTpl(st.from);
     if (!tpl && !(st.from === "file" && st.file.trim())) return syncOk();
     prev.innerHTML = `<div class="loading">${spinner()}Reading…</div>`;
     try {
@@ -4701,7 +4703,7 @@ function openNewBoard() {
     okBtn.innerHTML = write ? `${ic("sparkles")}Write the board` : `${ic("plus")}Make the board`;
     okBtn.disabled = write
       ? st.draft?.state === "running" || !snap.t3Online || !$("#nb-desc", modal).value.trim()
-      : (ai || st.from === "file" || st.from === "mrReview" || st.from === "exploratory") && !st.imp;
+      : (ai || st.from === "file" || isTpl(st.from)) && !st.imp;
     $("#nb-discard", modal).classList.toggle("hidden", !ai || !st.draft || st.draft.state === "running");
     $("#nb-name", modal).placeholder = ai && !aiDone() ? "Written by the agent" : fallbackName();
   };
@@ -4875,8 +4877,8 @@ function openNewBoard() {
         name,
         icon: "box",
         jql: "",
-        lanes: DEFAULT_LANES.map((l) => ({ ...structuredClone(l), actions: [] })),
-        automation: { afterAgent: TO_NEXT, afterPass: TO_NEXT, afterFail: TO_AGENT, maxRounds: 2, reviewFindings: true },
+        lanes: defaultLanes().map((l) => ({ ...l, actions: [] })),
+        automation: structuredClone(ui.defaults?.values?.newBoard?.automation || { afterAgent: TO_NEXT, afterPass: TO_NEXT, afterFail: TO_AGENT }),
       };
     const before = new Set(list.map((b) => b.id));
     const fromAi = st.from === "ai";
@@ -4953,7 +4955,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="sources">${ic("download")}Sources</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button><button data-tab="export">${ic("upload")}Export</button>
         <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
-        <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
+        <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button><button data-tab="messages">${ic("file")}Messages</button>
         <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
@@ -5103,6 +5105,116 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     );
   }
 
+  /**
+   * Settings → Messages: the message templates (what Prompt Factory sends to
+   * the agents, and its Jira comments) and the default settings
+   * (defaults.json). A save writes a file in the config folder at once; Reset
+   * removes the file, so the built-in text applies again.
+   */
+  async function showMessages() {
+    let list = await load(invoke("list_templates"));
+    let defs = list && (await load(invoke("app_defaults")));
+    const folder = defs && (await invoke("custom_folder").catch(() => ""));
+    if (!defs || tab !== "messages") return;
+    // The text the user typed and did not save, by template id. It stays when another template opens.
+    const drafts = (ui.msgDrafts ||= {});
+    let open = ui.msgOpen || "";
+    const groups = [...new Set(list.map((t) => t.group))];
+    const edited = () => list.filter((t) => t.edited).length;
+    const textOf = (t) => drafts[t.id] ?? t.text;
+    const body = (t) => `<div class="msg-b">
+        ${t.vars.length ? `<div class="tpl-vars" role="group" aria-label="Insert a value"><span class="tpl-vars-l">Insert</span>${t.vars.map((v) => `<button type="button" class="var-chip" data-var="${esc(v.name)}" title="${esc(v.help)}">${esc(v.name)}</button>`).join("")}</div>` : ""}
+        <textarea class="input mono tpl-text" rows="16" spellcheck="false" aria-label="${esc(t.title)}">${esc(textOf(t))}</textarea>
+        <div class="alert error msg-err ${t.error ? "" : "hidden"}" role="alert">${t.error ? `${ic("alert")}<div class="alert-body"><b>This text has an error, so Prompt Factory uses the default.</b>${esc(t.error)}</div>` : ""}</div>
+        <p class="help"><code>{{ name }}</code> puts in a value. <code>{% if name %}</code>…<code>{% endif %}</code> and <code>{% for x in list %}</code>…<code>{% endfor %}</code> choose and repeat lines. A run of blank lines becomes one.</p>
+        <div class="tpl-foot"><span class="spacer"></span>
+          <button type="button" class="btn ghost-muted xs" data-msg-reset ${t.edited || drafts[t.id] != null ? "" : "disabled"}>${ic("rotate")}Reset to default</button>
+          <button type="button" class="btn primary xs" data-msg-save ${drafts[t.id] != null && drafts[t.id] !== t.text ? "" : "disabled"}>${ic("check")}Save</button></div>
+      </div>`;
+    const item = (t) => `<div class="msg ${open === t.id ? "open" : ""}" data-msg="${esc(t.id)}">
+        <button type="button" class="msg-h" aria-expanded="${open === t.id}">${ic(open === t.id ? "chevronDown" : "chevronRight")}<span class="msg-t"><b>${esc(t.title)}</b><span>${esc(t.help)}</span></span>${
+          t.error ? `<span class="badge warn">Error</span>` : drafts[t.id] != null && drafts[t.id] !== t.text ? `<span class="badge outline">Not saved</span>` : t.edited ? `<span class="badge">Changed</span>` : ""
+        }</button>
+        ${open === t.id ? body(t) : ""}
+      </div>`;
+    const draw = () => {
+      const box = $("#m-list", main);
+      if (!box) return;
+      setHtml(box, groups.map((g) => `<div class="msg-group"><div class="msg-gh">${esc(g)}</div>${list.filter((t) => t.group === g).map(item).join("")}</div>`).join(""));
+      const count = $("#m-count", main);
+      count.textContent = edited() ? `${edited()} changed` : "";
+      count.classList.toggle("hidden", !edited());
+    };
+    main.innerHTML = `
+      <div><h3>Messages and defaults</h3><p class="d">What Prompt Factory writes to the agents and to Jira, and the values that new boards and new installs start with. Change them here or in the files. Each change applies at once, to the next message. The prompts of the implementation and QA agents are in Settings → Prompts.</p>
+        ${folder ? `<dl class="kv about">${pathRow("Folder", folder, WEB ? null : folder)}</dl>
+        <p class="help">Your messages are in <code>prompts/</code>, your defaults in <code>defaults.json</code>. Put a board file with a <code>"template"</code> object in <code>templates/</code>, and New board shows it.</p>` : ""}</div>
+      <div class="msg-wrap"><div class="tpl-h"><h3>Messages</h3><span class="badge outline" id="m-count"></span></div><div id="m-list" class="msg-list"></div></div>
+      <div class="tpl" id="m-defs">
+        <div class="tpl-h"><h3>Default settings</h3>${defs.edited ? `<span class="badge">Changed</span>` : ""}</div>
+        <p class="d">The agents of a new install, the lanes and pipeline of a new board, Autopilot's settings and presets, the limits of the messages, how often Prompt Factory checks the agents, Jira and GitLab, and the texts of the lane steps. Your boards keep their own settings.</p>
+        <details class="m-builtin"><summary>The built-in values</summary><pre>${esc(defs.builtin)}</pre></details>
+        <label for="m-def-text" class="m-def-l">Your changes</label>
+        <textarea class="input mono tpl-text" id="m-def-text" rows="12" spellcheck="false" placeholder='{ "limits": { "commentChars": 3000 } }'>${esc(ui.defDraft ?? defs.text)}</textarea>
+        <div class="alert error hidden" id="m-def-err" role="alert"></div>
+        <p class="help">JSON with only the values to change, in the same places as in the built-in values. An object changes key by key; a list replaces the whole list. A value with the wrong type is not saved.</p>
+        <div class="tpl-foot"><span class="spacer"></span>
+          <button type="button" class="btn ghost-muted xs" id="m-def-reset" ${defs.edited ? "" : "disabled"}>${ic("rotate")}Reset to default</button>
+          <button type="button" class="btn primary xs" id="m-def-save" ${ui.defDraft != null && ui.defDraft !== defs.text ? "" : "disabled"}>${ic("check")}Save</button></div>
+      </div>`;
+    draw();
+    pathButtons(String);
+    const cur = (el) => list.find((t) => t.id === el.closest("[data-msg]")?.dataset.msg);
+    main.onclick = async (e) => {
+      const h = e.target.closest(".msg-h");
+      const t = cur(e.target);
+      if (h && t) {
+        open = ui.msgOpen = open === t.id ? "" : t.id;
+        draw();
+        if (open) $(`[data-msg="${CSS.escape(open)}"] textarea`, main)?.focus();
+        return;
+      }
+      const v = e.target.closest("[data-var]");
+      if (v && t) return typeAt($(`[data-msg="${CSS.escape(t.id)}"] textarea`, main), `{{ ${v.dataset.var} }}`);
+      const save = e.target.closest("[data-msg-save]");
+      const reset = e.target.closest("[data-msg-reset]");
+      if ((save || reset) && t) {
+        const errBox = $(`[data-msg="${CSS.escape(t.id)}"] .msg-err`, main);
+        await busy(save || reset, save ? "Saving…" : "Resetting…", errBox, async () => {
+          list = save ? await invoke("save_template", { id: t.id, text: drafts[t.id] }) : await invoke("reset_template", { id: t.id });
+          delete drafts[t.id];
+          draw();
+          toast(save ? `${t.title}: saved` : `${t.title}: the default again`);
+        });
+        return;
+      }
+      if (e.target.closest("#m-def-save, #m-def-reset")) {
+        const btn = e.target.closest("button");
+        const isSave = btn.id === "m-def-save";
+        await busy(btn, isSave ? "Saving…" : "Resetting…", $("#m-def-err", main), async () => {
+          defs = isSave ? await invoke("save_defaults", { text: ui.defDraft }) : await invoke("reset_defaults");
+          ui.defaults = defs;
+          ui.defDraft = null;
+          toast(isSave ? "Default settings saved" : "Default settings: the built-in values again");
+          showMessages();
+        }, "Not saved");
+      }
+    };
+    main.oninput = (e) => {
+      if (e.target.id === "m-def-text") {
+        ui.defDraft = e.target.value;
+        $("#m-def-save", main).disabled = ui.defDraft === defs.text;
+        return;
+      }
+      const t = cur(e.target);
+      if (!t || !e.target.matches("textarea")) return;
+      drafts[t.id] = e.target.value;
+      const row = e.target.closest("[data-msg]");
+      $("[data-msg-save]", row).disabled = drafts[t.id] === t.text;
+      $("[data-msg-reset]", row).disabled = false;
+    };
+  }
+
   /** A path with a button that copies it and, when `dir` is given, a button that opens the folder `dir`. */
   const pathRow = (label, path, dir) =>
     `<dt>${label}</dt><dd><span class="with-copy"><span class="mono path" dir="rtl" title="${esc(path)}"><bdi>${esc(path)}</bdi></span><button class="btn ghost-muted xs icon-xs" data-copy-path="${esc(path)}" aria-label="Copy the path" title="Copy the path">${ic("copy")}</button>${
@@ -5225,7 +5337,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
     });
     // Environments and GitLab act at once (Link, Connect); they have nothing to save.
-    const instant = ["setup", "environments", "gitlab", "web", "about", "debug"].includes(name);
+    const instant = ["setup", "environments", "gitlab", "web", "about", "debug", "messages"].includes(name);
     $("#s-save", modal).classList.toggle("hidden", instant);
     $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
     $("#s-note", modal).textContent = instant && name !== "about" && name !== "debug" ? "Changes on this page apply at once." : "";
@@ -5234,6 +5346,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       about: showAbout,
       debug: showDebug,
       prompts: showPrompts,
+      messages: showMessages,
       appearance: showAppearance,
       jira: showJira,
       agents: showAgents,
@@ -5984,19 +6097,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           ? `An agent with your prompt${a.readiness ? ". It says if the ticket is ready to implement" : ""}${a.postComment ? ". Its summary goes to Jira as a comment" : ""}.`
           : "No prompt yet. Add it in Settings → Actions.";
       }
-      return (
-        {
-          startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that an agent step sends here only moves: the agent does not start again.",
-          startQa: "Starts the QA agent on the agent's branch.",
-          openMr: snap.gitlab
-            ? "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket."
-            : "The agent pushes its branch and opens the merge request. Connect GitLab so Prompt Factory opens it and shows its pipeline.",
-          comment: "",
-          merge: snap.gitlab
-            ? "The card waits here. When a reviewer approved the merge request (and every approval that GitLab requires), its pipeline passed and GitLab can merge, Prompt Factory merges it, or adds it to the merge train. If QA ran, only the commit that QA checked. Nothing here approves. The board's Autopilot pause holds merges. A merge cannot be undone."
-            : "Connect GitLab in Settings → GitLab: this step needs it.",
-        }[s.action] || ""
-      );
+      // The texts are in defaults.json (`steps`). Some have another text without GitLab.
+      const t = builtinSteps()[s.action];
+      return esc((!snap.gitlab && t?.helpNoGitlab) || t?.help || "");
     };
     // "Then": where the card goes when an agent step ends. The implementation
     // and QA settings are of the board; they show in each step that uses them.
@@ -6075,7 +6178,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
     const stepAdd = (l) => {
       const has = (id) => l.actions.some((s) => s.action === id);
-      const builtins = optionsHtml(Object.entries(BUILTIN_STEPS).filter(([id]) => id === "comment" || !has(id)).map(([id, b]) => [id, esc(b.name)]));
+      const builtins = optionsHtml(Object.entries(builtinSteps()).filter(([id]) => id === "comment" || !has(id)).map(([id, b]) => [id, esc(b.name)]));
       const own = optionsHtml(cfg.actions.map((a) => [a.id, `${esc(a.name)} (${esc(KINDS[a.kind]?.name || a.kind)})`]));
       const stages = optionsHtml((bd.stages || []).filter((st) => !has(`stage:${st.id}`)).map((st) => [`stage:${st.id}`, esc(st.name)]));
       return `<select class="input st-add step-add" data-step-add aria-label="Add a step to ${esc(l.name)}"><option value="">Add a step…</option><optgroup label="Built-in">${builtins}</optgroup>${
@@ -6885,6 +6988,8 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
     invoke("cached_environment_harnesses")
       .then((c) => (ui.envHarnesses = { ...c, ...ui.envHarnesses }))
       .catch(() => {});
+    // The default settings (presets, step texts) before the first render.
+    ui.defaults = await invoke("app_defaults").catch(() => null);
     applySnapshot(await invoke("get_state"));
   } catch (err) {
     document.body.innerHTML = `<div class="center-view"><div class="alert error">Prompt Factory could not start: ${esc(err)}</div></div>`;

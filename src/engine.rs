@@ -1741,11 +1741,11 @@ If it is true, commit nothing and report `no_change` with the evidence.",
 /// The ticket with its newest comments: from Jira, or from a local task.
 pub async fn ticket_and_comments(sh: &S, key: &str) -> Result<(Ticket, Vec<crate::jira::Comment>)> {
     if let Some(t) = crate::tasks::ticket(sh, key) {
-        return Ok((t, crate::tasks::comments(sh, key, 5)));
+        return Ok((t, crate::tasks::comments(sh, key, crate::defaults::limits().ticket_comments)));
     }
     let jira = sh.jira()?;
     let ticket = jira.issue(key).await?;
-    let comments = jira.comments(key, 5).await.unwrap_or_default();
+    let comments = jira.comments(key, crate::defaults::limits().ticket_comments).await.unwrap_or_default();
     Ok((ticket, comments))
 }
 
@@ -1762,9 +1762,11 @@ pub async fn draft(sh: &S, board: &str, key: &str) -> Result<Draft> {
     let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let branch = prompts::branch_name(&sh.config().git.branch_prefix, &ticket.key, &ticket.summary);
     Ok(Draft {
-        prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
-            + &prompts::earlier_findings(&earlier_findings(sh, board, key))
-            + &prompts::answers_block(&crate::actions::user_answers(sh, key)),
+        prompt: prompts::join(&[
+            prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement),
+            prompts::earlier_findings(&earlier_findings(sh, board, key)),
+            prompts::answers_block(&crate::actions::user_answers(sh, key)),
+        ]),
         branch,
     })
 }
@@ -1945,11 +1947,10 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         };
         run.event("start", format!("Implementation agent started on {label} · {}", sh.t3.harness_label(&req.implement, &env.id)))
             .detail = format!("The agent finds the repository on {label} · branch {wanted}");
-        let message = format!(
-            "{}{}",
-            req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
-        );
+        let message = prompts::join(&[
+            req.prompt.clone(),
+            prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution),
+        ]);
         let remote = prompts::Remote { env_id: &env.id, env_label: &label, key: &req.key, title: &title, harness: &req.implement };
         let prompt = prompts::remote_implement(&remote, &pkey, &pname, &wanted, &message);
         (run, TurnTarget::scratch(no_project, format!("{title} · via {label}"), coordinator), prompt)
@@ -1983,11 +1984,10 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         };
         run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
             .detail = format!("{} · branch {branch} from {}", project.title, req.base_branch);
-        let prompt = format!(
-            "{}{}",
-            req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &branch, sh.config().git.attribution)
-        );
+        let prompt = prompts::join(&[
+            req.prompt.clone(),
+            prompts::workflow_in_project(&req.key, &branch, sh.config().git.attribution),
+        ]);
         let target = TurnTarget::Start {
             project_id: project.id.clone(),
             title,
@@ -2007,11 +2007,10 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         let mut run = Run { auto_repo: true, ..new_run(no_project.clone(), &wanted) };
         run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
             .detail = format!("The agent finds the repository · branch {wanted}");
-        let prompt = format!(
-            "{}{}",
-            req.prompt.trim_end(),
-            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution)
-        );
+        let prompt = prompts::join(&[
+            req.prompt.clone(),
+            prompts::workflow_find_repo(&req.key, &pkey, &pname, &wanted, sh.config().git.attribution),
+        ]);
         (run, TurnTarget::scratch(no_project, title, req.implement.clone()), prompt)
     };
     sh.insert_run(run);
@@ -2857,7 +2856,10 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
             let qa_link = sh.get_run(key).and_then(|r| r.qa_thread.map(|t| t.link)).unwrap_or_default();
             prompts::jira_pass_comment(cfg.git.attribution, run.round, &branch, summary, &impl_link, &qa_link)
         };
-        if let Err(e) = add_note(sh, key, &text).await {
+        // An empty comment template posts no comment.
+        if !text.trim().is_empty()
+            && let Err(e) = add_note(sh, key, &text).await
+        {
             sh.event_detail(key, "error", "Could not add the Jira comment", e.to_string());
         }
     }
@@ -3826,11 +3828,13 @@ pub fn start_loops(sh: S) {
         tauri::async_runtime::spawn(async move { discover_mrs(&sh2).await });
         let mut tick: u64 = 0;
         loop {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            // The timing is in defaults.json (`timing`).
+            let every = crate::defaults::timing();
+            tokio::time::sleep(Duration::from_secs(every.tick_seconds)).await;
             tick += 1;
             watch_once(&sh1).await;
-            // Live runs: refresh their thread links and approval state every ~30s.
-            if tick.is_multiple_of(5) {
+            // Live runs: refresh their thread links and approval state (every ~30 s).
+            if tick.is_multiple_of(every.threads_every_ticks) {
                 let live: Vec<Run> = {
                     let keys = sh1.live.lock().unwrap().clone();
                     sh1.runs
@@ -3853,18 +3857,18 @@ pub fn start_loops(sh: S) {
                     }
                 }
             }
-            // Autopilot every 30 s.
-            if tick.is_multiple_of(5) {
+            // Autopilot (every ~30 s).
+            if tick.is_multiple_of(every.autopilot_every_ticks) {
                 crate::autopilot::tick(&sh1).await;
             }
-            // GitLab merge requests every 60 s.
-            if tick.is_multiple_of(10) {
+            // GitLab merge requests (every ~60 s).
+            if tick.is_multiple_of(every.sync_every_ticks) {
                 crate::sources::sync(&sh1).await;
                 refresh_mrs(&sh1).await;
                 discover_mrs(&sh1).await;
             }
-            // Jira every 60 s.
-            if tick.is_multiple_of(10) && sh1.jira.lock().unwrap().is_some() {
+            // Jira (every ~60 s).
+            if tick.is_multiple_of(every.sync_every_ticks) && sh1.jira.lock().unwrap().is_some() {
                 let _ = sync(&sh1).await;
             } else {
                 sh1.emit(); // keeps the T3 status and elapsed times fresh

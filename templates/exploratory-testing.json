@@ -1,6 +1,17 @@
 {
   "promptFactory": "board",
   "version": 1,
+  "template": {
+    "id": "exploratory",
+    "icon": "compass",
+    "name": "Exploratory testing",
+    "text": "Tickets or test charters → a test plan → an agent tests in the browser → you file the bugs.",
+    "notes": [
+      "There is no source. Add a Jira query in Settings → Sources for the tickets that are ready to test, or write test charters with New task.",
+      "Plan writes the test cases, then Explore runs them with the browser tools. The ticket must tell where the app runs.",
+      "The bugs make no Jira issues until you click. For a test charter (not a Jira ticket), set the Jira project of the effect in Settings → Stages."
+    ]
+  },
   "board": {
     "name": "Exploratory testing",
     "icon": "compass",

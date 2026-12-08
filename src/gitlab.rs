@@ -556,7 +556,8 @@ impl GitLab {
         if !resp.status().is_success() {
             bail!("GitLab error {}", resp.status());
         }
-        Ok(log_tail(&resp.text().await.unwrap_or_default(), 60, 5000))
+        let l = crate::defaults::limits();
+        Ok(log_tail(&resp.text().await.unwrap_or_default(), l.job_log_lines, l.job_log_chars))
     }
 
     /// Stops auto-merge (and a wait for the merge train).

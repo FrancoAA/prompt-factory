@@ -646,8 +646,10 @@ async fn try_again(sh: &S, r: &Run) {
     }
 }
 
-/// Conflict fixes for one run, at most.
-pub const CONFLICT_TRIES: u32 = 2;
+/// Conflict fixes for one run, at most (defaults.json, `limits.conflictFixTries`).
+fn conflict_tries() -> u32 {
+    crate::defaults::limits().conflict_fix_tries
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MrFix {
@@ -670,7 +672,7 @@ pub fn mr_fix(ap: &Autopilot, r: &Run) -> MrFix {
     }
     let Some(mr) = r.mr.as_ref().filter(|m| m.state == "opened") else { return MrFix::None };
     if ap.fix_conflicts && mr.has_conflicts && !mr.sha.is_empty() && mr.sha != r.auto_conflict_sha {
-        return if r.auto_conflict_fixes < CONFLICT_TRIES { MrFix::Conflicts } else { MrFix::StopConflicts };
+        return if r.auto_conflict_fixes < conflict_tries() { MrFix::Conflicts } else { MrFix::StopConflicts };
     }
     if ap.fix_pipeline && mr.pipeline_status == "failed" && mr.pipeline_id != 0 && mr.pipeline_id != r.auto_pipeline_id {
         return if r.auto_pipeline_fixes < ap.pipeline_tries { MrFix::Pipeline } else { MrFix::StopPipeline };
@@ -688,7 +690,7 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
             let (what, tries) = if fix == MrFix::StopPipeline {
                 ("pipeline", ap.pipeline_tries)
             } else {
-                ("merge conflicts", CONFLICT_TRIES)
+                ("merge conflicts", conflict_tries())
             };
             let text = format!("Autopilot stopped fixing the {what} of !{n}");
             let detail = format!(
@@ -711,7 +713,7 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
             let (i, of) = if pipeline {
                 (r.auto_pipeline_fixes + 1, ap.pipeline_tries)
             } else {
-                (r.auto_conflict_fixes + 1, CONFLICT_TRIES)
+                (r.auto_conflict_fixes + 1, conflict_tries())
             };
             let what = if pipeline { "pipeline" } else { "conflict" };
             sh.update(&key, |x| {
@@ -756,8 +758,11 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
     }
 }
 
-/// Stand-in answers for one run, at most. Then the questions wait for the user.
-pub const STANDIN_MAX: u32 = 3;
+/// Stand-in answers for one run, at most (defaults.json, `limits.standinAnswers`).
+/// Then the questions wait for the user.
+fn standin_max() -> u32 {
+    crate::defaults::limits().standin_answers
+}
 
 /// The runs whose question a stand-in works on now.
 static STANDIN_BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -769,7 +774,7 @@ pub fn wants_standin(r: &Run) -> bool {
         && r.pending_requests == 0
         && !r.question.trim().is_empty()
         && r.question != r.standin_question
-        && r.standin_answers < STANDIN_MAX
+        && r.standin_answers < standin_max()
         && r.thread(r.waiting_on).is_some_and(|t| !t.id.is_empty())
 }
 
@@ -1158,7 +1163,7 @@ mod tests {
         assert!(!wants_standin(&r));
         r.question = "Another question".into();
         assert!(wants_standin(&r));
-        r.standin_answers = STANDIN_MAX;
+        r.standin_answers = standin_max();
         assert!(!wants_standin(&r));
     }
 
