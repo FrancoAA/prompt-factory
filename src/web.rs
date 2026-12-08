@@ -1,4 +1,4 @@
-//! Web access (Settings → Web access): serves the board to browsers.
+//! Web access (Settings → App → Web access): serves the board to browsers.
 //!
 //! The browser gets the same UI as the window. `POST /api/invoke/<command>`
 //! runs the same command functions as the window (see `web_invoke` in
@@ -149,7 +149,7 @@ pub fn new_token() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts, stops or moves the server to match Settings → Web access.
+/// Starts, stops or moves the server to match Settings → App → Web access.
 pub async fn apply(sh: &S) {
     let _one = APPLY.lock().await;
     let old = RUNNING.lock().unwrap().take();
@@ -308,7 +308,7 @@ async fn index(Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> 
             return set_cookie();
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-        return login_page("This access link is not valid any more. Copy a new one from Prompt Factory → Settings → Web access.");
+        return login_page("This access link is not valid any more. Copy a new one from Prompt Factory → Settings → App → Web access.");
     }
     if signed_in(&headers) {
         return asset_named("index.html");
@@ -356,7 +356,7 @@ button {{ margin-top:14px; width:100%; padding:9px; border:0; border-radius:8px;
 </style></head><body><main>
 <span class="mark" aria-hidden="true"></span>
 <h1>Sign in to Prompt Factory</h1>
-<p>Open the access link from Prompt Factory → Settings → Web access, or paste the link or its token here.</p>
+<p>Open the access link from Prompt Factory → Settings → App → Web access, or paste the link or its token here.</p>
 <form method="post" action="/login"><label for="t">Access link or token</label>
 <input id="t" name="token" type="password" autocomplete="off" autofocus required>
 <button type="submit">Sign in</button></form>{error}

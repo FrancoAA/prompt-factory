@@ -100,12 +100,12 @@ pub fn template(cfg: &Config, id: &str) -> Result<Imported> {
     out.notes.retain(|n| n.warn);
     out.notes.extend(match id {
         "mrReview" => vec![
-            "Cards are the open merge requests that wait for your review. Change the source in Settings → Sources.".to_string(),
+            "Cards are the open merge requests that wait for your review. Change the source in Settings → Board → Sources.".to_string(),
             "Drag a card to Agent review to start the review. To review each new merge request by itself, set the source to put new cards in Agent review and run its steps.".to_string(),
             "The review posts nothing. You choose the findings, then click to post them as comments on the merge request.".to_string(),
         ],
         "exploratory" => vec![
-            "There is no source. Add a Jira query in Settings → Sources for the tickets that are ready to test, or write test charters with New task.".to_string(),
+            "There is no source. Add a Jira query in Settings → Board → Sources for the tickets that are ready to test, or write test charters with New task.".to_string(),
             "Plan writes the test cases, then Explore runs them with the browser tools. The ticket must tell where the app runs.".to_string(),
             "The bugs make no Jira issues until you click. For a test charter (not a Jira ticket), set the Jira project of the effect in Settings → Stages.".to_string(),
         ],
@@ -174,7 +174,7 @@ pub fn import(cfg: &Config, text: &str) -> Result<Imported> {
         s.run_steps = false;
     }
     if steps_off {
-        notes.push(Note::new(false, "New cards from the sources do not run the steps of their lane. Turn it on in Settings → Sources when you trust the steps."));
+        notes.push(Note::new(false, "New cards from the sources do not run the steps of their lane. Turn it on in Settings → Board → Sources when you trust the steps."));
     }
 
     // Lane steps: built-in steps and stages stay. A custom action comes from
@@ -289,7 +289,7 @@ mod tests {
         .to_string();
         let imp = import(&Config::default(), &file).unwrap();
         assert!(!imp.board.sources[0].run_steps, "a new card runs no steps by itself");
-        assert!(imp.notes.iter().any(|n| n.text.contains("Settings → Sources")));
+        assert!(imp.notes.iter().any(|n| n.text.contains("Settings → Board → Sources")));
     }
 
     #[test]

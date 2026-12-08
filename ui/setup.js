@@ -1,4 +1,4 @@
-// The setup checklist: the first screen, and Settings → Setup.
+// The setup checklist: the first screen, and Settings → Connections → Setup.
 // Loaded after app.js; uses its helpers (invoke, openModal, esc, ic, toast…).
 //
 // Steps: 1 install T3 Code, 2 run it (the background service), 3 an agent
@@ -16,7 +16,7 @@ const setupUi = {
   rerender: null, // draws the page that shows the steps now
 };
 
-/** True while Settings → Setup shows. */
+/** True while Settings → Connections → Setup shows. */
 const suInSettings = () => !!document.querySelector("#s-main .set-steps");
 
 const SU_WINDOW_ONLY = "Do this step in the Prompt Factory window.";
@@ -93,7 +93,7 @@ function suAgentRows(st) {
 }
 
 /**
- * Steps 1–4 for the setup state. `settings`: the Settings → Setup page,
+ * Steps 1–4 for the setup state. `settings`: the Settings → Connections → Setup page,
  * where every step shows its tools; else the first-run checklist, where
  * only the current step (or one the user opened) shows them.
  */
@@ -612,9 +612,9 @@ async function openRepos() {
   scan();
 }
 
-// ------------------------------------------------------------ Settings → Setup
+// ------------------------------------------------------------ Settings → Connections → Setup
 
-/** Settings → Setup. `alive`: false when the user went to another page. */
+/** Settings → Connections → Setup. `alive`: false when the user went to another page. */
 async function showSetupPage(main, alive) {
     const page = { doctor: null, doctorBusy: false, doctorFixed: false };
   const draw = () => {

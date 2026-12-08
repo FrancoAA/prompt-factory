@@ -325,7 +325,7 @@ pub struct GitLabLogin {
 pub struct Credentials {
     pub jira: JiraLogin,
     pub gitlab: GitLabLogin,
-    /// The access token of Settings → Web access.
+    /// The access token of Settings → App → Web access.
     pub web_token: String,
     /// Secret header values of webhook actions, by action id.
     pub action_secrets: BTreeMap<String, String>,

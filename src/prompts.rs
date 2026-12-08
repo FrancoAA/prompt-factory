@@ -290,7 +290,7 @@ fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
 
 // ---------------------------------------------------------------- templates
 //
-// The user can change the instructions in Settings → Prompts. A template is
+// The user can change the instructions in Settings → Agents → Prompts. A template is
 // plain text with `{{name}}` placeholders. The parts the workflow needs
 // (branch, worktree, commits, report) are not in the template: the app adds
 // them after it, so a changed template cannot break the workflow.

@@ -1,5 +1,5 @@
 "use strict";
-// Wears a theme: the one chosen in Settings → Appearance, else the one T3 Code
+// Wears a theme: the one chosen in Settings → App → Appearance, else the one T3 Code
 // uses. Themes are JSON files in theme folders (src/themes.rs, themes/README.md);
 // none is built in. The palette engine below is a port of T3 Code's own
 // (apps/web/src/themePalette.ts, createVividThemeColors), so a theme made from a
@@ -219,7 +219,7 @@ const Theme = (() => {
 
   /**
    * The palette to wear, or null to keep the stock palette in styles.css.
-   * `prefs`: Settings → Appearance. `t3`: T3 Code's theme (the t3_theme command).
+   * `prefs`: Settings → App → Appearance. `t3`: T3 Code's theme (the t3_theme command).
    * `themes`: the theme files (the list_themes command).
    */
   function resolve(prefs, t3, themes) {
@@ -243,7 +243,7 @@ const Theme = (() => {
   }
 
   /**
-   * Settings → Appearance → Contrast, 50 to 200 percent, as in T3 Code: the
+   * Settings → App → Appearance → Contrast, 50 to 200 percent, as in T3 Code: the
    * contrast of borders and muted text. More moves them toward the text
    * colour, less toward the canvas.
    */

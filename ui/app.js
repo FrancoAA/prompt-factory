@@ -1,6 +1,6 @@
 "use strict";
 
-/** True in a browser (Settings → Web access), false in the Prompt Factory window. */
+/** True in a browser (Settings → App → Web access), false in the Prompt Factory window. */
 const WEB = !window.__TAURI__;
 const T = window.__TAURI__ || webBridge();
 /**
@@ -496,7 +496,7 @@ function ago(ts) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   return `${Math.floor(s / 86400)}d`;
 }
-/** Settings → Appearance → Timestamp format: the system's, 12-hour or 24-hour. */
+/** Settings → App → Appearance → Timestamp format: the system's, 12-hour or 24-hour. */
 function hourOpts() {
   const f = appearance().timestampFormat;
   return { hour: "numeric", minute: "2-digit", ...(f === "12-hour" ? { hour12: true } : f === "24-hour" ? { hourCycle: "h23" } : {}) };
@@ -4314,7 +4314,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     <details class="more" id="d-more" ${ui.moreOpen ? "open" : ""}><summary>${ic("chevronDown", "chev")}Instructions and branch</summary>
       <div class="stack">
         <div class="field"><label>New branch</label><input class="input mono" id="d-branch" value="${esc(draft.branch)}" spellcheck="false"></div>
-        <div class="field"><label>Instructions for the agent <span class="hint">You can edit them here for this ticket. The template is in Settings → Prompts.</span></label>
+        <div class="field"><label>Instructions for the agent <span class="hint">You can edit them here for this ticket. The template is in Settings → Agents → Prompts.</span></label>
           <textarea class="input" id="d-prompt" rows="6" spellcheck="false">${esc(draft.prompt)}</textarea></div>
       </div>
     </details>`;
@@ -4463,7 +4463,7 @@ function boardPreviewHtml(imp) {
   const warns = imp.notes.filter((n) => n.warn);
   const infos = imp.notes.filter((n) => !n.warn);
   return `<div class="nb-prev">
-      ${row("Sources", srcs.length ? srcs.join("<br>") : `<span class="muted">None. Add one in Settings → Sources, or make local tasks.</span>`)}
+      ${row("Sources", srcs.length ? srcs.join("<br>") : `<span class="muted">None. Add one in Settings → Board → Sources, or make local tasks.</span>`)}
       ${row("Lanes", `<div class="nb-lanes">${lanes}</div>`)}
       ${row("Stages", stages.length ? `<ul>${stages.join("")}</ul>` : `<span class="muted">None</span>`)}
       ${effects.length ? row("Effects", `<ul>${effects.join("")}</ul>`) : ""}
@@ -4635,7 +4635,7 @@ function openNewBoard() {
         if (ui.view === "stats") closeStats();
         else render();
         const src = made.jql || (made.sources || []).length;
-        toast(`${made.name} is ready`, src ? "Its cards load now." : "Add a source in Settings → Sources, or make local tasks.", "good");
+        toast(`${made.name} is ready`, src ? "Its cards load now." : "Add a source in Settings → Board → Sources, or make local tasks.", "good");
       }
     } catch (err) {
       st.busy = false;
@@ -4679,20 +4679,35 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   const kept = (h, p) => (h?.provider || JSON.stringify(p.value()) !== p.start ? p.value() : h);
   // Secret header values typed on the Actions page. They go to the keyring on Save.
   const secrets = {};
+  // The 8 pages of the sidebar. A page with more parts shows them as tabs at its top.
+  const PAGES = [
+    { id: "boardinfo", label: "Board", icon: "kanban", board: true, parts: [["boardinfo", "General"], ["sources", "Sources"], ["export", "Export"]] },
+    { id: "board", label: "Lanes", icon: "columns", board: true, parts: [["board", "Lanes"]] },
+    { id: "stages", label: "Stages", icon: "bot", board: true, parts: [["stages", "Stages"]] },
+    { id: "autopilot", label: "Autopilot", icon: "pilot", board: true, parts: [["autopilot", "Autopilot"]] },
+    { id: "connections", label: "Connections", icon: "link", parts: [["setup", "Setup"], ["jira", "Jira"], ["gitlab", "GitLab"], ["git", "Git"]] },
+    { id: "agents", label: "Agents", icon: "bot", parts: [["agents", "Agents"], ["prompts", "Prompts"]] },
+    { id: "actions", label: "Actions", icon: "zap", parts: [["actions", "Actions"]] },
+    {
+      id: "app",
+      label: "App",
+      icon: "monitor",
+      parts: [["appearance", "Appearance"], ...(WEB ? [] : [["web", "Web access"]]), ["about", "About"], ...(DEBUG?.on ? [["debug", "Debug"]] : [])],
+    },
+  ];
+  const pageOf = (part) => PAGES.find((p) => p.parts.some(([id]) => id === part)) || PAGES[0];
+  const sideBtn = (p) => `<button data-tab="${p.id}">${ic(p.icon)}${p.label}</button>`;
   const modal = openModal(
     `<div class="mh"><div><h2>Settings</h2></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
     <div class="settings">
       <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
         <div class="side-h">This board</div>
         <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
-        <button data-tab="boardinfo">${ic("kanban")}Board</button><button data-tab="sources">${ic("download")}Sources</button><button data-tab="board">${ic("columns")}Lanes</button><button data-tab="stages">${ic("bot")}Stages</button><button data-tab="autopilot">${ic("pilot")}Autopilot</button><button data-tab="export">${ic("upload")}Export</button>
+        ${PAGES.filter((p) => p.board).map(sideBtn).join("")}
         <div class="side-h">All boards</div>
-        <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
-        <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
-        <button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
-        <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
+        ${PAGES.filter((p) => !p.board).map(sideBtn).join("")}
       </div>
-      <div class="smain" id="s-main"></div>
+      <div class="spage"><div class="tabs s-parts hidden" id="s-parts" role="tablist" aria-label="Parts of this page"></div><div class="smain" id="s-main"></div></div>
     </div>
     <div id="s-err" class="alert error mf-alert hidden" role="alert"></div>
     <div class="mf"><span class="note" id="s-note"></span><span class="spacer"></span><button class="btn ghost" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`,
@@ -4737,7 +4752,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   };
 
   /**
-   * Settings → Prompts: the templates for the implementation and QA agents.
+   * Settings → Agents → Prompts: the templates for the implementation and QA agents.
    * An empty value in the config means the default. The fixed workflow rules
    * are not editable; the preview shows them after the template.
    */
@@ -4851,7 +4866,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     );
   };
 
-  /** Settings → Debug (debug mode only): the files, a report to copy, and the live log. */
+  /** Settings → App → Debug (debug mode only): the files, a report to copy, and the live log. */
   async function showDebug() {
     const info = await invoke("debug_info").catch(() => DEBUG);
     if (tab !== "debug" || !info?.on) return;
@@ -4955,10 +4970,17 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     tab = name;
     // Each page sets its own handlers; the last page's must not act on this one.
     main.onclick = main.oninput = main.onchange = main.onkeydown = null;
+    const page = pageOf(name);
     modal.querySelectorAll("#s-side button").forEach((b) => {
-      b.classList.toggle("on", b.dataset.tab === name);
-      b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
+      b.classList.toggle("on", b.dataset.tab === page.id);
+      b.setAttribute("aria-current", b.dataset.tab === page.id ? "page" : "false");
     });
+    const parts = $("#s-parts", modal);
+    parts.classList.toggle("hidden", page.parts.length < 2);
+    parts.innerHTML = page.parts
+      .map(([id, label]) => `<button role="tab" data-part="${id}" aria-selected="${id === name}" class="${id === name ? "on" : ""}">${label}</button>`)
+      .join("");
+    main.scrollTop = 0;
     // GitLab acts at once (Connect); it has nothing to save.
     const instant = ["setup", "gitlab", "web", "about", "debug"].includes(name);
     $("#s-save", modal).classList.toggle("hidden", instant);
@@ -4992,7 +5014,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     await pages[name]?.();
   }
 
-  /** Settings → Jira: the connection and the key of local tasks. */
+  /** Settings → Connections → Jira: the connection and the key of local tasks. */
   function showJira() {
     cfg.tasks ||= { keyPrefix: "PF", withoutJira: false };
     const local = `<div><h3>Local tasks</h3><p class="d">Tasks that only Prompt Factory has. Agents, QA and merge requests work on them the same as on Jira tickets.</p>
@@ -5002,7 +5024,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       main.innerHTML = `
       <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
         <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button>
-        <p class="help">Each board has its own Jira query. Change it in Settings → Board.</p></div>${local}`;
+        <p class="help">Each board has its own Jira query. Change it in Settings → Board → Sources.</p></div>${local}`;
       $("#s-disconnect", main).onclick = async () => {
         if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs, their threads and your local tasks stay.", ok: "Disconnect", danger: true }))) return;
         closeModal(true);
@@ -5354,7 +5376,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   }
 
   /**
-   * Settings → Export: the board as a board file. The file has the saved
+   * Settings → Board → Export: the board as a board file. The file has the saved
    * board, so changes in this dialog must be saved first.
    */
   function showExport() {
@@ -5478,7 +5500,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
   }
   /**
-   * Settings → Sources: where the cards of the edited board come from. The
+   * Settings → Board → Sources: where the cards of the edited board come from. The
    * Jira query, and GitLab sources that make a card for each open merge
    * request they find. Local tasks are always there.
    */
@@ -5535,7 +5557,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       ${bd.sources.map(gitlabRow).join("")}
       ${
         bd.sources.length && !snap.gitlab
-          ? `<p class="help">${ic("info")} Connect GitLab in <a href="#" class="link" data-go-tab="gitlab">Settings → GitLab</a>. Until then, these sources read nothing.</p>`
+          ? `<p class="help">${ic("info")} Connect GitLab in <a href="#" class="link" data-go-tab="gitlab">Settings → Connections → GitLab</a>. Until then, these sources read nothing.</p>`
           : ""
       }
       <div class="src-row src-add"><div class="src-h">${ic("plus")}<b>Add a source</b></div>
@@ -5727,7 +5749,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           comment: "",
           merge: snap.gitlab
             ? "The card waits here. When a reviewer approved the merge request (and every approval that GitLab requires), its pipeline passed and GitLab can merge, Prompt Factory merges it, or adds it to the merge train. If QA ran, only the commit that QA checked. Nothing here approves. The board's Autopilot pause holds merges. A merge cannot be undone."
-            : "Connect GitLab in Settings → GitLab: this step needs it.",
+            : "Connect GitLab in Settings → Connections → GitLab: this step needs it.",
         }[s.action] || ""
       );
     };
@@ -6214,7 +6236,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     };
   }
 
-  /** Settings → Web access: serve the board to browsers. Applies at once. Not shown in a browser. */
+  /** Settings → App → Web access: serve the board to browsers. Applies at once. Not shown in a browser. */
   async function showWeb() {
     let st = await invoke("web_status");
     const ADDR = { "127.0.0.1": "This computer only", "0.0.0.0": "All networks of this computer" };
@@ -6274,7 +6296,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   }
 
   /**
-   * Settings → Appearance: T3 Code's appearance choices where Prompt Factory has
+   * Settings → App → Appearance: T3 Code's appearance choices where Prompt Factory has
    * the surface for them, and the compact view. Each change shows at once;
    * Cancel puts the saved appearance back (closeModal).
    */
@@ -6394,7 +6416,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     main.onchange = main.oninput;
   }
 
-  /** Settings → Git: the branch prefix and the attribution switch. */
+  /** Settings → Connections → Git: the branch prefix and the attribution switch. */
   function showGit() {
     cfg.git ||= { branchPrefix: "factory/", attribution: false };
     const t = snap.tickets?.[0] || { key: "PAY-12", summary: "Fix refund retries" };
@@ -6451,14 +6473,21 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     collect();
     pickers = {};
     bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
-    if (["boardinfo", "sources", "board", "stages", "autopilot", "export"].includes(tab)) show(tab);
+    if (pageOf(tab).board) show(tab);
   });
-  $("#s-side", modal).addEventListener("click", (e) => {
-    const b = e.target.closest("[data-tab]");
-    if (!b) return;
+  // A page opens at its first part; a tab at the top opens another part.
+  const go = (part) => {
     collect();
     pickers = {};
-    show(b.dataset.tab);
+    show(part);
+  };
+  $("#s-side", modal).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (b) go(PAGES.find((p) => p.id === b.dataset.tab).parts[0][0]);
+  });
+  $("#s-parts", modal).addEventListener("click", (e) => {
+    const b = e.target.closest("[data-part]");
+    if (b) go(b.dataset.part);
   });
   $("#s-save", modal).onclick = () => {
     collect();
@@ -6475,7 +6504,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   show(tab);
 }
 
-/** The same name as `prompts::branch_name` in Rust, for the preview in Settings → Git. */
+/** The same name as `prompts::branch_name` in Rust, for the preview in Settings → Connections → Git. */
 function branchName(prefix, key, summary) {
   let p = "";
   for (const ch of prefix.trim()) {
@@ -6500,7 +6529,7 @@ function branchName(prefix, key, summary) {
 
 // ------------------------------------------------------------ appearance
 
-/** Settings → Appearance: the defaults (config.rs, Appearance). */
+/** Settings → App → Appearance: the defaults (config.rs, Appearance). */
 const APPEARANCE = {
   theme: "", mode: "system", contrast: 100, fontSans: "", fontMono: "", fontSize: 16, fontSizeMono: 13,
   fontSmoothing: true, panelAnimationMs: 220, timestampFormat: "locale", compact: false,

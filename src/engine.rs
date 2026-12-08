@@ -567,7 +567,7 @@ impl Shared {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| anyhow!("Jira is not connected. Connect it in Settings → Jira."))
+            .ok_or_else(|| anyhow!("Jira is not connected. Connect it in Settings → Connections → Jira."))
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -761,7 +761,7 @@ impl Shared {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| anyhow!("GitLab is not connected. Connect it in Settings → GitLab."))
+            .ok_or_else(|| anyhow!("GitLab is not connected. Connect it in Settings → Connections → GitLab."))
     }
 
     /// The board ticket: a Jira ticket, or a local task.
