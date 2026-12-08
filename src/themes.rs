@@ -6,7 +6,9 @@
 //!    opens it).
 //! 2. Prompt Factory's themes: `~/.local/share/handoff/themes`. `scripts/install.sh`
 //!    copies them there from the repository's `themes` folder. A development
-//!    build also reads the repository's folder.
+//!    build also reads the repository's folder. The binary has a copy of the
+//!    repository's files too (`BUILT_IN`), so an app from an installer that puts
+//!    no files on the disk (`.dmg`, `.msi`, `.exe`) also has them.
 //! 3. T3 Code's custom themes: `~/.t3/userdata/themes`.
 //!
 //! The id of a theme is its file name without `.json`. See `themes/README.md`
@@ -15,6 +17,18 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+/// The repository's theme files, in the binary. A file on the disk with the
+/// same id wins. `the_built_in_themes_are_the_files` checks that this list has
+/// every file of the folder.
+const BUILT_IN: &[(&str, &str)] = &[
+    ("ember", include_str!("../themes/ember.json")),
+    ("grove", include_str!("../themes/grove.json")),
+    ("iris", include_str!("../themes/iris.json")),
+    ("ocean", include_str!("../themes/ocean.json")),
+    ("t3-chat", include_str!("../themes/t3-chat.json")),
+    ("t3-code", include_str!("../themes/t3-code.json")),
+];
 
 /// A theme file that is larger than this is not read.
 const MAX_BYTES: u64 = 512 * 1024;
@@ -66,18 +80,36 @@ pub fn list(t3_userdata: &Path) -> ThemeList {
     let _ = std::fs::create_dir_all(&user);
     let mut sources: Vec<(&str, PathBuf)> = vec![("user", user.clone())];
     sources.extend(stock_dirs().into_iter().map(|d| ("handoff", d)));
-    sources.push(("t3", t3_userdata.join("themes")));
 
     let mut themes: Vec<ThemeFile> = vec![];
-    for (source, dir) in sources {
-        let mut found: Vec<ThemeFile> = read_dir(&dir, source)
+    let add = |themes: &mut Vec<ThemeFile>, source: &str, dir: &Path| {
+        let mut found: Vec<ThemeFile> = read_dir(dir, source)
             .into_iter()
             .filter(|t| !themes.iter().any(|x| x.id == t.id))
             .collect();
         found.sort_by_key(|t| t.name.to_lowercase());
         themes.extend(found);
+    };
+    for (source, dir) in &sources {
+        add(&mut themes, source, dir);
     }
+    // After Prompt Factory's folders and before T3 Code's: the stock themes
+    // that the folders do not have.
+    let rest = built_in(&themes);
+    themes.extend(rest);
+    add(&mut themes, "t3", &t3_userdata.join("themes"));
     ThemeList { themes, user_dir: user.to_string_lossy().into() }
+}
+
+/// The built-in themes that `have` does not have yet, sorted by name.
+fn built_in(have: &[ThemeFile]) -> Vec<ThemeFile> {
+    let mut out: Vec<ThemeFile> = BUILT_IN
+        .iter()
+        .filter(|(id, _)| !have.iter().any(|x| x.id == *id))
+        .map(|(id, text)| parse(text, id, "handoff", ""))
+        .collect();
+    out.sort_by_key(|t| t.name.to_lowercase());
+    out
 }
 
 fn read_dir(dir: &Path, source: &str) -> Vec<ThemeFile> {
@@ -103,20 +135,34 @@ pub fn safe_id(id: &str) -> bool {
 }
 
 fn read_file(path: &Path, id: &str, source: &str) -> ThemeFile {
+    let shown = path.to_string_lossy();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size > MAX_BYTES {
+        let mut t = parse("", id, source, &shown);
+        t.error = format!("The file is larger than {} KB.", MAX_BYTES / 1024);
+        return t;
+    }
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text, id, source, &shown),
+        Err(e) => {
+            let mut t = parse("", id, source, &shown);
+            t.error = format!("Not valid JSON: {e}");
+            t
+        }
+    }
+}
+
+/// A theme from the text of its file. `path` is empty for a built-in theme.
+fn parse(text: &str, id: &str, source: &str, path: &str) -> ThemeFile {
     let mut t = ThemeFile {
         id: id.to_string(),
         name: id.to_string(),
         source: source.to_string(),
-        path: path.to_string_lossy().into(),
+        path: path.to_string(),
         data: Value::Null,
         error: String::new(),
     };
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    if size > MAX_BYTES {
-        t.error = format!("The file is larger than {} KB.", MAX_BYTES / 1024);
-        return t;
-    }
-    let data: Value = match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
+    let data: Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(e) => {
             t.error = format!("Not valid JSON: {e}");
@@ -187,5 +233,25 @@ mod tests {
             assert!(t.error.is_empty(), "{}: {}", t.id, t.error);
             assert!(t.data["variants"]["dark"].is_object(), "{} has no dark variant", t.id);
         }
+    }
+
+    #[test]
+    fn the_built_in_themes_are_the_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("themes");
+        let mut files: Vec<String> = read_dir(&dir, "handoff").into_iter().map(|t| t.id).collect();
+        files.sort();
+        let ids: Vec<String> = BUILT_IN.iter().map(|(id, _)| id.to_string()).collect();
+        assert_eq!(ids, files, "BUILT_IN must have each file of themes/, in name order");
+        for t in built_in(&[]) {
+            assert!(t.error.is_empty(), "{}: {}", t.id, t.error);
+        }
+    }
+
+    #[test]
+    fn a_file_on_the_disk_wins_over_a_built_in_theme() {
+        let mine = parse(r##"{"name":"My ember","colors":{"canvas":"#000"}}"##, "ember", "user", "/x/ember.json");
+        let rest = built_in(std::slice::from_ref(&mine));
+        assert!(!rest.iter().any(|t| t.id == "ember"));
+        assert_eq!(rest.len(), BUILT_IN.len() - 1);
     }
 }
