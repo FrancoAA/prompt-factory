@@ -147,9 +147,9 @@ Fixed px scale for dense UI. Contrast comes from size and weight, never from new
 - 19px / 650: the ticket panel title.
 - 18px / 650: dialog titles.
 - 16px / 650: section headings in Settings.
-- 14px / 600: card titles, state card heads (650), lane names (13.5px / 650).
+- 14px / 600: card titles, lane names (13.5px / 650). State card rows: 13.5px / 650.
 - 14px / 400, line height 1.6 to 1.65: text you read: the description, comments, the agent's question.
-- 13px / 400: body, QA findings, state card text (line height 1.5 to 1.55).
+- 13px / 400: body, QA findings (line height 1.5 to 1.55).
 - 12px / 500: labels and controls; field labels 600.
 - 11px / 650, capitals, 0.06em: sidebar section labels. 11px / 500: badges.
 
@@ -184,7 +184,7 @@ Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status c
 
 - **Buttons**: primary (accent), outline, ghost, ghost-muted, danger-outline. Sizes 32 / 28 / 24px. Press scales to 0.97.
 - **Card**: type icon (coloured 16px tile, Jira convention), key, priority chevron, title, then one agent line with an icon, the state name in the state tone, the time (how long it works, or how long it waits for you), and one muted detail line. A card that needs you has a 3px amber inner edge, an amber-tinted fill and border, and sorts to the top of its column (oldest wait first). Cards take focus (Tab, arrows, J/K/H/L); Enter opens, S starts an agent.
-- **Status card** (ticket panel): the current state and **one** primary action, an optional outline second action, and quiet ghost actions (Copy branch, Open worktree). It holds the full open question, the open QA findings as a list, or a failure in one plain sentence with the raw text in a closed **Details**. The timeline does not repeat what the card shows. A working agent's card has **Open in T3 Code**. Rare and destructive actions go in the ⋯ menu, with **Move to** as the keyboard path for a drag.
+- **Status card** (ticket panel): one row, about 46px: the state icon, a short title (13.5px / 650), short facts in muted 12.5px (time, model, repository, branch, the error) cut with an ellipsis and complete in the tooltip, and the buttons at the right (they wrap under the row in a narrow panel). No explanation sentences: the explanation is the tooltip of the title or of the button. Under the row, only content: the open question, the findings, the triage questions, the error details. While that content is open, the buttons go under it. It has the current state and **one** primary action, an optional outline second action, and quiet ghost actions (Copy branch, Open worktree). It holds the full open question, the open QA findings as a list, or a failure in one plain sentence with the raw text in a closed **Details**. The timeline does not repeat what the card shows. A working agent's card has **Open in T3 Code**. Rare and destructive actions go in the ⋯ menu, with **Move to** as the keyboard path for a drag.
 - **Timeline**: 22px tinted icon dots on a 1px rail. Detail blocks have no border and a soft fill; long ones show 5 lines and **Show more**. Jira steps are quiet rows; several in a row fold into "N Jira updates". A path is one mono line with a copy button.
 - **Composer**: full only when the agent waits for an answer. In other quiet states a dashed row "Message the agent…" opens it, with one hint per state. Not on the Ticket tab. Sending clears and locks it; on an error the text comes back.
 - **Buttons that call the backend** show a spinner and cannot be clicked again until the call ends. Error toasts name the action: "Could not start QA for DEMO-4".
