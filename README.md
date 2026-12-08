@@ -245,16 +245,26 @@ The card waits in the lane until then; it tries each head commit once. A card th
 
 Steps run when you drop a card, use **Move to** in the ticket panel, or when the agent pipeline moves a ticket. A status change made in Jira runs nothing. Each step starts after the one before it ends, also when that one failed. A card that an agent step sends to a lane that starts the implementation agent only moves: the agent does not start again.
 
+### Moves and the Jira status
+
+A move to another lane changes the board only. The ticket keeps its Jira status, and the toast offers **Move in Jira too**. The card shows a quiet line with the Jira status ("Jira: In Dev"); the ticket panel shows it at the top with a broken-link icon. Click that status for **Move in Jira** and **Set a Jira status…** (see below). A status change made in Jira wins: the card follows Jira again.
+
+This is the same for the agent pipeline: the run log says "Moved to QA on the board only".
+
+Two cases also move the ticket in Jira:
+- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Sources, in the Jira query of the board).
+- The board's Autopilot is on and not paused: nobody is there to answer the offer.
+
 ### When Jira does not follow
 
 Each Jira workflow is different, and Jira often has no move from one status to another (for example from *Eng Review* back to *In Progress*). Prompt Factory does not stop you: a card stays in the lane where you drop it, and the lane steps run.
 
 - If Jira has no move to a status of the lane, refuses the move, or does not answer, Jira keeps its status. A toast says why. The card shows a quiet line with the Jira status ("Jira: Eng Review").
-- The ticket panel shows "Jira says *Eng Review*. The board shows *In Progress*." with **Try Jira again** (moves the ticket in Jira to the card's lane) and **Set a Jira status…** (lists the moves that Jira allows now; Jira gets the status, and the card stays where it is).
+- The Jira status at the top of the ticket panel has a link icon. A broken link means that the board shows the card where Jira's status does not put it, or that the status sync is off. Click the status: the menu says "Jira says *Eng Review*. The board shows *In Progress*." with Jira's reason, and has **Try Jira again** (or **Move in Jira** after a board-only move; it moves the ticket in Jira to the card's lane), **Set a Jira status…** (lists the moves that Jira allows now; Jira gets the status, and the card stays where it is) and **Stop syncing the status**.
 - A status change made in Jira wins: when the Jira status changes, the card follows Jira again.
 - A lane between the first lane and the done lane that names no status and no label (for example **Test plan** and **Bugs found** of the Exploratory testing template) takes a ticket that is in progress in Jira as it is, when you did not place its status in a lane. Many Jira projects have one In Progress status for all of these lanes, so the card moves with no toast and no warning.
 - Prompt Factory never moves a ticket by a guess. It sets only a status that the lane lists with **A move sets it** on, or the lane's drop status. When Jira has no move to one of them, the ticket keeps its status, and the message lists the moves that Jira allows now.
-- **Stop syncing the status** (in the ⋯ menu of a Jira ticket) turns the link off for one ticket. The card stays where you put it, whatever Jira says, and a move changes the board only. **Sync the status again** moves the ticket in Jira to the card's lane, when Jira can.
+- **Stop syncing the status** (in the menu of the Jira status) turns the link off for one ticket. The card stays where you put it, whatever Jira says, and a move changes the board only. **Sync the status again** moves the ticket in Jira to the card's lane, when Jira can.
 
 The agent pipeline works the same way: when Jira cannot show the lane where the agent works, the card is held there. The run log shows the move that Jira refused, with Jira's reason (for example a required *Planned Fix version*). When QA passes and the card stays in its lane, Prompt Factory tries the refused move again. Prompt Factory keeps these holds in `holds.json` in its data folder.
 

@@ -465,7 +465,8 @@ pub type S = Arc<Shared>;
 /// status is still `status`: a status change in Jira wins, and the card
 /// follows Jira again. With `unsynced` the user turned the status sync off for
 /// the ticket: the card stays in `lane` whatever Jira says, and a move changes
-/// the board only.
+/// the board only. With `board_only` the move did not ask Jira (the board's
+/// moves change the board only): the panel offers the Jira move.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hold {
@@ -478,6 +479,8 @@ pub struct Hold {
     /// Jira's status already fits the lane (see `status_fits`): the board
     /// shows no warning for the card.
     pub fits: bool,
+    /// The move changed the board only, by the board's setting. Jira was not asked.
+    pub board_only: bool,
 }
 
 impl Hold {
@@ -1380,12 +1383,21 @@ pub struct Moved {
     pub problem: Option<String>,
 }
 
-/// Puts the card in the lane and moves the ticket in Jira when Jira can
-/// follow. When Jira cannot (no move from the status, a refusal, an error),
-/// the board holds the card in the lane and `problem` says why. A ticket with
-/// the status sync off moves on the board only. It runs no lane action (see
+/// Puts the card in the lane. The ticket also moves in Jira when the board
+/// says so (`Board::jira_follows_moves`); else the board holds the card in
+/// the lane and offers the Jira move. It runs no lane action (see
 /// `enter_lane`).
 pub async fn place(sh: &S, board: &str, key: &str, target: &str) -> Result<Moved> {
+    let follow = sh.board(board).jira_follows_moves();
+    place_as(sh, board, key, target, follow).await
+}
+
+/// `place`, with the Jira move chosen by the caller. With `jira` the ticket
+/// moves in Jira when Jira can follow. When Jira cannot (no move from the
+/// status, a refusal, an error), the board holds the card in the lane and
+/// `problem` says why. A ticket with the status sync off moves on the board
+/// only.
+async fn place_as(sh: &S, board: &str, key: &str, target: &str, jira: bool) -> Result<Moved> {
     let b = sh.board(board);
     if b.lane(target).is_none() {
         bail!("The board has no lane \"{target}\".");
@@ -1398,6 +1410,18 @@ pub async fn place(sh: &S, board: &str, key: &str, target: &str) -> Result<Moved
     sh.add_to_board(&b.id, key);
     if let Some(h) = sh.hold(&b.id, key).filter(|h| h.unsynced) {
         sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), ..h }));
+        sh.emit();
+        return Ok(Moved { text: String::new(), problem: None });
+    }
+    if !jira {
+        match sh.ticket(key) {
+            Some(t) if lane_for(&t, &b) == target => sh.set_hold(&b.id, key, None),
+            Some(t) => {
+                let fits = status_fits(&b, target, &t.status, &t.status_category);
+                sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status, fits, board_only: true, ..Default::default() }));
+            }
+            None => {}
+        }
         sh.emit();
         return Ok(Moved { text: String::new(), problem: None });
     }
@@ -1422,7 +1446,7 @@ pub async fn place(sh: &S, board: &str, key: &str, target: &str) -> Result<Moved
                 None if fits => String::new(),
                 None => format!("Jira has no status for {} after the move.", lane_name(&b, target)),
             };
-            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, unsynced: false, fits }));
+            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, fits, ..Default::default() }));
         }
         None => {}
     }
@@ -1535,6 +1559,8 @@ async fn arrive(sh: &S, key: &str, target: &str) -> String {
             // A refused move is not a quiet Jira step: the ticket is not where the board shows it.
             if let Some(p) = &m.problem {
                 r.event("warn", format!("Jira stays in {status}; the board shows the card in {name}")).detail = p.clone();
+            } else if held_board_only(sh, &board, key, target) {
+                r.event("jira", format!("Moved to {name} on the board only; Jira stays in {status}"));
             }
         }
         Err(e) => {
@@ -1542,6 +1568,12 @@ async fn arrive(sh: &S, key: &str, target: &str) -> String {
         }
     });
     from
+}
+
+/// True when the board holds the card in `lane` after a board-only move,
+/// and Jira's status does not fit that lane.
+fn held_board_only(sh: &S, board: &str, key: &str, lane: &str) -> bool {
+    sh.hold(board, key).is_some_and(|h| h.board_only && !h.fits && h.lane == lane)
 }
 
 /// Autopilot moves a card on its run's board: the board places it and runs the lane's steps.
@@ -3953,11 +3985,12 @@ pub async fn task_to_jira(sh: &S, key: &str, new: &crate::jira::NewIssue) -> Res
 
 // ---------- free moves ----------
 
-/// "Try Jira again": moves the ticket in Jira to the lane where the board
-/// holds the card. The card stays there when Jira still cannot follow.
+/// "Move in Jira" and "Try Jira again": moves the ticket in Jira to the lane
+/// where the board holds the card. The card stays there when Jira still
+/// cannot follow.
 pub async fn retry_hold(sh: &S, board: &str, key: &str) -> Result<()> {
     let h = sh.hold(board, key).ok_or_else(|| anyhow!("Jira already shows {key} in its lane."))?;
-    place(sh, board, key, &h.lane).await?;
+    place_as(sh, board, key, &h.lane, true).await?;
     Ok(())
 }
 
@@ -3997,14 +4030,14 @@ pub async fn set_jira_status(sh: &S, board: &str, key: &str, transition: &str) -
     let Some(t) = sh.ticket(key) else { return Ok(()) };
     sh.event(key, "jira", format!("Jira: {before} → {} (set by hand)", t.status));
     if unsynced {
-        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason: String::new(), unsynced, fits: false }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, unsynced, ..Default::default() }));
     } else if lane_for(&t, &b) == here || here.is_empty() {
         sh.set_hold(&b.id, key, None);
     } else if status_fits(&b, &here, &t.status, &t.status_category) {
         sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, fits: true, ..Default::default() }));
     } else {
         let reason = format!("{} is not a status of {}.", t.status, lane_name(&b, &here));
-        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason, unsynced, fits: false }));
+        sh.set_hold(&b.id, key, Some(Hold { lane: here, status: t.status, reason, unsynced, ..Default::default() }));
     }
     sh.emit();
     Ok(())
@@ -4033,7 +4066,7 @@ pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result
         sh.emit();
         return Ok(());
     }
-    place(sh, &b.id, key, &h.lane).await?;
+    place_as(sh, &b.id, key, &h.lane, true).await?;
     Ok(())
 }
 

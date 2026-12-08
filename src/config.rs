@@ -802,6 +802,10 @@ pub struct Board {
     /// Jira statuses (lower case) that the user put in no lane: their tickets
     /// do not show on the board, except a ticket with work on this board.
     pub no_lane: Vec<String>,
+    /// What a move to another lane does in Jira (see `jira_follows_moves`):
+    /// `ask`: the board only, and the app offers the Jira move. `always`: the
+    /// ticket also moves in Jira.
+    pub jira_moves: String,
 }
 
 impl Default for Board {
@@ -819,6 +823,7 @@ impl Default for Board {
             stages: Vec::new(),
             sources: Vec::new(),
             no_lane: Vec::new(),
+            jira_moves: "ask".into(),
         }
     }
 }
@@ -828,6 +833,13 @@ static NO_BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::de
 impl Board {
     pub fn lane(&self, id: &str) -> Option<&Lane> {
         self.lanes.iter().find(|l| l.id == id)
+    }
+
+    /// True when a move to another lane also moves the ticket in Jira: the
+    /// board says "always", or its Autopilot is on (nobody is there to
+    /// answer the offer).
+    pub fn jira_follows_moves(&self) -> bool {
+        self.jira_moves == "always" || self.autopilot.active()
     }
 
     pub fn stage(&self, id: &str) -> Option<&Stage> {
@@ -1482,6 +1494,22 @@ pub fn delete_secret(v: Vault, site: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_change_jira_only_when_the_board_says_so_or_autopilot_is_on() {
+        let mut b = Board::default();
+        assert_eq!(b.jira_moves, "ask");
+        assert!(!b.jira_follows_moves());
+        b.autopilot.pick_up = true;
+        assert!(b.jira_follows_moves(), "Autopilot on: nobody answers the offer");
+        b.autopilot.paused = true;
+        assert!(!b.jira_follows_moves(), "paused: the user moves the cards");
+        b.jira_moves = "always".into();
+        assert!(b.jira_follows_moves());
+        // A board saved before the setting asks.
+        let old: Board = serde_json::from_str(r#"{"id":"dev","name":"Development"}"#).unwrap();
+        assert_eq!(old.jira_moves, "ask");
+    }
 
     #[test]
     fn places_follow_the_lanes() {
