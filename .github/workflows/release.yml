@@ -1,7 +1,7 @@
 # Builds Prompt Factory for macOS and Windows.
 #
-# - A pull request that changes the app: builds both, and keeps the installers
-#   as workflow artifacts for 7 days (no release).
+# Only releases build. Pull requests and merges to master do not.
+#
 # - A tag "v*" (for example v0.2.0), or "Run workflow" on the Actions page:
 #   builds both and puts the installers in a draft GitHub release. Read the
 #   draft, then publish it.
@@ -13,18 +13,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - "src/**"
-      - "ui/**"
-      - "icons/**"
-      - "capabilities/**"
-      - "themes/**"
-      - "build.rs"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "tauri.conf.json"
   workflow_dispatch:
 
 permissions:
@@ -32,7 +20,6 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -45,15 +32,10 @@ jobs:
             runner: macos-latest
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
             args: --target universal-apple-darwin --bundles app,dmg
-            artifacts: |
-              target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - name: Windows x64
             runner: windows-latest
             rust-targets: ""
             args: --bundles nsis,msi
-            artifacts: |
-              target/release/bundle/nsis/*.exe
-              target/release/bundle/msi/*.msi
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -73,15 +55,14 @@ jobs:
       - name: Install the Tauri CLI
         run: npm install -g @tauri-apps/cli@2
 
-      - name: Build (and upload to the draft release for a tag or a manual run)
+      - name: Build and upload to the draft release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: tauri
           args: ${{ matrix.args }}
-          # Empty on a pull request: build only, no release.
-          tagName: ${{ github.event_name == 'push' && github.ref_name || github.event_name == 'workflow_dispatch' && 'v__VERSION__' || '' }}
+          tagName: ${{ github.event_name == 'push' && github.ref_name || 'v__VERSION__' }}
           releaseName: Prompt Factory v__VERSION__
           releaseDraft: true
           prerelease: false
@@ -96,12 +77,3 @@ jobs:
             **These builds are not signed with a paid certificate.**
             - macOS: if macOS says that the app "is damaged" or "cannot be opened", move it to Applications, then run `xattr -cr "/Applications/Prompt Factory.app"` in Terminal and open it again.
             - Windows: if SmartScreen stops the installer, click **More info**, then **Run anyway**.
-
-      - name: Keep the installers (pull requests)
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: prompt-factory-${{ matrix.runner }}
-          path: ${{ matrix.artifacts }}
-          retention-days: 7
-          if-no-files-found: error
