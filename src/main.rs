@@ -4,7 +4,6 @@
 mod actions;
 mod autopilot;
 mod boardfile;
-mod boarddraft;
 mod config;
 mod debug;
 mod engine;
@@ -441,19 +440,6 @@ commands! {
     /// A board from a board file, made to fit these settings, with notes for the preview. Nothing is saved.
     sync fn board_import(&sh, text: String) -> boardfile::Imported {
         boardfile::import(&sh.config(), &text).map_err(err)
-    }
-
-    /// New board → Describe it: starts the agent (`change`: a change to the last draft).
-    sync fn board_draft_start(&sh, description: String, projects: Option<Vec<String>>, change: Option<bool>) -> boarddraft::Draft {
-        boarddraft::start(&sh, description, projects.unwrap_or_default(), change.unwrap_or(false)).map_err(err)
-    }
-
-    sync fn board_draft_state() -> boarddraft::Draft {
-        Ok(boarddraft::state())
-    }
-
-    sync fn board_draft_discard() -> () {
-        boarddraft::discard().map_err(err)
     }
 
     /// A built-in template, as `board_import` gives it.
@@ -1184,7 +1170,7 @@ fn board_cli(args: &[String]) -> Option<i32> {
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| *a != "--debug").collect();
     match rest.as_slice() {
         ["board", "guide"] => {
-            print!("{}", boarddraft::GUIDE);
+            print!("{}", include_str!("../docs/board-guide.md"));
             Some(0)
         }
         ["board", "check", path] => {
@@ -1195,7 +1181,11 @@ fn board_cli(args: &[String]) -> Option<i32> {
                     return Some(2);
                 }
             };
-            match boarddraft::check(&config::Config::load(), &text, &[]) {
+            if text.is_empty() {
+                eprintln!("Not valid: The board file is empty.");
+                return Some(1);
+            }
+            match boardfile::import(&config::Config::load(), &text) {
                 Ok(imp) => {
                     let b = &imp.board;
                     println!("OK: \"{}\" with {} lanes, {} stages and {} sources.", b.name, b.lanes.len(), b.stages.len(), b.sources.len());

@@ -1032,42 +1032,6 @@ body.resizing .drawer { animation: none; }
 .nb-tpl span { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
 @media (max-width: 640px) { .nb-tpl { grid-template-columns: minmax(0, 1fr); } }
 /* New board: the file chooser, and what a template or file gives. */
-.nb-tpl button.ai { border-color: color-mix(in srgb, var(--qa) 45%, var(--border)); }
-.nb-tpl button.ai.on { border-color: color-mix(in srgb, var(--qa) 70%, var(--border)); background: color-mix(in srgb, var(--qa) 12%, transparent); }
-.nb-tpl button.ai b svg.i { color: var(--qa); }
-.nb-tpl .new { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--qa); letter-spacing: 0.02em; }
-.nb-ai { display: grid; gap: 14px; }
-.nb-ai-work:not(.hidden), .nb-ai-draft:not(.hidden) { display: grid; gap: 14px; }
-.nb-desc textarea { width: 100%; box-sizing: border-box; }
-.nb-desc-row { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: end; }
-.nb-desc-row .help { margin: 0 0 8px; }
-.nb-agent { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
-.nb-agent svg.i { width: 14px; height: 14px; margin-top: 2px; flex: none; color: var(--qa); }
-.nb-agent b { color: var(--text); font-weight: 500; }
-.nb-work { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--qa) 6%, transparent); }
-.nb-work-h { display: flex; align-items: center; gap: 10px; font-size: 13.5px; font-weight: 600; }
-.nb-work-h .spinner svg { width: 16px; height: 16px; color: var(--qa); }
-.nb-work-h .clock { font: 12px var(--font-mono); color: var(--text-muted); font-weight: 400; }
-.nb-steps { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--text-muted); }
-.nb-steps li { display: flex; gap: 8px; align-items: center; }
-.nb-steps svg.i { width: 13px; height: 13px; flex: none; }
-.nb-steps .ok svg.i { color: var(--su-good); }
-.nb-steps .now { color: var(--text); }
-.nb-steps .now svg.i { color: var(--qa); }
-.nb-said { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; line-height: 1.55; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-.nb-quote { margin: 0; padding: 10px 12px; border-left: 2px solid var(--qa); background: color-mix(in srgb, var(--qa) 6%, transparent); border-radius: 0 8px 8px 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
-.nb-quote small { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; font-size: 11.5px; color: var(--text-muted); }
-.nb-quote small svg.i { width: 12px; height: 12px; color: var(--qa); }
-.nb-quote a { color: var(--info-fg); }
-.nb-choices { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; }
-.nb-choices li { display: flex; gap: 8px; align-items: flex-start; line-height: 1.5; }
-.nb-choices svg.i { width: 13px; height: 13px; margin-top: 3px; flex: none; color: var(--text-muted); }
-.nb-change { display: flex; gap: 8px; }
-.nb-change .input { flex: 1; min-width: 0; }
-@media (max-width: 640px) {
-  .nb-desc-row { grid-template-columns: minmax(0, 1fr); }
-  .nb-change { flex-wrap: wrap; }
-}
 .nb-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .nb-pick .help { margin: 0; }
 .nb-paste { margin-top: 8px; font-size: 12.5px; }

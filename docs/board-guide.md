@@ -1,6 +1,6 @@
 # Prompt Factory board files
 
-A board file is a Prompt Factory board as JSON: its lanes, the Jira statuses of each lane, what runs when a card enters a lane, its agent stages and their effects, and its GitLab sources. Prompt Factory imports it with **New board → From a file**, or makes it from a description with **New board → Describe it**. The import shows a preview first, and nothing on the new board runs by itself until the user turns it on.
+A board file is a Prompt Factory board as JSON: its lanes, the Jira statuses of each lane, what runs when a card enters a lane, its agent stages and their effects, and its GitLab sources. Prompt Factory imports it with **New board → From a file**. The import shows a preview first, and nothing on the new board runs by itself until the user turns it on.
 
 This guide is for people and for agents that write board files.
 

@@ -433,7 +433,6 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
   compass: '<circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/>',
-  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
 };
 
@@ -4649,9 +4648,8 @@ function boardPreviewHtml(imp) {
  */
 function openNewBoard() {
   const list = boards();
-  const st = { from: "ai", copy: curBoard().id, imp: null, file: "", seq: 0, draft: null, timer: 0, busy: false };
+  const st = { from: "dev", copy: curBoard().id, imp: null, file: "", seq: 0, busy: false };
   const TPL = {
-    ai: { icon: "sparkles", name: "Describe it", text: "Say what the board must do. An agent writes it, and you check it before it is made." },
     dev: { icon: "kanban", name: "Development", text: "Your Jira tickets → implementation agent → QA → merge request." },
     mrReview: { icon: "gitMerge", name: "Merge request review", text: "Merge requests that wait for your review → an agent reviews → you post the findings." },
     exploratory: { icon: "compass", name: "Exploratory testing", text: "Tickets or test charters → a test plan → an agent tests in the browser → you file the bugs." },
@@ -4664,23 +4662,8 @@ function openNewBoard() {
     <div class="mb nb">
       <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="Development" style="max-width:360px"></div>
       <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)
-        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "ai" ? "ai" : k === "empty" || k === "file" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}${k === "ai" ? '<span class="new">NEW</span>' : ""}</b><span>${t.text}</span></button>`)
+        .map(([k, t]) => `<button type="button" role="radio" data-from="${k}" class="${k === "empty" || k === "file" ? "dash" : ""}"><b>${ic(t.icon)}${t.name}</b><span>${t.text}</span></button>`)
         .join("")}</div></div>
-      <div class="nb-ai hidden">
-        <div class="nb-ai-form nb">
-          <div class="field nb-desc"><label for="nb-desc">What should the board do?</label><textarea class="input" id="nb-desc" rows="4" maxlength="8000" placeholder="For example: tickets of project AP in Ready To Test. An agent writes a test plan, then tests each ticket in the browser and lists the bugs. I choose which bugs go to Jira. Never close tickets."></textarea>
-            <p class="help">Say where the tickets come from, the steps, what agents do, and what must wait for you. Plain words are fine.</p></div>
-          ${snap.connected ? `<div class="nb-desc-row"><div class="field"><label for="nb-proj">Jira projects <span class="hint">optional</span></label><input class="input mono" id="nb-proj" placeholder="AP, WEB" spellcheck="false" autocomplete="off"></div>
-            <p class="help">The agent gets the statuses of these projects, so the lanes use your real Jira statuses. Empty: the projects of your tickets.</p></div>` : ""}
-          <div class="nb-agent">${ic("bot")}<div>${
-            snap.t3Online
-              ? `<b>${esc(harnessLabel(snap.config.agents?.implement) || "Your implementation agent")}</b> writes the board (your implementation agent, Settings → Agents). It takes about a minute. Nothing runs and nothing is saved until you click <b>Make the board</b>.`
-              : `<b>T3 Code is not running.</b> The agent that writes the board runs in T3 Code. Start it in Settings → Setup, or start from another option.`
-          }</div></div>
-        </div>
-        <div class="nb-ai-work hidden" aria-live="polite"></div>
-        <div class="nb-ai-draft nb hidden"></div>
-      </div>
       <div class="field nb-copy hidden"><label for="nb-copy">Board to copy</label><select class="input" id="nb-copy" style="max-width:360px">${optionsHtml(
         list.map((b) => [b.id, esc(b.name)]),
         st.copy
@@ -4692,11 +4675,10 @@ function openNewBoard() {
       <div id="nb-prev" class="nb-prev-wrap" aria-live="polite"></div>
       <div id="nb-err" class="alert error hidden" role="alert"></div>
     </div>
-    <div class="mf"><button class="btn ghost hidden" id="nb-discard">${ic("trash")}Discard the draft</button><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nb-ok">${ic("plus")}Make the board</button></div>`,
+    <div class="mf"><span class="spacer"></span><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nb-ok">${ic("plus")}Make the board</button></div>`,
     {
       wide: true,
-      // A draft stays in Prompt Factory: closing the dialog does not lose it.
-      guard: () => ($("#nb-name").value.trim() || st.file || (st.from === "ai" && !st.draft && $("#nb-desc").value.trim()) ? "Discard the new board?" : null),
+      guard: () => ($("#nb-name").value.trim() || st.file ? "Discard the new board?" : null),
     }
   );
   const prev = $("#nb-prev", modal);
@@ -4711,7 +4693,6 @@ function openNewBoard() {
     st.imp = null;
     errBox.classList.add("hidden");
     prev.innerHTML = "";
-    if (st.from === "ai") return showDraft();
     const tpl = st.from === "mrReview" || st.from === "exploratory";
     if (!tpl && !(st.from === "file" && st.file.trim())) return syncOk();
     prev.innerHTML = `<div class="loading">${spinner()}Reading…</div>`;
@@ -4727,96 +4708,18 @@ function openNewBoard() {
     }
     syncOk();
   };
-  const aiDone = () => st.draft?.state === "done" && st.draft.imported;
   const syncOk = () => {
-    // One operation at a time: a save or an agent start keeps its button state.
+    // One operation at a time: a save keeps its button state.
     if (st.busy) return;
-    const ai = st.from === "ai";
-    const write = ai && !aiDone();
-    okBtn.innerHTML = write ? `${ic("sparkles")}Write the board` : `${ic("plus")}Make the board`;
-    okBtn.disabled = write
-      ? st.draft?.state === "running" || !snap.t3Online || !$("#nb-desc", modal).value.trim()
-      : (ai || st.from === "file" || st.from === "mrReview" || st.from === "exploratory") && !st.imp;
-    $("#nb-discard", modal).classList.toggle("hidden", !ai || !st.draft || st.draft.state === "running");
-    $("#nb-name", modal).placeholder = ai && !aiDone() ? "Written by the agent" : fallbackName();
-  };
-  /** Describe it: the form, the agent at work, or the draft with the import preview. */
-  const showDraft = () => {
-    const d = st.draft;
-    const running = d?.state === "running";
-    const done = aiDone();
-    $(".nb-ai-form", modal).classList.toggle("hidden", running || !!done);
-    const work = $(".nb-ai-work", modal);
-    work.classList.toggle("hidden", !running);
-    if (running) {
-      const secs = Math.max(0, Math.round((Date.now() - Date.parse(d.started)) / 1000));
-      const t = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
-      const change = d.changes?.length ? d.changes[d.changes.length - 1] : "";
-      setHtml(
-        work,
-        `<div class="nb-work"><div class="nb-work-h"><span class="st spinner">${ic("loader")}</span>${change ? "The agent changes the board" : "The agent writes the board"}<span class="clock">${t}</span></div>
-          <ul class="nb-steps"><li class="ok">${ic("check")}Read your Jira statuses</li><li class="now">${ic("loader", "spin")}${esc(harnessLabel(snap.config.agents?.implement) || "The agent")} writes the lanes, stages and effects</li><li>${ic("shield")}Prompt Factory checks the file, as for From a file</li></ul>
-          <p class="help" style="margin:0">You can close this dialog. The agent continues, and New board → Describe it shows the draft when it is ready.</p></div>
-        <div class="field"><label>${change ? "Your change" : "Your description"}</label><div class="nb-said">${esc(change || d.description)}</div></div>`
-      );
-    }
-    const box = $(".nb-ai-draft", modal);
-    box.classList.toggle("hidden", !done);
-    if (done) {
-      st.imp = d.imported;
-      setHtml(
-        box,
-        `<blockquote class="nb-quote"><small>${ic("sparkles")}The agent's summary${d.link ? ` · <a href="#" data-nb-link>Open in T3 Code</a>` : ""}</small>${esc(d.summary || "The agent wrote the board below.")}</blockquote>
-        ${d.assumptions?.length ? `<div class="field"><label>Choices the agent made</label><ul class="nb-choices">${d.assumptions.map((a) => `<li>${ic("info")}<span>${esc(a)}</span></li>`).join("")}</ul></div>` : ""}`
-      );
-      prev.innerHTML = boardPreviewHtml(d.imported) +
-        `<div class="field"><label for="nb-change">Change something</label><div class="nb-change"><input class="input" id="nb-change" maxlength="2000" placeholder="For example: put Blocked in its own lane" autocomplete="off"><button type="button" class="btn outline" id="nb-change-go">${ic("sparkles")}Change it</button></div></div>`;
-    } else {
-      st.imp = null;
-      prev.innerHTML = "";
-    }
-    if (d?.state === "failed") showErr(d.changes?.length ? "The agent could not change the board" : "The agent could not write the board", d.error);
-    // A change that failed: the last good draft stays, with the error.
-    else if (done && d.error) showErr("The agent could not change the board", d.error);
-    clearTimeout(st.timer);
-    if (running) st.timer = setTimeout(poll, 1500);
-    syncOk();
-  };
-  const poll = async () => {
-    if (!modal.isConnected) return;
-    try {
-      st.draft = await invoke("board_draft_state");
-    } catch {
-      /* the next poll tries again */
-    }
-    if (st.from === "ai") showDraft();
-    else if (st.draft?.state === "running") st.timer = setTimeout(poll, 1500);
-  };
-  const writeDraft = async (change) => {
-    const text = (change ? $("#nb-change", modal).value : $("#nb-desc", modal).value).trim();
-    if (!text || st.busy) return;
-    errBox.classList.add("hidden");
-    const projects = ($("#nb-proj", modal)?.value || "").split(/[\s,;]+/).filter(Boolean);
-    st.busy = true;
-    okBtn.disabled = true;
-    try {
-      const d = await invoke("board_draft_start", { description: text, projects, change });
-      st.busy = false;
-      if (!modal.isConnected) return;
-      st.draft = d;
-      showDraft();
-    } catch (err) {
-      st.busy = false;
-      syncOk();
-      showErr(change ? "Could not change the board" : "Could not start the agent", err);
-    }
+    okBtn.innerHTML = `${ic("plus")}Make the board`;
+    okBtn.disabled = (st.from === "file" || st.from === "mrReview" || st.from === "exploratory") && !st.imp;
+    $("#nb-name", modal).placeholder = fallbackName();
   };
   const sync = () => {
     modal.querySelectorAll("[data-from]").forEach((b) => {
       b.classList.toggle("on", b.dataset.from === st.from);
       b.setAttribute("aria-checked", String(b.dataset.from === st.from));
     });
-    $(".nb-ai", modal).classList.toggle("hidden", st.from !== "ai");
     $(".nb-copy", modal).classList.toggle("hidden", st.from !== "copy");
     $(".nb-file", modal).classList.toggle("hidden", st.from !== "file");
     load();
@@ -4828,17 +4731,6 @@ function openNewBoard() {
   };
   sync();
   $("#nb-name", modal).focus();
-  $("#nb-desc", modal).addEventListener("input", syncOk);
-  // A draft from before (running, ready or failed) shows at once.
-  invoke("board_draft_state")
-    .then((d) => {
-      if (!modal.isConnected || !d?.state) return;
-      st.draft = d;
-      $("#nb-desc", modal).value = d.description || "";
-      if ($("#nb-proj", modal)) $("#nb-proj", modal).value = (d.projects || []).join(", ");
-      if (st.from === "ai") showDraft();
-    })
-    .catch(() => {});
   $("#nb-copy", modal).addEventListener("change", syncOk);
   $("#nb-input", modal).addEventListener("change", async (e) => {
     const f = e.target.files?.[0];
@@ -4854,24 +4746,7 @@ function openNewBoard() {
   });
   modal.addEventListener("click", async (e) => {
     if (e.target.closest("[data-close]")) return closeModal();
-    if (e.target.closest("[data-nb-link]")) {
-      e.preventDefault();
-      return openUrl(st.draft?.link);
-    }
-    if (e.target.closest("#nb-change-go")) return writeDraft(true);
-    if (st.busy && e.target.closest("#nb-discard, [data-from], #nb-ok")) return;
-    if (e.target.closest("#nb-discard")) {
-      try {
-        await invoke("board_draft_discard");
-        st.draft = null;
-        errBox.classList.add("hidden");
-        showDraft();
-        $("#nb-desc", modal).focus();
-      } catch (err) {
-        showErr("Could not discard the draft", err);
-      }
-      return;
-    }
+    if (st.busy && e.target.closest("[data-from], #nb-ok")) return;
     const f = e.target.closest("[data-from]");
     if (f) {
       st.from = f.dataset.from;
@@ -4888,7 +4763,6 @@ function openNewBoard() {
       return;
     }
     if (!e.target.closest("#nb-ok") || okBtn.disabled) return;
-    if (st.from === "ai" && !aiDone()) return writeDraft(false);
     const name = $("#nb-name", modal).value.trim() || fallbackName();
     // id "": Prompt Factory makes one from the name. Missing fields take the Development defaults.
     let board;
@@ -4914,7 +4788,6 @@ function openNewBoard() {
         automation: { afterAgent: TO_NEXT, afterPass: TO_NEXT, afterFail: TO_AGENT, maxRounds: 2, reviewFindings: true },
       };
     const before = new Set(list.map((b) => b.id));
-    const fromAi = st.from === "ai";
     st.busy = true;
     okBtn.disabled = true;
     okBtn.innerHTML = `${spinner()}Making…`;
@@ -4923,8 +4796,6 @@ function openNewBoard() {
       config.boards.push(board);
       config.actions = [...(config.actions || []), ...actions];
       applySnapshot(await invoke("save_settings", { config }));
-      // The draft is a board now.
-      if (fromAi) invoke("board_draft_discard").catch(() => {});
       const made = boards().find((b) => !before.has(b.id));
       closeModal(true);
       if (made) {
@@ -4942,9 +4813,6 @@ function openNewBoard() {
   });
   $("#nb-name", modal).addEventListener("keydown", (e) => {
     if (e.key === "Enter") okBtn.click();
-  });
-  modal.addEventListener("keydown", (e) => {
-    if (e.target.id === "nb-change" && e.key === "Enter") writeDraft(true);
   });
 }
 
