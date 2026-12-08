@@ -681,18 +681,6 @@ commands! {
         snap(&sh, autopilot::set_paused(&sh, &board, paused))
     }
 
-    /// "Ready for Autopilot" and "Not ready": the ticket panel and the Autopilot panel.
-    sync fn autopilot_ready(&sh, key: String, ready: bool, board: Option<String>) -> Snapshot {
-        let board = board.unwrap_or_else(|| sh.config().first_board());
-        let res = autopilot::set_ready(&sh, &board, &key, ready);
-        if res.is_ok() && ready {
-            // Autopilot can start it now, not at the next 30-second tick.
-            let sh2 = sh.inner().clone();
-            tauri::async_runtime::spawn(async move { autopilot::tick(&sh2).await });
-        }
-        snap(&sh, res)
-    }
-
     /// The full Autopilot log, newest first.
     sync fn autopilot_log() -> Vec<autopilot::LogEntry> {
         let mut l = autopilot::read_log();

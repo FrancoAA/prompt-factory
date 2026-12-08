@@ -12,7 +12,7 @@ let DEBUG = null;
 const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
 // Commands about a card or a setting of one board. They act on the board the
 // viewer looks at, unless the call names another board.
-const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "set_filter", "autopilot_pause", "autopilot_ready", "draft_dispatch"]);
+const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "set_filter", "autopilot_pause", "draft_dispatch"]);
 const invoke = (cmd, args) => {
   if (BOARD_CMDS.has(cmd) && args && args.board == null) args = { ...args, board: curBoard().id };
   if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
@@ -202,6 +202,15 @@ const doneLaneOf = (b) => {
 };
 /** The lane for work in progress: the agent's lane, else the second of three or more, else the first. */
 const workLaneOf = (b) => agentLaneOf(b) || (b.lanes || [])[(b.lanes || []).length > 2 ? 1 : 0]?.id || "";
+/**
+ * True when Jira never fills the lane, so Autopilot may take its tickets from
+ * it: no status, drop status or label, and not the first, work or done lane
+ * (tickets go there by their Jira category). Same as `Board::board_only`.
+ */
+const apLaneOk = (b, id) => {
+  const l = (b.lanes || []).find((x) => x.id === id);
+  return !!l && !(l.statuses || []).length && !l.dropStatus && !l.label && id !== b.lanes[0]?.id && id !== workLaneOf(b) && id !== doneLaneOf(b);
+};
 /** True when the run's board has a QA step. On a board with none, the agent's result is the end of the agent work. */
 const boardHasQa = (r) => !!qaLaneOf(boardById(r?.board) || curBoard());
 /** True when the run waits for the user. A finished agent waits only for QA, so not on a board with no QA step. */
@@ -1857,6 +1866,8 @@ function renderBoard() {
     const list = tickets.filter((t) => t.column === c.id);
     const sorted = [...list.filter(waits).sort((a, b) => String(run(a.key).phaseSince).localeCompare(String(run(b.key).phaseSince))), ...list.filter((t) => !waits(t))];
     const cards = sorted.map(cardHtml).join("");
+    // Autopilot's lane: the user drags cards in, Autopilot starts them.
+    const apLane = curBoard().autopilot?.pickUp && curBoard().autopilot.fromLane === c.id && apLaneOk(curBoard(), c.id);
     let empty = "";
     if (!list.length) {
       const [icon, text] =
@@ -1864,7 +1875,9 @@ function renderBoard() {
           ? ["plus", "No tasks yet. Click New task, or press N."]
           : c.id === all[0]?.id && !boardTickets().length
           ? ["search", "No tickets match the board query"]
-          : hasStep(c, "startAgent")
+          : apLane
+            ? ["pilot", "Nothing waits for Autopilot"]
+            : hasStep(c, "startAgent")
             ? ["play", "Drag a ticket here to start an agent"]
             : hasStep(c, "startQa")
               ? ["shield", qaLaneOf(curBoard()) === c.id && laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard())) === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
@@ -1879,9 +1892,10 @@ function renderBoard() {
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
-    return `<section class="col" data-col="${esc(c.id)}" data-role="${laneRole(c)}" aria-label="${esc(c.name)}">
-      <div class="col-h" data-drop="${esc(dropHint(c))}">${ic(laneIcon(c))}<span class="col-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="count">${list.length}</span>
+    return `<section class="col${apLane ? " ap-lane" : ""}" data-col="${esc(c.id)}" data-role="${laneRole(c)}" aria-label="${esc(c.name)}">
+      <div class="col-h" data-drop="${esc(dropHint(c))}">${ic(apLane ? "pilot" : laneIcon(c))}<span class="col-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="count">${list.length}</span>
         <span class="col-tools"><button class="btn ghost-muted icon-xs lane-btn" data-lane-menu="${esc(c.id)}" aria-label="${esc(c.name)} lane actions" title="Lane actions" aria-haspopup="menu" aria-expanded="${open}">${ic("more")}</button>${menu}</span></div>
+      ${apLane ? `<div class="ap-lane-hint">${ic("pilot")}<span>Autopilot starts these, ${curBoard().autopilot.order === "oldest" ? "oldest first" : "by priority"}. Drag a card here to give it to Autopilot.</span></div>` : ""}
       <div class="col-list">${cards}${empty}</div>
     </section>`;
   }).join("");
@@ -1956,8 +1970,8 @@ function questionsHtml(v) {
     <label class="check q-jira"><input type="checkbox" data-answers-jira ${ui.answersToJira[v.id] ? "checked" : ""}><span>Also add my answers to Jira as a comment</span></label>`;
 }
 
-/** Autopilot's facts about a ticket of its board: its place in the line, the mark. */
-const apTicket = (t) => snap.autopilot?.[t.board]?.tickets?.[t.key] || null;
+/** The ticket's place in Autopilot's line on its board, from 1 (0: not in the line). */
+const apPlace = (t) => ((boardById(t.board) || curBoard()).autopilot?.pickUp && snap.autopilot?.[t.board]?.places?.[t.key]) || 0;
 /** 2 → "2nd". */
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"}`;
 
@@ -1971,7 +1985,7 @@ function cardHtml(t) {
         ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
         : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
-      !r && apTicket(t)?.marked ? `<span class="ap-tag ready" title="Ready for Autopilot: Autopilot starts it when an agent slot is free">${ic("pilot")}Ready</span>` : ""
+      !r && apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
     }${isMrCard(t) ? "" : prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
@@ -2801,30 +2815,9 @@ function stateCard(t, r) {
         actions: [{ act: "dispatch", label: "Start agent", icon: "play" }, ...thread],
       };
     const start = { act: "dispatch", label: "Start agent", icon: "play", tip: `An agent implements it on a new branch. ${afterAgentText(boardById(t.board) || curBoard())}`.trim() };
-    // Autopilot picks up tickets on this board: the user can mark this one ready.
-    if ((boardById(t.board) || curBoard()).autopilot?.pickUp) {
-      const a = apTicket(t);
-      const place = a?.place ? (a.place === 1 ? "Next in line" : `${ordinal(a.place)} in line`) : "";
-      if (a?.marked)
-        return {
-          tone: "idle",
-          icon: `<span class="st tone-run">${ic("pilot")}</span>`,
-          title: "Ready for Autopilot",
-          tip: "Autopilot starts it when an agent slot is free. Only Prompt Factory has the mark: Jira does not change.",
-          meta: place || a.reason,
-          actions: [{ act: "ap-unready", label: "Not ready", icon: "x", kind: "ghost", tip: "Autopilot does not start it. The board's rules decide again." }, { ...start, kind: "outline" }],
-        };
-      if (a?.place) return { tone: "idle", icon: st("bot"), title: "No agent yet", meta: `Autopilot: ${place.toLowerCase()}`, actions: [start] };
-      return {
-        tone: "idle",
-        icon: st("bot"),
-        title: "No agent yet",
-        actions: [
-          { act: "ap-ready", label: "Ready for Autopilot", icon: "pilot", kind: "outline", tip: "Autopilot starts it when an agent slot is free, also when it does not match the rules in “Only tickets with”. A “Never tickets with” rule still stops it. Jira does not change." },
-          start,
-        ],
-      };
-    }
+    // In Autopilot's lane: its place in the line.
+    const place = apPlace(t);
+    if (place) return { tone: "idle", icon: `<span class="st tone-run">${ic("pilot")}</span>`, title: "Up next for Autopilot", meta: place === 1 ? "Next in line" : `${ordinal(place)} in line`, tip: "Autopilot starts it when an agent slot is free.", actions: [start] };
     return { tone: "idle", icon: st("bot"), title: "No agent yet", actions: [start] };
   }
   const branch = r.implThread?.branch || r.branch;
@@ -3869,14 +3862,6 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what.startsWith("undismiss:"))
     return act(() => invoke("dismiss_finding", { key, index: Number(what.slice(10)), reason: null }), { err: `Could not undo the dismissal` });
   if (what === "dispatch") return openDispatch(key);
-  if (what === "ap-ready" || what === "ap-unready") {
-    const ready = what === "ap-ready";
-    return act(() => invoke("autopilot_ready", { key, ready, board: ticket(key)?.board }), {
-      ok: ready ? `${key} is ready for Autopilot` : `${key} is not ready for Autopilot`,
-      err: "Could not change the mark",
-      btn: b,
-    });
-  }
   if (what === "answers-check" || what === "answers-start") {
     const v = readiness(key);
     if (v?.verdict !== "notReady") return;
