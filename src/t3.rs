@@ -631,91 +631,11 @@ impl T3 {
 
     // ---------- harnesses ----------
 
-    /// Lists provider instances and models from T3 Code's model manifest and settings.
+    /// Lists provider instances and their models, as T3 Code shows them. See `harness_list`.
     pub fn harnesses(&self) -> Vec<HarnessInfo> {
         let read = |name: &str| read_json(self.userdata().join(name));
-        let manifest = read("model-manifest.json");
-        let providers = &manifest["manifest"]["providers"];
-        let settings = read("settings.json");
-        let instances = &settings["providerInstances"];
-
-        let mut ids: Vec<String> = vec!["claudeAgent".into(), "codex".into()];
-        for src in [providers, instances] {
-            if let Some(obj) = src.as_object() {
-                for k in obj.keys() {
-                    if !ids.contains(k) {
-                        ids.push(k.clone());
-                    }
-                }
-            }
-        }
-
-        let mut out = Vec::new();
-        for id in ids {
-            let inst = &instances[&id];
-            let driver = inst["driver"].as_str().unwrap_or(&id).to_string();
-            let enabled = inst["enabled"].as_bool().unwrap_or(true);
-            let name = inst["displayName"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| provider_display_name(&driver));
-            let p = &providers[&driver];
-            let profiles = &p["profiles"];
-            let mut models = Vec::new();
-            for m in json_list(&p["models"]) {
-                if m["status"].as_str().is_some_and(|s| s != "current") {
-                    continue;
-                }
-                let slug = m["slug"].as_str().unwrap_or_default().to_string();
-                if slug.is_empty() {
-                    continue;
-                }
-                let mut options = Vec::new();
-                if let Some(profile) = m["profile"].as_str() {
-                    for d in json_list(&profiles[profile]["capabilities"]["optionDescriptors"])
-                    {
-                        if d["type"].as_str() != Some("select") {
-                            continue;
-                        }
-                        let choices: Vec<Choice> = json_list(&d["options"])
-                            .map(|o| Choice {
-                                id: o["id"].as_str().unwrap_or_default().into(),
-                                label: o["label"].as_str().unwrap_or_default().into(),
-                                is_default: o["isDefault"].as_bool().unwrap_or(false),
-                            })
-                            .collect();
-                        options.push(ModelOption {
-                            id: d["id"].as_str().unwrap_or_default().into(),
-                            label: d["label"].as_str().unwrap_or("Option").into(),
-                            choices,
-                        });
-                    }
-                }
-                if options.is_empty() && driver == "codex" {
-                    options.push(codex_effort());
-                }
-                models.push(ModelInfo {
-                    name: m["name"].as_str().unwrap_or(&slug).to_string(),
-                    slug,
-                    options,
-                });
-            }
-            let default_model = p["defaults"]["chat"]
-                .as_str()
-                .map(String::from)
-                .or_else(|| models.first().map(|m| m.slug.clone()))
-                .unwrap_or_default();
-            out.push(HarnessInfo {
-                id,
-                name,
-                driver,
-                enabled,
-                default_model,
-                models,
-            });
-        }
-        out.sort_by_key(|h| !h.enabled);
-        out
+        let caches = self.home.join("caches");
+        harness_list(&read("model-manifest.json"), &read("settings.json"), &|id| read_json(caches.join(format!("{id}.json"))))
     }
 
     /// "Claude · Haiku 5.5 · Low" for timeline text. `env_id` names a
@@ -1029,6 +949,103 @@ impl T3 {
     }
 }
 
+/// The harnesses from T3 Code's files:
+/// - `caches/<provider>.json`: the models that the provider gives now (T3 Code
+///   reads them from the provider and shows them in its model picker).
+/// - `userdata/model-manifest.json`: T3 Code's downloaded model list. It marks old
+///   models as `legacy`, and it is the list when a provider has no cache yet.
+///   It does not have models that a provider adds later.
+/// - `userdata/settings.json`: the provider instances, their names and on/off.
+///
+/// Old (`legacy`) models do not show, but a custom model always does.
+fn harness_list(manifest: &Value, settings: &Value, cache_of: &dyn Fn(&str) -> Value) -> Vec<HarnessInfo> {
+    let providers = &manifest["manifest"]["providers"];
+    let instances = &settings["providerInstances"];
+    let mut ids: Vec<String> = vec!["claudeAgent".into(), "codex".into()];
+    for src in [providers, instances] {
+        for k in src.as_object().into_iter().flat_map(|o| o.keys()) {
+            if !ids.contains(k) {
+                ids.push(k.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        let inst = &instances[&id];
+        let driver = inst["driver"].as_str().unwrap_or(&id).to_string();
+        let cache = Some(cache_of(&id)).filter(|c| c.is_object()).unwrap_or_else(|| cache_of(&driver));
+        let p = &providers[&driver];
+        let enabled = inst["enabled"].as_bool().or(cache["enabled"].as_bool()).unwrap_or(true);
+        let name = [&inst["displayName"], &cache["displayName"]]
+            .iter()
+            .find_map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from))
+            .unwrap_or_else(|| provider_display_name(&driver));
+        let legacy: Vec<&str> = json_list(&p["models"])
+            .filter(|m| m["status"].as_str().is_some_and(|s| s != "current"))
+            .filter_map(|m| m["slug"].as_str())
+            .collect();
+        let live: Vec<&Value> = json_list(&cache["models"]).collect();
+        let mut default_model = String::new();
+        let mut models = Vec::new();
+        if !live.is_empty() {
+            for m in live {
+                let slug = str_of(&m["slug"]);
+                if slug.is_empty() || (legacy.contains(&slug.as_str()) && m["isCustom"].as_bool() != Some(true)) {
+                    continue;
+                }
+                if m["isDefault"].as_bool() == Some(true) {
+                    default_model = slug.clone();
+                }
+                let options = select_options(&m["capabilities"]["optionDescriptors"]);
+                models.push((slug, str_of(&m["name"]), options));
+            }
+        } else {
+            for m in json_list(&p["models"]).filter(|m| m["status"].as_str().is_none_or(|s| s == "current")) {
+                let slug = str_of(&m["slug"]);
+                if slug.is_empty() {
+                    continue;
+                }
+                let profile = m["profile"].as_str().map_or(&Value::Null, |pr| &p["profiles"][pr]["capabilities"]["optionDescriptors"]);
+                models.push((slug, str_of(&m["name"]), select_options(profile)));
+            }
+        }
+        let models: Vec<ModelInfo> = models
+            .into_iter()
+            .map(|(slug, name, mut options)| {
+                if options.is_empty() && driver == "codex" {
+                    options.push(codex_effort());
+                }
+                ModelInfo { name: if name.is_empty() { slug.clone() } else { name }, slug, options }
+            })
+            .collect();
+        if !models.iter().any(|m| m.slug == default_model) {
+            default_model = p["defaults"]["chat"]
+                .as_str()
+                .filter(|d| models.iter().any(|m| m.slug == *d))
+                .map(String::from)
+                .or_else(|| models.first().map(|m| m.slug.clone()))
+                .unwrap_or_default();
+        }
+        out.push(HarnessInfo { id, name, driver, enabled, default_model, models });
+    }
+    out.sort_by_key(|h| !h.enabled);
+    out
+}
+
+/// The `select` options of a model (T3 Code's `optionDescriptors`), for example the reasoning effort.
+fn select_options(descriptors: &Value) -> Vec<ModelOption> {
+    json_list(descriptors)
+        .filter(|d| d["type"].as_str() == Some("select"))
+        .map(|d| ModelOption {
+            id: str_of(&d["id"]),
+            label: d["label"].as_str().unwrap_or("Option").into(),
+            choices: json_list(&d["options"])
+                .map(|o| Choice { id: str_of(&o["id"]), label: str_of(&o["label"]), is_default: o["isDefault"].as_bool().unwrap_or(false) })
+                .collect(),
+        })
+        .collect()
+}
+
 fn codex_effort() -> ModelOption {
     let c = |id: &str, label: &str, d: bool| Choice {
         id: id.into(),
@@ -1079,6 +1096,48 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn harnesses_follow_the_provider_lists() {
+        let effort = json!({ "optionDescriptors": [
+            { "id": "effort", "label": "Reasoning", "type": "select", "options": [ { "id": "low", "label": "Low" }, { "id": "high", "label": "High", "isDefault": true } ] },
+            { "id": "fastMode", "label": "Fast Mode", "type": "boolean" } ] });
+        let manifest = json!({ "manifest": { "providers": {
+            "claudeAgent": { "defaults": { "chat": "opus-old" }, "models": [
+                { "slug": "opus-new", "status": "current" }, { "slug": "opus-old", "status": "legacy" } ] },
+            "codex": { "defaults": { "chat": "gpt-a" }, "models": [
+                { "slug": "gpt-a", "name": "GPT A", "status": "current" }, { "slug": "gpt-0", "status": "legacy" } ] } } } });
+        let settings = json!({ "providerInstances": {
+            "codex": { "driver": "codex", "enabled": false },
+            "work": { "driver": "opencode", "displayName": "Work box" } } });
+        let caches = json!({
+            "claudeAgent": { "enabled": true, "models": [
+                { "slug": "opus-new", "name": "Opus New", "isDefault": true, "capabilities": effort },
+                { "slug": "fable-new", "name": "Fable New", "capabilities": effort },
+                { "slug": "opus-old", "name": "Opus Old" },
+                { "slug": "my-model", "name": "Mine", "isCustom": true } ] },
+            "codex": { "enabled": false, "models": [] },
+            "opencode": { "displayName": "OpenCode", "models": [ { "slug": "oc/x", "name": "X" } ] } });
+        let list = harness_list(&manifest, &settings, &|id| caches[id].clone());
+        let get = |id: &str| list.iter().find(|h| h.id == id).unwrap();
+        // The provider's own list: new models show, old ones do not, custom ones always.
+        let c = get("claudeAgent");
+        let slugs: Vec<_> = c.models.iter().map(|m| m.slug.as_str()).collect();
+        assert_eq!(slugs, ["opus-new", "fable-new", "my-model"]);
+        assert_eq!(c.default_model, "opus-new");
+        assert_eq!(c.models[0].options.len(), 1);
+        assert!(c.models[0].options[0].choices[1].is_default);
+        // No models in the cache: the manifest's current models.
+        let x = get("codex");
+        assert!(!x.enabled);
+        assert_eq!(x.models.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>(), ["gpt-a"]);
+        assert_eq!(x.models[0].options[0].id, "reasoningEffort");
+        // An instance reads the cache of its driver, and keeps its own name.
+        let w = get("work");
+        assert_eq!((w.name.as_str(), w.default_model.as_str(), w.models.len()), ("Work box", "oc/x", 1));
+        // Disabled providers go last.
+        assert_eq!(list.last().unwrap().id, "codex");
+    }
 
     #[test]
     fn scout_output() {
