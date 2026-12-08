@@ -116,7 +116,7 @@ The workflow `.github/workflows/release.yml` builds the macOS and Windows apps:
 2. Push a tag with the same version: `git tag v0.2.0 && git push origin v0.2.0`. You can also click **Run workflow** on the workflow's Actions page; the tag is then `v` + the version in `tauri.conf.json`.
 3. When the two builds are done, a draft release has the installers. Read it and publish it.
 
-A pull request that changes the app also builds both, and keeps the installers for 7 days as workflow artifacts. It makes no release.
+Only a release builds the apps. Pull requests and merges to `master` do not start a build.
 
 ## Setup
 
