@@ -762,7 +762,7 @@ fn why(b: &Board) -> String {
 async fn start(sh: &S, cfg: &Config, b: &Board, key: &str, again: bool) -> Result<()> {
     let d = engine::draft(sh, &b.id, key).await?;
     // The start dialog remembers the user's last choices: keep them.
-    let keep = (cfg.last_project_id.clone(), cfg.last_environment_id.clone(), cfg.last_mr_early);
+    let keep = (cfg.last_project_id.clone(), cfg.last_mr_early);
     let res = engine::dispatch(
         sh,
         DispatchRequest {
@@ -775,7 +775,6 @@ async fn start(sh: &S, cfg: &Config, b: &Board, key: &str, again: bool) -> Resul
             qa_enabled: true,
             mr_early: cfg.last_mr_early,
             prompt: d.prompt,
-            environment_id: None,
             lane: None,
             board: Some(b.id.clone()),
         },
@@ -783,7 +782,7 @@ async fn start(sh: &S, cfg: &Config, b: &Board, key: &str, again: bool) -> Resul
     .await;
     {
         let mut c = sh.config.lock().unwrap();
-        (c.last_project_id, c.last_environment_id, c.last_mr_early) = keep;
+        (c.last_project_id, c.last_mr_early) = keep;
         let _ = c.save();
     }
     res?;
@@ -1004,7 +1003,7 @@ async fn standin(sh: &S, key: &str) {
     let branch = r.work_branch();
     let msg = crate::prompts::standin_message(&ticket, asker, &question, &worktree, &branch, &r.impl_summary);
     let target = crate::t3::TurnTarget::scratch(project_id, format!("{key} · stand-in answer"), cfg.agents.qa.clone());
-    let label = sh.t3.harness_label(&cfg.agents.qa, "");
+    let label = sh.t3.harness_label(&cfg.agents.qa);
     sh.event(key, "autopilot", format!("A stand-in reads the question · {label}"));
     let res = match sh.t3.run_turn(&target, &msg, &crate::prompts::standin_schema()).await {
         Ok(res) => res,

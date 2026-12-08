@@ -12,7 +12,7 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - When the agent finishes, the app moves the ticket to **QA** and starts a second agent that checks the first agent's branch.
 - When QA passes, the ticket goes to **Done** and gets a Jira comment with the QA summary and thread links.
 - When QA fails, the ticket goes back to **In Progress** and the findings go to the first agent. After the set number of rounds (default 2), the app stops and asks you.
-- **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. For work on a linked machine, the coordinator reads the thread there and reports its merge requests. For a ticket with no Prompt Factory thread, Prompt Factory searches GitLab for the ticket key in merge request titles and descriptions. With GitLab connected (Settings → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
+- **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. For a ticket with no Prompt Factory thread, Prompt Factory searches GitLab for the ticket key in merge request titles and descriptions. With GitLab connected (Settings → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
 - **The state card is one row**: what the agent does, short facts (time, model, repository, branch or the error) and the buttons. Put the pointer on the title or on a button to read more. **The state card folds.** When the card has a list (QA findings, triage questions, error details), a click on its row hides or shows the list. A folded card keeps its row, with a one-line summary and its buttons, so the tabs below keep their room. The card starts folded on a phone, in a low window, or when the open card would leave the tabs less than 240 px. Prompt Factory keeps your choice for the ticket until the state changes.
 - **Mark as done** (on the state card when QA fails, or in the **⋯** menu) ends the QA rounds when you decide that the work is enough. The ticket goes to **Done**, and the open findings stay on the run as notes.
 - In the start dialog, **Open a draft merge request before QA** opens the merge request as a draft when the agent finishes. The fixes go to it, and it becomes ready when QA passes or you mark the ticket done. When it is off, the merge request opens after QA passes. On a board with no QA step, the option is **Open a merge request when the agent finishes**, and the merge request opens ready, not as a draft. Without it, open the merge request from the ticket panel.
@@ -160,7 +160,7 @@ In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete
 
 ## Boards
 
-The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
+The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
 
 - **New board** in the sidebar starts a board from one of these:
   - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
@@ -274,7 +274,7 @@ The agent pipeline works the same way: when Jira cannot show the lane where the 
 
 | Kind | What it does |
 |---|---|
-| **Agent** | Starts a T3 Code agent with your prompt, in T3 Code's "No project". Prompt Factory adds where the ticket's work is (branch, repository, worktree, merge request) and asks for a short summary. When the ticket's agent works on a linked machine, this agent works there too, through a coordinator. Optional: add the summary to the Jira ticket as a comment; **Readiness check** (see below). |
+| **Agent** | Starts a T3 Code agent with your prompt, in T3 Code's "No project". Prompt Factory adds where the ticket's work is (branch, repository, worktree, merge request) and asks for a short summary. Optional: add the summary to the Jira ticket as a comment; **Readiness check** (see below). |
 | **Shell command** | Runs the command with `sh` on this machine. The ticket's values are in environment variables (`$HANDOFF_KEY`, `$HANDOFF_SUMMARY`, `$HANDOFF_URL`, `$HANDOFF_STATUS`, `$HANDOFF_LANE`, `$HANDOFF_FROM_LANE`, `$HANDOFF_BRANCH`, `$HANDOFF_WORKTREE`, `$HANDOFF_REPOSITORY`, `$HANDOFF_MR_URL`, `$HANDOFF_JSON` and more), not placeholders, so text from Jira cannot run as a command. The folder is the action's folder, else the agent's worktree on this machine, else your home folder. Exit code 0 means finished; a time limit (default 10 minutes) stops the command. |
 | **Webhook** | Sends a POST with JSON. An empty body sends Prompt Factory's own JSON (`event`, `ticket`, `lane`, `fromLane`, `agent`). A body of your own can use placeholders; their values go in as JSON text. An optional secret header (for example `Authorization`) keeps its value in the system keyring. An answer other than 2xx means failed. |
 
@@ -324,22 +324,6 @@ The **Merge request** filter finds the work that Jira does not show correctly. *
 A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Board.
 
 The end of the filter bar shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the filter bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
-
-## Linked environments (other machines)
-
-Agents can work on another machine that runs T3 Code, for example a work machine. Prompt Factory uses T3 Code's linked environments:
-
-1. In T3 Code on **this** machine, turn on Settings → Labs → **Linked environments**.
-2. On the other machine, run `t3 pair`. Copy the address and the pairing code.
-3. In Prompt Factory, open Settings → Environments, paste them, and click **Link**. Use **Full access** so the agents there can change code and run tests.
-
-The start dialog then starts with a **Runs on** field. Choose the machine first: the harness lists below it show the harnesses of that machine.
-
-- **Harnesses of a linked machine.** The T3 CLI cannot list them, so the first time you choose a machine, a short agent on this machine asks T3 Code (`orchestrator_capabilities`) and returns the list. This takes about half a minute. Prompt Factory keeps the list in `~/.local/share/handoff/environment-harnesses.json` and shows when it read it. Click **Read again** after you add or change harnesses on that machine. Each read makes a thread "Prompt Factory · read harnesses on …" in *No project*.
-- **Other.** Type any provider instance id and model id, for a harness or model that is not in the list. On a linked machine, leave both empty to use that machine's default harness and model.
-- Prompt Factory keeps the harnesses you chose last for each machine.
-
-When you choose a linked environment, a coordinator thread starts on this machine. It finds the repository with `t3_project_list` there, starts the agent there with `t3_thread_launch` on a new worktree, waits for its result, and copies it back. Answers, QA findings and the push for the merge request go through the same coordinator. QA also runs there, on a worktree made from the agent's branch. The ticket panel links to the thread there (**Agent thread**, **QA thread**) and to the **Coordinator**.
 
 ## Git
 
@@ -524,7 +508,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/effects.rs` | Stage effects: the items of a result list as merge request comments or Jira issues, after the user's click |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
-| `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches, linked environments |
+| `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches |
 | `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
@@ -543,6 +527,4 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 - An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waits for approval in T3 Code".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.
 - In *Agent finds it* mode, the agent's worktree stays in its scratch folder after the work. Remove it with `git worktree remove` when you merged or dropped the branch.
-- Linked environments: a pending approval in the agent thread there must be answered in T3 Code on that machine. With **Full access** the agents there do not ask for approvals.
-- Linked environments: the coordinator thread is an extra agent on this machine. It waits most of the time. Its harness is in Settings → Agents → **Coordinator** (default: Claude Sonnet 5.5, low effort). The harnesses you choose in the start dialog run on the linked machine.
 - GitLab: Prompt Factory opens merge requests only for repositories whose `origin` is on the connected GitLab. For other remotes, the panel shows an error and the branch stays pushed.

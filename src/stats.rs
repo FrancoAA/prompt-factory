@@ -7,8 +7,6 @@
 //! - Tokens: T3 Code's `turnTokenUsage` of each turn, read-only from its state
 //!   database. It is the sum of the requests of the turn, the same numbers as
 //!   the agent's log.
-//! - Steps on a linked machine: only their coordinator thread is here. T3 Code
-//!   gives no token numbers of the other machine's threads.
 
 use crate::config::{app_data_dir, write_atomic};
 use crate::engine::{Phase, Run, S};
@@ -51,8 +49,6 @@ pub struct Task {
     pub done_at: Option<String>,
     pub mr: Option<MrInfo>,
     pub rounds: u32,
-    /// The linked machine where the agents worked. Empty: this machine.
-    pub environment: String,
     /// The run was forgotten or started again; its numbers come from the history.
     pub archived: bool,
     pub steps: Vec<Step>,
@@ -91,8 +87,6 @@ pub struct Step {
     pub cache_write: u64,
     pub cache_read: u64,
     pub output: u64,
-    /// This thread only drives an agent on a linked machine.
-    pub coordinator: bool,
     /// T3 Code had the numbers of this turn.
     pub counted: bool,
 }
@@ -231,12 +225,10 @@ struct Kind {
     kind: &'static str,
     name: String,
     round: u32,
-    coordinator: bool,
 }
 
 fn kind_of(title: &str, key: &str, actions: &[String]) -> Kind {
     let rest = title.strip_prefix(&format!("{key} · ")).unwrap_or(title);
-    let coordinator = rest.contains(" · via ") || rest.ends_with("(coordinator)");
     let round_after = |s: &str, word: &str| -> u32 {
         s.split(word)
             .nth(1)
@@ -245,16 +237,15 @@ fn kind_of(title: &str, key: &str, actions: &[String]) -> Kind {
             .unwrap_or(1)
     };
     if rest.starts_with("QA round ") {
-        return Kind { kind: "qa", name: String::new(), round: round_after(rest, "QA round"), coordinator };
+        return Kind { kind: "qa", name: String::new(), round: round_after(rest, "QA round") };
     }
     if rest.starts_with("check QA findings") {
-        return Kind { kind: "review", name: String::new(), round: round_after(rest, "round"), coordinator };
+        return Kind { kind: "review", name: String::new(), round: round_after(rest, "round") };
     }
-    let bare = rest.trim_end_matches(" (coordinator)");
-    if let Some(a) = actions.iter().find(|a| a.as_str() == bare) {
-        return Kind { kind: "action", name: a.clone(), round: 0, coordinator };
+    if let Some(a) = actions.iter().find(|a| a.as_str() == rest) {
+        return Kind { kind: "action", name: a.clone(), round: 0 };
     }
-    Kind { kind: "implement", name: String::new(), round: 1, coordinator }
+    Kind { kind: "implement", name: String::new(), round: 1 }
 }
 
 fn harness_name(model: &str) -> String {
@@ -392,7 +383,6 @@ pub fn collect(sh: &S) -> StatsData {
                     cache_write,
                     cache_read,
                     output: u(&usage, "outputTokens"),
-                    coordinator: k.coordinator,
                     counted: turn.usage.is_some(),
                 };
                 if let Some(task) = tasks.get_mut(idx) {
@@ -459,7 +449,6 @@ fn task_of(r: &Run, archived: bool, no_qa: bool) -> Task {
         done_at: if state == "done" { pass_at.or_else(|| Some(r.phase_since.clone())) } else { None },
         mr,
         rounds: r.round,
-        environment: r.environment_label.clone(),
         archived,
         steps: vec![],
     }
@@ -502,13 +491,13 @@ mod tests {
     #[test]
     fn thread_titles_give_the_step() {
         let acts = vec!["Generate Recording and Images".to_string()];
-        let k = kind_of("AP-1 · QA round 3 · Fix it · via Mac", "AP-1", &acts);
-        assert_eq!((k.kind, k.round, k.coordinator), ("qa", 3, true));
+        let k = kind_of("AP-1 · QA round 3 · Fix it", "AP-1", &acts);
+        assert_eq!((k.kind, k.round), ("qa", 3));
         let k = kind_of("AP-1 · check QA findings · round 2", "AP-1", &acts);
-        assert_eq!((k.kind, k.round, k.coordinator), ("review", 2, false));
-        let k = kind_of("AP-1 · Generate Recording and Images (coordinator)", "AP-1", &acts);
-        assert_eq!((k.kind, k.name.as_str(), k.coordinator), ("action", "Generate Recording and Images", true));
+        assert_eq!((k.kind, k.round), ("review", 2));
+        let k = kind_of("AP-1 · Generate Recording and Images", "AP-1", &acts);
+        assert_eq!((k.kind, k.name.as_str()), ("action", "Generate Recording and Images"));
         let k = kind_of("AP-1 · Fix the refund rounding", "AP-1", &acts);
-        assert_eq!((k.kind, k.coordinator), ("implement", false));
+        assert_eq!(k.kind, "implement");
     }
 }

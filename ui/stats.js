@@ -7,7 +7,6 @@
  * - Steps: each turn of each T3 thread on this machine whose title starts with "<KEY> · ".
  * - Tokens: T3 Code's token numbers of each turn (the sum of its requests).
  * - Prices: T3 Code's price list. A subscription does not pay them.
- * A linked machine's agents are not here: only the coordinator threads that drive them.
  * Uses app.js globals: $, esc, ic, ui, setHtml, invoke, openDrawer, ticket, toast, boards, qaLaneOf.
  */
 
@@ -45,11 +44,11 @@ function sumSteps(steps) {
   }
   return t;
 }
-/** The name of a step: "Developer", "QA", the action's name; "(coordinator)" when it drives a linked machine. */
-function stepName(s, withRound = false, markCoordinator = true) {
+/** The name of a step: "Developer", "QA", the action's name. */
+function stepName(s, withRound = false) {
   let n = s.kind === "action" ? s.name || "Lane action" : STEP_NAMES[s.kind] || s.kind;
   if (withRound && (s.kind === "qa" || s.kind === "review" || (s.kind === "implement" && s.round > 1))) n += ` · round ${s.round}`;
-  return s.coordinator && markCoordinator ? `${n} (coordinator)` : n;
+  return n;
 }
 const taskId = (t) => `${t.key}@${t.started}`;
 const ms = (iso) => (iso ? new Date(iso).getTime() : NaN);
@@ -194,12 +193,8 @@ function renderStats() {
       <span class="sx-tl">${esc(label)}</span>${p.hasPrev ? statsTrend(cur, prev, { good, pts, title: `In ${before}: ${prev == null ? "no data" : fmt(prev)}` }) || "<span></span>" : "<span></span>"}
       <b class="sx-tv">${value}</b>${statsSpark(p.series.map(get), p.hasPrev)}
       <span class="sx-ts">${sub}</span></div>`;
-  const linked = [...new Set(p.tasks.map((t) => t.environment).filter(Boolean))];
   const notes = [
     ...statsUi.data.warnings.map((w) => `${ic("alert")}<span>${esc(w)}</span>`),
-    linked.length
-      ? `${ic("info")}<span>Agents on ${esc(linked.join(", "))} are not counted: T3 Code gives their token numbers only on that machine. The numbers here are the coordinator threads on this computer.</span>`
-      : "",
     p.total.noPrice ? `${ic("info")}<span>${p.total.noPrice} step${p.total.noPrice === 1 ? " has a model" : "s have models"} with no price in T3 Code's list: no cost for ${p.total.noPrice === 1 ? "it" : "them"}.</span>` : "",
   ].filter(Boolean);
 
@@ -239,7 +234,7 @@ function renderStats() {
         <li><b>Tasks</b>: the runs, the runs that you forgot or started again (Prompt Factory keeps a copy), and the lane actions. Done: QA passed, you marked it done, or the agent finished on a board with no QA step.</li>
         <li><b>Tokens</b>: each agent turn of each T3 Code thread whose title starts with the ticket key. T3 Code adds up the tokens of all the requests of a turn; they are the same numbers as the agent's own log.</li>
         <li><b>Estimated cost</b> uses T3 Code's price list. A subscription plan does not pay these prices.</li>
-        <li><b>Not counted</b>: agents on a linked machine (only their coordinator threads on this computer are here), and agent work outside Prompt Factory.</li>
+        <li><b>Not counted</b>: agent work outside Prompt Factory.</li>
       </ul>
     </section>`;
   setHtml(view, `<div class="sx">${html}</div>`);
@@ -345,18 +340,16 @@ function statsTable(p) {
       const mr = t.mr
         ? `<span class="sx-mr ${t.mr.state}">${ic("gitMerge")}!${t.mr.iid}<span>${t.mr.state === "merged" ? "Merged" : t.mr.state === "closed" ? "Closed" : t.mr.state === "draft" ? "Draft" : "Open"}</span></span>`
         : `<span class="sx-dim">No MR</span>`;
-      const remote = t.environment
-        ? `<span class="sx-unk" title="The agents worked on ${esc(t.environment)}: only the coordinator threads on this computer are counted">${ic("server")}</span>`
-        : sum.unknown
-          ? `<span class="sx-unk" title="${sum.unknown} turn${sum.unknown === 1 ? " has" : "s have"} no token numbers in T3 Code">${ic("alert")}</span>`
-          : "";
+      const unknown = sum.unknown
+        ? `<span class="sx-unk" title="${sum.unknown} turn${sum.unknown === 1 ? " has" : "s have"} no token numbers in T3 Code">${ic("alert")}</span>`
+        : "";
       return `<tr class="sx-row ${open ? "open" : ""}" data-task="${esc(id)}" tabindex="0" aria-expanded="${open}">
         <td><div class="sx-task"><span class="sx-chev">${ic("chevronRight")}</span><span class="sx-k">${esc(t.key)}</span><span class="sx-sum">${esc(t.summary)}</span></div></td>
         <td><span class="sx-state tone-${st.tone}">${ic(st.icon)}${st.label}</span></td>
         <td>${mr}</td>
         <td class="sx-steps">${esc(stepText(t.steps))}</td>
         <td class="num">${fmtMinutes(sum.minutes)}</td>
-        <td class="num sx-amt"><span class="sx-inl" style="--f:${(v / top).toFixed(4)}"></span><span>${remote}${statsUi.measure === "cost" ? fmtCost(sum.cost) : fmtCompact(sum.tokens)}</span></td>
+        <td class="num sx-amt"><span class="sx-inl" style="--f:${(v / top).toFixed(4)}"></span><span>${unknown}${statsUi.measure === "cost" ? fmtCost(sum.cost) : fmtCompact(sum.tokens)}</span></td>
       </tr>${open ? `<tr class="sx-detail"><td colspan="6">${statsSteps(t)}</td></tr>` : ""}`;
     })
     .join("");
@@ -369,8 +362,7 @@ function statsTable(p) {
 function statsSteps(t) {
   const rows = t.steps
     .map((s) => {
-      // The remote note above says that these rows are coordinators.
-      const name = `${stepName(s, true, !t.environment)}${s.turn > 1 ? ` · turn ${s.turn}` : ""}`;
+      const name = `${stepName(s, true)}${s.turn > 1 ? ` · turn ${s.turn}` : ""}`;
       const link = s.link ? `<button class="btn ghost-muted icon-xs sx-open-thread" data-url="${esc(s.link)}" title="Open the thread in T3 Code" aria-label="Open the thread in T3 Code">${ic("external")}</button>` : "";
       const when = new Date(s.started).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
       const agent = `<span title="${esc(s.harness || "")}">${esc(s.model || "–")}</span>`;
@@ -380,11 +372,8 @@ function statsSteps(t) {
     })
     .join("");
   const sum = sumSteps(t.steps);
-  const remote = t.environment
-    ? `<div class="sx-sub-note">${ic("server")}The developer and QA agents worked on ${esc(t.environment)}. Their tokens are on that machine; these rows are the coordinator threads on this computer that drove them.</div>`
-    : "";
   const empty = t.steps.length ? "" : `<div class="sx-sub-note">${ic("info")}No T3 thread of this task is on this computer.</div>`;
-  return `<div class="sx-sub">${remote}${empty}${
+  return `<div class="sx-sub">${empty}${
     t.steps.length
       ? `<table>
     <thead><tr><th>Step</th><th>Model</th><th>Started</th><th class="num">Input</th><th class="num">Cache writes</th><th class="num">Cache reads</th><th class="num">Output</th><th class="num">Est. cost</th><th class="num">Time</th></tr></thead>

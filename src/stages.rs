@@ -163,11 +163,8 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
     let harness = if st.harness.provider.is_empty() { cfg.agents.implement.clone() } else { st.harness.clone() };
     match st.workspace {
         Workspace::None | Workspace::Ticket => {
-            if st.workspace == Workspace::Ticket {
-                let Some(r) = ctx.run.as_ref() else { bail!("No implementation agent worked on this ticket yet, so there is no worktree to work in.") };
-                if !r.environment_id.is_empty() {
-                    bail!("The ticket's agent works on {}. Stages run on this machine only.", r.environment_label);
-                }
+            if st.workspace == Workspace::Ticket && ctx.run.is_none() {
+                bail!("No implementation agent worked on this ticket yet, so there is no worktree to work in.");
             }
             let project_id = sh.t3.no_project_id()?;
             let t = TurnTarget::scratch(project_id.clone(), title.into(), harness);
@@ -235,7 +232,6 @@ fn result_fields(out: &Value) -> Value {
     let mut o = out.as_object().cloned().unwrap_or_default();
     o.remove("summary");
     o.remove("outcome");
-    o.remove("remote_thread_link");
     if o.is_empty() { Value::Null } else { Value::Object(o) }
 }
 

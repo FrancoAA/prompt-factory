@@ -47,20 +47,9 @@ pub fn provider_display_name(id: &str) -> String {
 pub struct Agents {
     pub implement: Harness,
     pub qa: Harness,
-    /// Runs on this machine and drives the agents on a linked machine. It
-    /// also reads the harness lists of linked machines.
-    pub coordinator: Harness,
     /// Checks each QA blocker against the ticket before it goes back to the
     /// developer. It gets no repository, so a small model is enough.
     pub reviewer: Harness,
-}
-
-/// The harnesses chosen last time for one linked environment.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RemoteAgents {
-    pub implement: Harness,
-    pub qa: Harness,
 }
 
 impl Default for Agents {
@@ -73,7 +62,6 @@ impl Default for Agents {
         Self {
             implement: claude("claude-opus-5-5", "high"),
             qa: claude("claude-sonnet-5-5", "high"),
-            coordinator: claude("claude-sonnet-5-5", "low"),
             reviewer: claude("claude-haiku-5-5", "low"),
         }
     }
@@ -522,8 +510,7 @@ pub struct CustomAction {
     pub id: String,
     pub name: String,
     pub kind: ActionKind,
-    // Agent: a T3 Code agent with this prompt. It runs where the ticket's agent
-    // works (a linked machine through the coordinator), else on this machine.
+    // Agent: a T3 Code agent with this prompt, on this machine.
     pub harness: Harness,
     pub prompt: String,
     /// Post the agent's summary as a Jira comment.
@@ -752,16 +739,12 @@ pub struct Config {
     pub last_project_id: Option<String>,
     /// Last base branch per T3 project id.
     pub last_base_branch: BTreeMap<String, String>,
-    /// Last environment used in the start dialog. Empty = this machine.
-    pub last_environment_id: String,
     /// Last choice in the start dialog: open a draft merge request when the
     /// agent finishes, before QA.
     pub last_mr_early: bool,
     pub gitlab: GitLabConfig,
     pub git: GitSettings,
     pub web: WebSettings,
-    /// Harnesses chosen last time, by linked environment id.
-    pub remote_agents: BTreeMap<String, RemoteAgents>,
     /// Prompt templates from Settings → Prompts.
     pub prompts: PromptTemplates,
     /// Settings → Appearance.
@@ -1229,12 +1212,10 @@ impl Default for Config {
             agents: Agents::default(),
             last_project_id: None,
             last_base_branch: BTreeMap::new(),
-            last_environment_id: String::new(),
             last_mr_early: false,
             gitlab: GitLabConfig::default(),
             git: GitSettings::default(),
             web: WebSettings::default(),
-            remote_agents: BTreeMap::new(),
             prompts: PromptTemplates::default(),
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),

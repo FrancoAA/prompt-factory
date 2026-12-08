@@ -147,32 +147,6 @@ pub fn review_schema() -> Value {
     object(&[("decisions", json!({ "type": "array", "items": decision }))])
 }
 
-/// The developer's output plus where the work runs, for a coordinator that
-/// works through a linked T3 Code environment.
-pub fn remote_schema(base: Value) -> Value {
-    let mut v = base;
-    let mr = object(&[
-        ("url", json!({ "type": "string" })),
-        ("repository", text("The project path, for example group/app.")),
-        ("number", json!({ "type": "integer" })),
-        ("state", text("open, merged or closed. Empty if not known.")),
-    ]);
-    let extra = [
-        ("remote_project_id", text("The T3 project id in the linked environment. Empty if not known yet.")),
-        ("remote_thread_id", text("The id of the agent thread in the linked environment. Empty if none yet.")),
-        ("remote_thread_link", text("The `link` of that thread. Empty if none yet.")),
-        (
-            "remote_merge_requests",
-            json!({ "type": "array", "description": "The `pullRequests` of that thread, from `t3_thread_read`. Empty if none.", "items": mr }),
-        ),
-    ];
-    for (k, schema) in extra {
-        v["properties"][k] = schema;
-        v["required"].as_array_mut().expect("schema has required").push(json!(k));
-    }
-    v
-}
-
 pub fn push_schema() -> Value {
     object(&[
         ("result", json!({ "type": "string", "enum": ["pushed", "failed"] })),
@@ -182,105 +156,6 @@ pub fn push_schema() -> Value {
     ])
 }
 
-/// What a scout agent returns about the harnesses of a linked environment.
-pub fn harnesses_schema() -> Value {
-    let list = |items: Value| json!({ "type": "array", "items": items });
-    let value = object(&[
-        ("id", text("The value.")),
-        ("label", text("The value to show, in Title Case.")),
-        ("is_default", json!({ "type": "boolean" })),
-    ]);
-    let option = object(&[
-        ("id", text("The option id, as `modelSelection.options[].id` takes it.")),
-        ("label", text("The option name to show, for example Effort. The id when there is none.")),
-        ("values", list(value)),
-    ]);
-    let model = object(&[
-        ("slug", text("The model id, as `modelSelection.model` takes it.")),
-        ("name", text("The model name to show. The slug when there is none.")),
-        ("options", list(option)),
-    ]);
-    let provider = object(&[
-        ("instance_id", text("The provider instance id, as `modelSelection.instanceId` takes it.")),
-        ("display_name", text("The name to show. The instance id when there is none.")),
-        ("driver", text("The provider kind, for example codex or claudeAgent. The instance id when not shown.")),
-        ("enabled", json!({ "type": "boolean", "description": "false when the instance is disabled or cannot run." })),
-        ("default_model", text("The default model slug of this instance. The first model when not shown.")),
-        ("models", list(model)),
-    ]);
-    object(&[("providers", list(provider)), ("error", text("Empty when it worked. Otherwise the error, in one or two sentences."))])
-}
-
-/// Asks a local agent to read the harnesses of a linked environment. The
-/// T3 CLI cannot list them; T3's `orchestrator_capabilities` tool can.
-pub fn harnesses_scout(env_id: &str, env_label: &str) -> String {
-    format!(
-        "Call the T3 Code tool `orchestrator_capabilities` with `environmentId: \"{env_id}\"` (the linked environment \"{env_label}\"). \
-Do nothing else: do not start threads, do not read or change files.\n\n\
-Return every provider instance that it lists, enabled and disabled, in the output schema. Copy the ids exactly. \
-Set `enabled` to false when the instance is disabled (for example a constraint says so). \
-For each model, give every option with select values (such as effort or reasoning effort), with each allowed value and its default. \
-Leave out options that are not a choice of values. \
-If the tool fails or the environment cannot be reached, return an empty `providers` list and the error in `error`."
-    )
-}
-
-/// Where a coordinator sends the work, and with which agent.
-pub struct Remote<'a> {
-    pub env_id: &'a str,
-    pub env_label: &'a str,
-    pub key: &'a str,
-    /// Title of the thread there.
-    pub title: &'a str,
-    pub harness: &'a crate::config::Harness,
-}
-
-/// The `modelSelection` line for the coordinator. An empty harness means
-/// "use that machine's default", so the coordinator leaves the field out.
-fn model_selection(h: &crate::config::Harness) -> String {
-    if h.provider.trim().is_empty() {
-        return "leave `modelSelection` out, so the environment uses its default harness and model".into();
-    }
-    let no_model = if h.model.trim().is_empty() {
-        ". If T3 Code needs a `model`, use that instance's default model from `orchestrator_capabilities`"
-    } else {
-        ""
-    };
-    format!(
-        "{}{no_model}. If the environment rejects it, start again without `modelSelection`, and say so in `summary`",
-        model_selection_json(h)
-    )
-}
-
-fn model_selection_json(h: &crate::config::Harness) -> String {
-    let opts: Vec<Value> = h
-        .options
-        .iter()
-        .filter(|o| !o.value.is_empty())
-        .map(|o| json!({ "id": o.id, "value": o.value }))
-        .collect();
-    let mut v = json!({ "instanceId": h.provider.trim(), "options": opts });
-    if !h.model.trim().is_empty() {
-        v["model"] = json!(h.model.trim());
-    }
-    v.to_string()
-}
-
-const COORDINATOR_WAIT: &str = "\
-3. Wait with `t3_thread_wait` (environmentId, threadId, `untilOutput: true`, `timeoutMs: 600000`). When it times out, call it again. \
-Keep waiting until the run there ends. Do not end your turn while it still works.\n\
-4. When it ends:\n\
-   - If it returned its output, copy every field into your report without changes.\n\
-   - If it waits for an answer (check `t3_pending_request` with action \"list\" and \"read\" there), report `needs_input` (or, for QA, `fail`) with that question word for word.\n\
-   - If its run failed, report it the same way and give the error.\n\
-   Always fill `remote_project_id`, `remote_thread_id` and `remote_thread_link` (the `link` that `t3_thread_launch` returned).\n\
-5. Read the thread there with `t3_thread_read` (environmentId, threadId). Copy each item of its `pullRequests` (url, repository, number, state) into `remote_merge_requests`. \
-Use an empty list when it has none. Do not open or change merge requests.\n\n\
-## Later messages\n\
-I can send you more messages about this ticket (answers, QA findings, other requests). Give each one to the same thread there: \
-if that thread waits on a pending request, answer it with `t3_pending_request` action \"respond\"; else send it with `t3_thread_send` \
-(environmentId, threadId, the message, and the output schema that my message gives, or else the one below). Then do steps 3 and 4 again.\n";
-
 /// The project part of "match the repositories against …". A local task has no project.
 fn match_on(project_key: &str, project_name: &str) -> String {
     if project_key.is_empty() {
@@ -288,77 +163,6 @@ fn match_on(project_key: &str, project_name: &str) -> String {
     } else {
         format!("the Jira project ({project_key}, \"{project_name}\"), ")
     }
-}
-
-/// First message for a coordinator that runs the developer agent in a linked environment.
-pub fn remote_implement(
-    r: &Remote,
-    project_key: &str,
-    project_name: &str,
-    branch: &str,
-    message: &str,
-) -> String {
-    let step1 = format!(
-        "Find the repository there: call `t3_project_list` with the environmentId. Match the projects against {}\
-the ticket text in the message below. If no project is a clear match, do not guess: report `needs_input` and name your best candidates in `question`.",
-        match_on(project_key, project_name)
-    );
-    let workspace = format!(
-        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"branch\": \"{branch}\", \"baseRef\": <the default branch, as origin/<name> when the repository has a remote>, \"startFromOrigin\": true}}`. \
-If the branch exists, add -2, -3 and so on, and use the new name in the message too.\n"
-    );
-    coordinator_message(r, Coordinated::Developer, &step1, "the project", &workspace, &implement_schema(), message)
-}
-
-/// The agent that a coordinator starts in a linked environment.
-enum Coordinated {
-    Developer,
-    Qa,
-    Action,
-}
-
-/// The first message for a coordinator: the agent works in a linked environment.
-/// `step1` finds the project, `project` is the `projectId` text, and
-/// `workspace` is the `workspaceStrategy` line (or empty).
-fn coordinator_message(r: &Remote, kind: Coordinated, step1: &str, project: &str, workspace: &str, schema: &Value, message: &str) -> String {
-    let (env, label, title) = (r.env_id, r.env_label, r.title);
-    let (task, agent) = match kind {
-        Coordinated::Developer => (format!("The work on ticket {} happens", r.key), "developer agent"),
-        Coordinated::Qa => (format!("QA for ticket {} happens", r.key), "QA agent"),
-        Coordinated::Action => (format!("A task for ticket {} runs", r.key), "agent"),
-    };
-    format!(
-        "You are a coordinator. {task} on another machine: the linked T3 Code environment \"{label}\" (environmentId `{env}`). \
-Do not change files on this machine. Use T3 Code's tools with `environmentId: \"{env}\"`.\n\n\
-## Steps\n\
-1. {step1}\n\
-2. Start the {agent} there with `t3_thread_launch`:\n\
-   - `environmentId`: \"{env}\", `projectId`: {project}, `title`: \"{title}\"\n\
-   - `modelSelection`: {model}.\n\
-   - `runtimeMode`: \"full-access\". If T3 Code rejects that mode, leave `runtimeMode` out.\n\
-{workspace}- `outputSchema`: the schema below. `message`: the text between the lines below.\n\
-{COORDINATOR_WAIT}\n\
-## Output schema for the {agent}\n```json\n{schema}\n```\n\n\
-## Message for the {agent}\n-----\n{message}\n-----\n",
-        model = model_selection(r.harness),
-        schema = serde_json::to_string_pretty(schema).unwrap_or_default(),
-        message = message.trim(),
-    )
-}
-
-/// First message for a coordinator that runs the QA agent in a linked environment.
-pub fn remote_qa(
-    r: &Remote,
-    project_id: &str,
-    impl_branch: &str,
-    qa_branch: &str,
-    message: &str,
-) -> String {
-    let step1 = format!("The repository there is the T3 project `{project_id}`.");
-    let workspace = format!(
-        "- `workspaceStrategy`: `{{\"type\": \"worktree\", \"baseRef\": \"{impl_branch}\", \"branch\": \"{qa_branch}\", \"startFromOrigin\": false}}`\n"
-    );
-    coordinator_message(r, Coordinated::Qa, &step1, &format!("\"{project_id}\""), &workspace, &qa_schema(), message)
 }
 
 /// What an agent of a custom action returns.
@@ -416,21 +220,9 @@ pub fn earlier_findings(list: &[(String, String, String)]) -> String {
     s
 }
 
-/// First message for a coordinator that runs a custom action's agent in a linked environment.
-pub fn remote_action(r: &Remote, project_id: &str, message: &str, schema: &Value) -> String {
-    let step1 = if project_id.is_empty() {
-        "Find the repository there: call `t3_project_list` with the environmentId and match it against the ticket in the message below. \
-If no project is a clear match, use the first one and say so in `summary`."
-            .to_string()
-    } else {
-        format!("The repository there is the T3 project `{project_id}`.")
-    };
-    coordinator_message(r, Coordinated::Action, &step1, "the project", "", schema, message)
-}
-
 /// Asks the implementation agent to push its branch so the app can open the MR.
 /// `qa`: Some(true) after a QA pass, Some(false) before QA (a draft), None on a board with no QA step.
-pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa: Option<bool>) -> String {
+pub fn push_message(key: &str, branch: &str, repo: &str, qa: Option<bool>) -> String {
     let place = if repo.is_empty() {
         String::new()
     } else {
@@ -443,20 +235,11 @@ pub fn push_message(key: &str, branch: &str, repo: &str, remote: bool, qa: Optio
         Some(false) => format!("Prompt Factory opens a draft merge request for {key} before QA."),
         None => format!("Prompt Factory opens a merge request for {key}."),
     };
-    let ask = format!(
+    format!(
         "{why}{place} Push the branch `{branch}` to the repository's remote: `git push -u origin {branch}`. \
 Do not open a merge request; Prompt Factory opens it. Do not change the code. \
 Report `pushed` with the output of `git remote get-url origin` and the branch, or `failed` with the error."
-    );
-    if remote {
-        format!(
-            "Send this message to the developer thread there with the output schema below, wait for it, and copy its output into your report.\n\n\
-Output schema:\n```json\n{}\n```\n\nMessage:\n-----\n{ask}\n-----\n",
-            serde_json::to_string_pretty(&push_schema()).unwrap_or_default()
-        )
-    } else {
-        ask
-    }
+    )
 }
 
 fn ticket_block(t: &Ticket, comments: &[Comment]) -> String {
@@ -1003,13 +786,7 @@ fn quote(text: &str) -> String {
     text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
 }
 
-pub fn recovery_message(key: &str, qa: bool, remote: bool) -> String {
-    if remote {
-        return format!(
-            "Report the result for {key} now in the required output. If the agent thread there still works, \
-wait for it with `t3_thread_wait` first. If you have no thread there yet, do steps 1 and 2 now."
-        );
-    }
+pub fn recovery_message(key: &str, qa: bool) -> String {
     if qa {
         format!(
             "Report your QA verdict for {key} now in the required output. Do not change anything."
@@ -1158,39 +935,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_prompts() {
-        let h = crate::config::Harness {
-            provider: "claudeAgent".into(),
-            model: "claude-opus-5-5".into(),
-            options: vec![crate::config::HarnessOption { id: "effort".into(), value: "high".into() }],
-        };
-        let r = Remote { env_id: "env-1", env_label: "work-box", key: "PAY-1", title: "PAY-1 · Fix", harness: &h };
-        let p = remote_implement(&r, "PAY", "Payments", "handoff/pay-1-fix", "Implement this.");
-        if std::env::var("SHOW_PROMPT").is_ok() {
-            println!("{p}");
-        }
-        assert!(p.contains(r#"`environmentId`: "env-1""#));
-        assert!(p.contains(r#"{"instanceId":"claudeAgent","model":"claude-opus-5-5","options":[{"id":"effort","value":"high"}]}"#));
-        assert!(p.contains(r#""branch": "handoff/pay-1-fix""#));
-        assert!(p.contains("-----\nImplement this.\n-----"));
-        let q = remote_qa(&r, "proj-9", "handoff/pay-1-fix", "handoff/pay-1-fix-qa1", "Check it.");
-        assert!(q.contains(r#""baseRef": "handoff/pay-1-fix""#) && q.contains("proj-9"));
-        let s = remote_schema(implement_schema());
-        assert_eq!(s["required"].as_array().unwrap().len(), 12);
-        assert!(p.contains("`remote_merge_requests`"));
-
-        // No harness: the machine's default, so no modelSelection.
-        let d = crate::config::Harness::default();
-        let p = remote_implement(&Remote { harness: &d, ..r }, "PAY", "Payments", "b", "m");
-        assert!(p.contains("leave `modelSelection` out") && !p.contains("instanceId"));
-        // A typed harness without a model.
-        let t = crate::config::Harness { provider: "cursor".into(), ..Default::default() };
-        let p = remote_implement(&Remote { harness: &t, ..r }, "PAY", "Payments", "b", "m");
-        assert!(p.contains(r#"{"instanceId":"cursor","options":[]}"#) && p.contains("default model"));
-        assert!(harnesses_scout("env-1", "work-box").contains(r#"`environmentId: "env-1"`"#));
-    }
-
-    #[test]
     fn local_task_has_no_jira_link_and_no_project_to_match() {
         let t = Ticket { key: "PF-2".into(), summary: "Add a switch".into(), local: true, project_key: "PF".into(), project_name: "Prompt Factory".into(), ..ticket() };
         let d = implement_brief(&t, &[], "");
@@ -1231,9 +975,6 @@ mod tests {
         assert_eq!(gate["required"], json!(["summary", "ready", "already_done", "missing"]));
         assert!(READINESS.contains("`already_done`"));
         assert_eq!(gate["properties"]["missing"]["type"], "array");
-        // The coordinator copies every field, so the remote schema keeps them.
-        let remote = remote_schema(action_schema(true));
-        assert!(remote["required"].as_array().unwrap().contains(&json!("ready")));
         assert_eq!(earlier_findings(&[]), "");
         assert_eq!(answers_block(&[]), "");
         let a = answers_block(&[("Which jobs?".into(), "The two in ops/cron.\nNot the backup.".into())]);
@@ -1332,11 +1073,11 @@ mod tests {
 
     #[test]
     fn push_message_says_qa_passed_only_after_qa() {
-        assert!(push_message("K-1", "b", "/r", false, Some(true)).starts_with("QA passed for K-1."));
-        let early = push_message("K-1", "b", "/r", false, Some(false));
+        assert!(push_message("K-1", "b", "/r", Some(true)).starts_with("QA passed for K-1."));
+        let early = push_message("K-1", "b", "/r", Some(false));
         assert!(!early.contains("QA passed"));
         assert!(early.contains("draft merge request"));
-        let no_qa = push_message("K-1", "b", "/r", false, None);
+        let no_qa = push_message("K-1", "b", "/r", None);
         assert!(!no_qa.contains("QA") && !no_qa.contains("draft"));
     }
 }

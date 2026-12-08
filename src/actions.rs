@@ -280,7 +280,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("base_branch", "The branch the agent's work started from."),
     ("worktree", "The folder of the agent's worktree."),
     ("repository", "The repository the agent changed."),
-    ("machine", "The machine where the agents work: \"this machine\" or a linked one."),
+    ("machine", "The machine where the agents work: \"this machine\"."),
     ("developer_summary", "The developer agent's summary of its work."),
     ("qa_summary", "The QA agent's summary."),
     ("mr_url", "The link to the merge request. Empty when there is none."),
@@ -356,13 +356,7 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
         ("repository", r.project_root.clone()),
         (
             "machine",
-            if run.is_none() {
-                String::new()
-            } else if r.environment_label.is_empty() {
-                "this machine".into()
-            } else {
-                r.environment_label.clone()
-            },
+            if run.is_none() { String::new() } else { "this machine".into() },
         ),
         ("developer_summary", r.impl_summary.clone()),
         ("qa_summary", r.qa_summary.clone()),
@@ -500,7 +494,6 @@ async fn shell(a: &CustomAction, ctx: &Context) -> (&'static str, String, String
     let local_tree = ctx
         .run
         .as_ref()
-        .filter(|r| r.environment_id.is_empty())
         .map(|_| ctx.get("worktree"))
         .filter(|w| !w.is_empty() && std::path::Path::new(w).is_dir());
     let dir = if !a.folder.trim().is_empty() {
@@ -657,37 +650,23 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
     let key = ctx.get("key").to_string();
     let title = format!("{key} · {}", a.name);
     let message = agent_message(a, ctx);
-    let remote = ctx.run.as_ref().filter(|r| !r.environment_id.is_empty());
     let project_id = match sh.t3.no_project_id() {
         Ok(id) => id,
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
-    let (target, message, schema) = if let Some(r) = remote {
-        let harness = if a.harness.provider.is_empty() { r.implement.clone() } else { a.harness.clone() };
-        let coordinator = engine::coordinator_of(sh, r);
-        let remote = prompts::Remote {
-            env_id: &r.environment_id,
-            env_label: &r.environment_label,
-            key: &key,
-            title: &title,
-            harness: &harness,
-        };
-        let msg = prompts::remote_action(&remote, &r.remote_project_id, &message, &prompts::action_schema(a.readiness));
-        let target = TurnTarget::scratch(project_id.clone(), format!("{title} (coordinator)"), coordinator);
-        (target, msg, prompts::remote_schema(prompts::action_schema(a.readiness)))
-    } else {
-        let harness = if a.harness.provider.is_empty() { cfg.agents.implement.clone() } else { a.harness.clone() };
-        (TurnTarget::scratch(project_id.clone(), title.clone(), harness), message, prompts::action_schema(a.readiness))
-    };
+    let harness = if a.harness.provider.is_empty() { cfg.agents.implement.clone() } else { a.harness.clone() };
+    let target = TurnTarget::scratch(project_id.clone(), title, harness);
+    let schema = prompts::action_schema(a.readiness);
     let res = match logged_turn(sh, log_id, &target, project_id, &message, &schema).await {
         Ok(r) => r,
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
     let out = res.output.clone().unwrap_or(Value::Null);
-    let mut link = out["remote_thread_link"].as_str().unwrap_or_default().to_string();
-    if link.is_empty() && !res.thread_id.is_empty() {
-        link = sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default();
-    }
+    let link = if res.thread_id.is_empty() {
+        String::new()
+    } else {
+        sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default()
+    };
     if a.readiness
         && res.exit_code == 0
         && let Some(ready) = out["ready"].as_bool()

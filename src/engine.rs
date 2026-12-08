@@ -140,19 +140,6 @@ pub struct Run {
     /// T3 `latestRunId` when the app last read a result from the waiting thread.
     pub seen_run_id: String,
     pub created_at: String,
-    /// Linked T3 environment where the agents work. Empty = this machine.
-    /// The local threads are then coordinators that drive threads there.
-    pub environment_id: String,
-    pub environment_label: String,
-    /// T3 project id in the linked environment.
-    pub remote_project_id: String,
-    pub remote_impl_thread: Option<ThreadRef>,
-    pub remote_qa_thread: Option<ThreadRef>,
-    /// The local harness of the coordinator threads. `implement` and `qa`
-    /// are then harnesses of the linked environment.
-    pub coordinator: Harness,
-    /// Coordinator turns in a row that ended without a result.
-    pub empty_turns: u32,
     /// The merge request that the app opened in GitLab.
     pub mr: Option<MergeRequest>,
     /// "" | "pushing" | "error"
@@ -221,13 +208,6 @@ impl Default for Run {
             pending: None,
             seen_run_id: String::new(),
             created_at: now(),
-            environment_id: String::new(),
-            environment_label: String::new(),
-            remote_project_id: String::new(),
-            remote_impl_thread: None,
-            remote_qa_thread: None,
-            coordinator: Harness::default(),
-            empty_turns: 0,
             mr: None,
             mr_step: String::new(),
             mr_error: String::new(),
@@ -274,15 +254,6 @@ impl Run {
         match a {
             Agent::Implement => self.impl_thread.as_ref(),
             Agent::Qa => self.qa_thread.as_ref(),
-        }
-    }
-    fn is_remote(&self) -> bool {
-        !self.environment_id.is_empty()
-    }
-    fn remote_thread_mut(&mut self, a: Agent) -> &mut Option<ThreadRef> {
-        match a {
-            Agent::Implement => &mut self.remote_impl_thread,
-            Agent::Qa => &mut self.remote_qa_thread,
         }
     }
     fn thread_mut(&mut self, a: Agent) -> &mut Option<ThreadRef> {
@@ -388,9 +359,6 @@ pub struct DispatchRequest {
     #[serde(default)]
     pub mr_early: bool,
     pub prompt: String,
-    /// Linked T3 environment. Empty or None: this machine.
-    #[serde(default)]
-    pub environment_id: Option<String>,
     /// The lane the ticket goes to. Empty or None: the lane where agents work.
     #[serde(default)]
     pub lane: Option<String>,
@@ -560,11 +528,6 @@ impl Shared {
             if r.mr_step == "pushing" {
                 r.mr_step = "error".into();
                 r.mr_error = "Prompt Factory stopped before the push finished. Try again.".into();
-            }
-            // Runs from before thread links were made openable.
-            let env = r.environment_id.clone();
-            for t in [&mut r.remote_impl_thread, &mut r.remote_qa_thread].into_iter().flatten() {
-                t.link = thread_url(&t.link, &env, &t.id);
             }
         }
         Self {
@@ -1798,16 +1761,6 @@ async fn unique_branch(root: &str, wanted: &str) -> String {
     format!("{wanted}-{}", chrono::Utc::now().timestamp())
 }
 
-/// The local harness for a run's coordinator. Runs from before this field
-/// existed used the implementation harness; they get the default now.
-pub(crate) fn coordinator_of(sh: &S, run: &Run) -> Harness {
-    if run.coordinator.provider.is_empty() {
-        sh.config.lock().unwrap().agents.coordinator.clone()
-    } else {
-        run.coordinator.clone()
-    }
-}
-
 /// The tickets whose implementation run is starting. The start awaits Git and
 /// T3 Code before the run exists, so two starts of one ticket (two boards, two
 /// viewers) could both pass the "already at work" check without it.
@@ -1854,12 +1807,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             bail!("{} has an agent that waits for your answer{there}. Answer it or stop it there first.", req.key);
         }
     }
-    let remote = req
-        .environment_id
-        .as_deref()
-        .is_some_and(|id| !id.trim().is_empty());
-    // On a linked machine an empty harness means "that machine's default".
-    if !remote && (req.implement.provider.is_empty() || req.implement.model.is_empty()) {
+    if req.implement.provider.is_empty() || req.implement.model.is_empty() {
         bail!("Choose a harness and a model.");
     }
     let wanted = if req.branch.trim().is_empty() {
@@ -1874,28 +1822,11 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         .unwrap_or_default();
     let title = format!("{} · {}", req.key, summary);
     let pinned = req.project_id.as_deref().filter(|id| !id.is_empty());
-    let env_id = req
-        .environment_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(String::from);
-    let coordinator = {
+    {
         let mut cfg = sh.config.lock().unwrap();
-        cfg.last_environment_id = env_id.clone().unwrap_or_default();
         cfg.last_mr_early = req.mr_early;
-        if let Some(id) = &env_id {
-            cfg.remote_agents.insert(
-                id.clone(),
-                crate::config::RemoteAgents {
-                    implement: req.implement.clone(),
-                    qa: req.qa.clone(),
-                },
-            );
-        }
         let _ = cfg.save();
-        cfg.agents.coordinator.clone()
-    };
+    }
     // A local task has no project to match the repositories against.
     let (pkey, pname) = ticket
         .as_ref()
@@ -1916,42 +1847,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
         board: board.clone(),
         ..Default::default()
     };
-    let (run, target, prompt) = if let Some(env_id) = env_id {
-        // The work runs in a linked T3 environment. A coordinator thread here
-        // starts the agent there and relays its result.
-        let env = sh
-            .t3
-            .environments()
-            .await?
-            .into_iter()
-            .find(|e| e.id == env_id)
-            .ok_or_else(|| {
-                anyhow!("That environment is not linked any more. Link it again in Settings → Environments.")
-            })?;
-        let label = if env.label.is_empty() {
-            env.id.clone()
-        } else {
-            env.label.clone()
-        };
-        let no_project = sh.t3.no_project_id()?;
-        let mut run = Run {
-            auto_repo: true,
-            environment_id: env.id.clone(),
-            environment_label: label.clone(),
-            coordinator: coordinator.clone(),
-            ..new_run(no_project.clone(), &wanted)
-        };
-        run.event("start", format!("Implementation agent started on {label} · {}", sh.t3.harness_label(&req.implement, &env.id)))
-            .detail = format!("The agent finds the repository on {label} · branch {wanted}");
-        let message = format!(
-            "{}{}",
-            req.prompt.trim_end(),
-            prompts::workflow_in_project(&req.key, &wanted, sh.config().git.attribution)
-        );
-        let remote = prompts::Remote { env_id: &env.id, env_label: &label, key: &req.key, title: &title, harness: &req.implement };
-        let prompt = prompts::remote_implement(&remote, &pkey, &pname, &wanted, &message);
-        (run, TurnTarget::scratch(no_project, format!("{title} · via {label}"), coordinator), prompt)
-    } else if let Some(id) = pinned {
+    let (run, target, prompt) = if let Some(id) = pinned {
         // The user chose the repository: T3 makes the worktree.
         let project = sh
             .t3
@@ -1979,7 +1875,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             base_branch: req.base_branch.clone(),
             ..new_run(project.id.clone(), &branch)
         };
-        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement)))
             .detail = format!("{} · branch {branch} from {}", project.title, req.base_branch);
         let prompt = format!(
             "{}{}",
@@ -2003,7 +1899,7 @@ pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
             let _ = cfg.save();
         }
         let mut run = Run { auto_repo: true, ..new_run(no_project.clone(), &wanted) };
-        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement, "")))
+        run.event("start", format!("Implementation agent started · {}", sh.t3.harness_label(&req.implement)))
             .detail = format!("The agent finds the repository · branch {wanted}");
         let prompt = format!(
             "{}{}",
@@ -2072,14 +1968,9 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
         });
     }
 
-    let base = match agent {
+    let schema = match agent {
         Agent::Implement => prompts::implement_schema(),
         Agent::Qa => prompts::qa_schema(),
-    };
-    let schema = if sh.get_run(&key).is_some_and(|r| r.is_remote()) {
-        prompts::remote_schema(base)
-    } else {
-        base
     };
     tauri::async_runtime::spawn(async move {
         let res = sh.t3.run_turn(&target, &message, &schema).await;
@@ -2190,63 +2081,6 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
     }
 
     let out = res.output.clone().unwrap_or(Value::Null);
-    let remote = sh.get_run(key).is_some_and(|r| r.is_remote());
-    if remote {
-        if out.is_null() {
-            // The coordinator ended its turn before the agent there finished.
-            let tries = sh
-                .update(key, |r| {
-                    r.empty_turns += 1;
-                    r.empty_turns
-                })
-                .unwrap_or(99);
-            if tries <= 3 {
-                sh.event(key, "info", "The coordinator stopped early. Prompt Factory asks it for the result");
-                let _ = recover(sh, key, agent);
-            } else {
-                sh.update(key, |r| {
-                    r.set_phase(Phase::Failed);
-                    r.event("error", "The coordinator gave no result after 3 tries")
-                        .detail = res.reply.trim().to_string();
-                });
-            }
-            return;
-        }
-        let (pid, tid, link) = (
-            str_field(&out, "remote_project_id"),
-            str_field(&out, "remote_thread_id"),
-            str_field(&out, "remote_thread_link"),
-        );
-        sh.update(key, |r| {
-            r.empty_turns = 0;
-            if !pid.is_empty() && agent == Agent::Implement {
-                r.remote_project_id = pid.clone();
-            }
-            if !tid.is_empty() {
-                let t = r.remote_thread_mut(agent).get_or_insert_with(ThreadRef::default);
-                t.id = tid.clone();
-                let env = r.environment_id.clone();
-                let url = thread_url(&link, &env, &tid);
-                if !url.is_empty() {
-                    r.remote_thread_mut(agent).as_mut().unwrap().link = url;
-                }
-            }
-        });
-        // The thread there links its merge requests; the coordinator copies them.
-        let prs: Vec<crate::t3::ThreadPr> = json_list(&out["remote_merge_requests"])
-            .map(|p| crate::t3::ThreadPr {
-                host: String::new(),
-                repository: str_field(p, "repository"),
-                number: p["number"].as_u64().unwrap_or(0),
-                url: str_field(p, "url"),
-                state: str_field(p, "state"),
-            })
-            .filter(|p| p.number > 0 && !p.repository.is_empty() && !p.url.is_empty())
-            .collect();
-        if !prs.is_empty() {
-            adopt_thread_mrs(sh, key, prs).await;
-        }
-    }
     match agent {
         Agent::Implement => on_impl_result(sh, key, &out, &res.reply).await,
         Agent::Qa => on_qa_result(sh, key, &out, &res.reply).await,
@@ -2506,13 +2340,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     let (ticket, comments) = ticket_and_comments(sh, key).await?;
     let impl_thread = run.impl_thread.clone().unwrap_or_default();
     let impl_branch = run.work_branch();
-    if run.is_remote() && run.remote_project_id.is_empty() {
-        bail!(
-            "The coordinator did not report the project on {}, so QA cannot start. Ask the agent for its result.",
-            run.environment_label
-        );
-    }
-    if run.auto_repo && !run.is_remote() && run.project_root.is_empty() {
+    if run.auto_repo && run.project_root.is_empty() {
         bail!(
             "The implementation agent did not report its repository, so QA cannot start. Ask the agent for its result."
         );
@@ -2533,43 +2361,20 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
         round: run.round,
         previous_findings: &previous,
         last_reviewed: &run.qa_commit,
-        // Remote QA gets a T3 worktree from the branch, like a pinned project.
-        own_worktree_from: if run.auto_repo && !run.is_remote() {
+        own_worktree_from: if run.auto_repo {
             &run.project_root
         } else {
             ""
         },
     };
-    let qa_message = prompts::qa_prompt(&ctx, &sh.config().prompts.qa);
+    let prompt = prompts::qa_prompt(&ctx, &sh.config().prompts.qa);
     let stamp = chrono::Utc::now().format("%H%M%S");
     let qa_branch = format!("{impl_branch}-qa{}-{stamp}", run.round);
     let title = format!("{key} · QA round {} · {}", run.round, ticket.summary);
-    let (prompt, local_title) = if run.is_remote() {
-        (
-            prompts::remote_qa(
-                &prompts::Remote {
-                    env_id: &run.environment_id,
-                    env_label: &run.environment_label,
-                    key,
-                    title: &title,
-                    harness: &run.qa,
-                },
-                &run.remote_project_id,
-                &impl_branch,
-                &qa_branch,
-                &qa_message,
-            ),
-            format!("{title} · via {}", run.environment_label),
-        )
-    } else {
-        (qa_message, title.clone())
-    };
 
-    let qa_label = sh.t3.harness_label(&run.qa, &run.environment_id);
+    let qa_label = sh.t3.harness_label(&run.qa);
     sh.update(key, |r| {
         r.qa_thread = None;
-        r.remote_qa_thread = None;
-        r.empty_turns = 0;
         r.set_phase(Phase::Qa);
         r.event(
             "qa",
@@ -2583,13 +2388,8 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     };
     let target = TurnTarget::Start {
         project_id: run.project_id.clone(),
-        title: local_title,
-        // Remote: the QA harness goes to the coordinator's modelSelection.
-        harness: if run.is_remote() {
-            coordinator_of(sh, &run)
-        } else {
-            run.qa.clone()
-        },
+        title,
+        harness: run.qa.clone(),
         worktree_base,
         branch,
     };
@@ -2772,7 +2572,7 @@ async fn review_findings(
         Ok(id) => id,
         Err(e) => return fail(e.to_string()),
     };
-    let label = sh.t3.harness_label(&cfg.agents.reviewer, "");
+    let label = sh.t3.harness_label(&cfg.agents.reviewer);
     sh.event(key, "info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
     let target = TurnTarget::scratch(project_id, format!("{key} · check QA findings · round {}", run.round), cfg.agents.reviewer.clone());
     let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
@@ -3063,7 +2863,6 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 } else {
                     &thread.worktree_path
                 },
-                run.is_remote(),
                 if sh.board(&run.board).qa_lane().is_empty() { None } else { Some(run.phase == Phase::Passed) },
             ),
             &prompts::push_schema(),
@@ -3637,7 +3436,7 @@ pub fn recover(sh: &S, key: &str, agent: Agent) -> Result<()> {
         key.to_string(),
         agent,
         TurnTarget::Send { thread_id },
-        prompts::recovery_message(key, agent == Agent::Qa, run.is_remote()),
+        prompts::recovery_message(key, agent == Agent::Qa),
     );
     Ok(())
 }
@@ -4084,6 +3883,18 @@ pub fn delete_task(sh: &S, key: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::Lane;
+
+    #[test]
+    fn saved_data_from_linked_environments_still_loads() {
+        // Runs and settings from before linked environments were removed.
+        let run: Run = serde_json::from_str(r#"{"key":"PAY-1","environmentId":"env-1","environmentLabel":"box","remoteProjectId":"p",
+            "remoteImplThread":{"id":"t"},"remoteQaThread":null,"coordinator":{"provider":"claudeAgent"},"emptyTurns":2,
+            "implThread":{"id":"c"}}"#).unwrap();
+        assert_eq!((run.key.as_str(), run.thread(Agent::Implement).unwrap().id.as_str()), ("PAY-1", "c"));
+        let cfg: Config = serde_json::from_str(r#"{"lastEnvironmentId":"env-1","remoteAgents":{"env-1":{"implement":{}}},
+            "agents":{"coordinator":{"provider":"claudeAgent"},"qa":{"provider":"codex"}}}"#).unwrap();
+        assert_eq!(cfg.agents.qa.provider, "codex");
+    }
 
     #[test]
     fn a_hand_added_card_leaves_when_it_is_done_and_old() {
