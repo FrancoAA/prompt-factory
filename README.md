@@ -163,7 +163,6 @@ In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete
 The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, environments, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
 
 - **New board** in the sidebar starts a board from one of these:
-  - **Describe it**: say in plain words what the board must do (where the tickets come from, the steps, what agents do, what waits for you). Your implementation agent (Settings → Agents) gets the board guide and the statuses of your Jira projects, and writes a board file in a T3 Code thread. Prompt Factory checks the file with the same import as From a file. If the file is not valid, the agent gets the error and tries once more. You see the agent's summary, the choices it made, and the preview. **Change it** sends a change to the same agent; **Make the board** makes it. Nothing runs and nothing is saved before Make the board, and the board starts as an imported board does (below). You can close the dialog while the agent works: New board shows the draft when it is ready. One draft at a time; **Discard the draft** removes it.
   - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
   - **Merge request review**: the merge requests that wait for your review. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself until you set the source to put new cards in Agent review and run its steps.
   - **Exploratory testing**: no source (add a Jira query, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
@@ -522,7 +521,6 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
 | `src/boardfile.rs` | Board files: export, import (with the safety rules and the preview notes), and the built-in templates in `templates/` |
-| `src/boarddraft.rs` | New board → Describe it: an agent writes a board file from a description (with `docs/board-guide.md` and the Jira statuses), checked by the same import; the `board guide` and `board check` commands use it too |
 | `src/effects.rs` | Stage effects: the items of a result list as merge request comments or Jira issues, after the user's click |
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
@@ -542,7 +540,6 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 ## Limits
 
 - The app cannot stop an agent. The T3 CLI has no interrupt command. Stop it in T3 Code.
-- **Describe it** runs your implementation agent with its usual access. The T3 CLI cannot start a thread with no tools, so the agent can run commands while it writes the board. The board itself does nothing before **Make the board**. Do not paste text that you do not trust into the description.
 - An effect that sends to GitLab or Jira and loses the answer (the comment or issue was made, but the network failed) shows as failed. A send again can make that item twice. Check the merge request or the Jira project first.
 - An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waits for approval in T3 Code".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.
