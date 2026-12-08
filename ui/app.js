@@ -251,6 +251,7 @@ const BUILTIN_STEPS = {
   startQa: { name: "Start the QA agent", icon: "shield", hint: "Start QA" },
   openMr: { name: "Open a merge request", icon: "gitMerge", hint: "Open a merge request" },
   comment: { name: "Add a Jira comment", icon: "message", hint: "Add a Jira comment" },
+  merge: { name: "Merge when approved", icon: "gitMerge", hint: "Merge when approved" },
 };
 const KINDS = {
   agent: { name: "Agent", icon: "bot" },
@@ -5904,6 +5905,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
             ? "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket."
             : "The agent pushes its branch and opens the merge request. Connect GitLab so Prompt Factory opens it and shows its pipeline.",
           comment: "",
+          merge: snap.gitlab
+            ? "The card waits here. When a reviewer approved the merge request (and every approval that GitLab requires), its pipeline passed and GitLab can merge, Prompt Factory merges it, or adds it to the merge train. If QA ran, only the commit that QA checked. Nothing here approves. The board's Autopilot pause holds merges. A merge cannot be undone."
+            : "Connect GitLab in Settings → GitLab: this step needs it.",
         }[s.action] || ""
       );
     };
@@ -5976,7 +5980,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           <button type="button" class="btn ghost-muted icon-xs" data-step-mv="-1" ${j === 0 ? "disabled" : ""} aria-label="Move step ${j + 1} up" title="Run earlier">${ic("chevronUp")}</button>
           <button type="button" class="btn ghost-muted icon-xs" data-step-mv="1" ${j === l.actions.length - 1 ? "disabled" : ""} aria-label="Move step ${j + 1} down" title="Run later">${ic("chevronDown")}</button>
           <button type="button" class="btn ghost-muted icon-xs" data-step-del aria-label="Remove step ${j + 1}" title="Remove step">${ic("x")}</button></div>
-        <div class="step-from"><span class="step-from-l">Only for cards from</span>${fromChips}${fromAdd}</div>
+        ${s.action === "merge" ? "" : `<div class="step-from"><span class="step-from-l">Only for cards from</span>${fromChips}${fromAdd}</div>`}
         ${s.action === "comment" ? `<textarea class="input" data-step-comment rows="2" placeholder="For example: Blocked. Waiting for the API team." aria-label="Comment text">${esc(s.comment || "")}</textarea>` : ""}
         ${hint ? `<p class="help">${hint}</p>` : ""}
         ${thenHtml(l, s)}
@@ -6130,6 +6134,21 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           l.actions.push({ action: a.id, from: [], comment: "" });
           focusAction = a.id;
           return show("actions");
+        }
+        if (t.value === "merge") {
+          // Merges cannot be undone: ask first.
+          const lane = l;
+          t.value = "";
+          confirmDialog({
+            title: "Merge when approved?",
+            text: `Prompt Factory merges the merge request of a card in ${lane.name} without asking you when a reviewer approved it and its pipeline passed. A merge cannot be undone. Save the settings to turn it on.`,
+            ok: "Add the step",
+          }).then((yes) => {
+            if (!yes) return;
+            lane.actions.push({ action: "merge", from: [], comment: "" });
+            draw();
+          });
+          return;
         }
         l.actions.push({ action: t.value, from: [], comment: "" });
         draw();

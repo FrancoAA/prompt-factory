@@ -6,8 +6,10 @@
 //! - It sends a failed pipeline or merge conflicts of the run's merge request
 //!   to the developer agent.
 //! - A stand-in agent answers an agent's question when it is sure.
-//! - Optional, off by default: it merges a merge request that the reviewers
-//!   approved and whose pipeline passed. It never approves.
+//! - The "Merge when approved" lane step (not a switch here): a card in a
+//!   lane with that step merges when the reviewers approved its merge request
+//!   and the pipeline passed (see `merges`). The pause stops it too. Nothing
+//!   here ever approves.
 //!
 //! Each board has its own Autopilot: its lane, rules, switches and limits.
 //! Limits: agents at the same time, a daily budget and working hours stop new
@@ -15,7 +17,7 @@
 //! board's limits. A pause in the top bar stops everything on that board. Each
 //! step goes on the card's timeline and in the Autopilot log (`autopilot-log.json`).
 
-use crate::config::{ApRule, Autopilot, Board, Config};
+use crate::config::{step, ApRule, Autopilot, Board, Config};
 use crate::engine::{self, BoardTicket, DispatchRequest, Phase, Run, S};
 use anyhow::Result;
 use chrono::{Datelike, Local, NaiveTime};
@@ -441,6 +443,7 @@ pub async fn tick(sh: &S) {
 
 async fn pass(sh: &S) {
     let cfg = sh.config();
+    merges(sh, &cfg).await;
     if !cfg.boards.iter().any(|b| b.autopilot.active()) {
         return;
     }
@@ -478,18 +481,6 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
                     standin(&sh2, &key).await;
                     drop(claim);
                 });
-            }
-        }
-    }
-
-    // Merges: no agent, so only the hours stop them.
-    if ap.merge_after_approval && in_hours(&ap.hours, now) {
-        // Two tickets can share one merge request: merge it once.
-        let mut done = std::collections::HashSet::new();
-        for r in runs.iter().filter(|r| can_merge(r)) {
-            let id = r.mr.as_ref().map(|m| (m.project_id, m.project_path.clone(), m.iid));
-            if done.insert(id) {
-                merge(sh, r).await;
             }
         }
     }
@@ -851,12 +842,42 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// The merge request can merge: the work passed QA, at least one reviewer
-/// approved (and all that GitLab requires), the pipeline passed, and GitLab
-/// says it is mergeable. Autopilot never approves.
+/// The "Merge when approved" step: each card in a lane with that step whose
+/// merge request can merge. Not on a paused board. It starts no agent, so the
+/// working hours and the budget do not stop it.
+async fn merges(sh: &S, cfg: &Config) {
+    let boards: Vec<(&Board, Vec<&str>)> = cfg
+        .boards
+        .iter()
+        .filter(|b| !b.autopilot.paused)
+        .map(|b| (b, b.lanes.iter().filter(|l| l.has(step::MERGE)).map(|l| l.id.as_str()).collect::<Vec<_>>()))
+        .filter(|(_, lanes)| !lanes.is_empty())
+        .collect();
+    if boards.is_empty() {
+        return;
+    }
+    let runs = sh.snapshot().runs;
+    // Two tickets can share one merge request: merge it once.
+    let mut done = std::collections::HashSet::new();
+    for (b, lanes) in boards {
+        for r in runs.values().filter(|r| r.board == b.id && can_merge(r)) {
+            if !lanes.contains(&engine::ticket_lane(sh, &b.id, &r.key).as_str()) {
+                continue;
+            }
+            let id = r.mr.as_ref().map(|m| (m.project_id, m.project_path.clone(), m.iid));
+            if done.insert(id) {
+                merge(sh, r).await;
+            }
+        }
+    }
+}
+
+/// The merge request can merge: the agent finished (and QA passed, when it
+/// ran), at least one reviewer approved (and all that GitLab requires), the
+/// pipeline passed, and GitLab says it is mergeable. Nothing here approves.
 pub fn can_merge(r: &Run) -> bool {
     let Some(m) = r.mr.as_ref() else { return false };
-    r.phase == Phase::Passed
+    matches!(r.phase, Phase::Passed | Phase::ImplDone)
         && !r.live
         && r.fixing.is_empty()
         && m.state == "opened"
@@ -873,8 +894,8 @@ pub fn can_merge(r: &Run) -> bool {
         && qa_saw(&r.qa_commit, &m.sha)
 }
 
-/// QA reviewed this head commit. QA gives its commit, full or short; an old
-/// run with no QA commit counts as checked.
+/// QA reviewed this head commit. QA gives its commit, full or short; a run
+/// with no QA commit (no QA, or an old run) counts as checked.
 fn qa_saw(qa: &str, head: &str) -> bool {
     let qa = qa.trim();
     qa.is_empty() || (qa.len() >= 7 && head.starts_with(qa)) || qa == head
@@ -892,17 +913,17 @@ async fn merge(sh: &S, r: &Run) {
     );
     sh.update(&key, |x| {
         x.auto_merge_sha = m.sha.clone();
-        let text = if train { format!("Autopilot adds !{n} to the merge train") } else { format!("Autopilot merges !{n}") };
+        let text = if train { format!("The merge step adds !{n} to the merge train") } else { format!("The merge step merges !{n}") };
         x.event("autopilot", text).detail = why.clone();
     });
-    match engine::mr_action_at(sh, &key, if train { "train" } else { "merge" }, "Autopilot", &m.sha).await {
+    match engine::mr_action_at(sh, &key, if train { "train" } else { "merge" }, "Prompt Factory", &m.sha).await {
         Ok(()) => {
             let text = if train { format!("Added {key} to the merge train (!{n})") } else { format!("Merged {key} (!{n})") };
             log("merge", &key, text, why);
         }
         Err(e) => {
             let msg = e.to_string();
-            sh.event_detail(&key, "error", format!("Autopilot could not merge !{n}"), msg.clone());
+            sh.event_detail(&key, "error", format!("Could not merge !{n}"), msg.clone());
             log("error", &key, format!("Could not merge {key} (!{n})"), msg);
         }
     }
@@ -1115,6 +1136,11 @@ mod tests {
         assert!(!can_merge(&r), "a push after QA");
         r.qa_commit.clear();
         r.phase = Phase::NeedsYou;
+        assert!(!can_merge(&r));
+        // A board with no QA step: the finished agent's work merges too.
+        r.phase = Phase::ImplDone;
+        assert!(can_merge(&r));
+        r.phase = Phase::Implementing;
         assert!(!can_merge(&r));
     }
 

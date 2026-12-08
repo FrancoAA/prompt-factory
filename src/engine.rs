@@ -1636,6 +1636,10 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
                         actions::comment(&sh, &key, &s.comment, &mv).await;
                     }
                 }
+                // The merge itself waits for the approvals and the pipeline (autopilot::merges).
+                step::MERGE => {
+                    sh.event(&key, "info", "Merges when the merge request is approved and its pipeline passes");
+                }
                 id => {
                     if let Some(stage) = step::stage_id(id) {
                         crate::stages::run(&sh, &mv.board, &key, stage, &mv).await;
@@ -3424,7 +3428,7 @@ pub async fn mr_action(sh: &S, key: &str, action: &str) -> Result<()> {
     mr_action_by(sh, key, action, "You").await
 }
 
-/// `mr_action` for `who` ("You" or "Autopilot"): the name on the timeline.
+/// `mr_action` for `who` ("You", "Autopilot" or "Prompt Factory"): the name on the timeline.
 pub async fn mr_action_by(sh: &S, key: &str, action: &str, who: &str) -> Result<()> {
     mr_action_at(sh, key, action, who, "").await
 }
