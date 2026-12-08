@@ -318,8 +318,6 @@ const ui = {
   drag: null,
   modalOpen: false,
   harnesses: null,
-  /** Harness lists of linked environments, by id: { fetchedAt, harnesses }. */
-  envHarnesses: {},
   filterOpen: null, // name of the open filter menu
   filterLoading: false, // Jira reloads after an Updated, Created or Open sprints change
   composerOpen: null, // ticket key whose quiet "Message the agent" row is open
@@ -401,7 +399,6 @@ const ICONS = {
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   unlink: '<path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"/><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/><path d="M8 2v3"/><path d="M2 8h3"/><path d="M16 19v3"/><path d="M19 16h3"/>',
   server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
-  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
   filter: '<path d="M22 3H2l8 9.46V19l4 2v-8.54z"/>',
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
@@ -575,23 +572,20 @@ function tileColor(key) {
   return `oklch(0.72 0.12 ${h})`;
 }
 const NEEDS_YOU = new Set(["needsInput", "needsYou", "failed", "implDone"]);
-/** `env`: a linked environment id; its harness list gives the names there. */
-function harnessLabel(h, env = "") {
-  if (!h) return "";
-  if (!h.provider) return env ? "Default harness" : "";
-  const list = env ? ui.envHarnesses[env]?.harnesses : null;
-  const prov = providerName(h.provider, list);
-  const model = modelName(h.provider, h.model, list);
+function harnessLabel(h) {
+  if (!h || !h.provider) return "";
+  const prov = providerName(h.provider);
+  const model = modelName(h.provider, h.model);
   const effort = (h.options || []).find((o) => o.value)?.value;
   return [prov, model, effort ? cap(effort) : ""].filter(Boolean).join(" · ");
 }
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-function providerName(id, list) {
-  const h = (list || ui.harnesses || []).find((x) => x.id === id);
+function providerName(id) {
+  const h = (ui.harnesses || []).find((x) => x.id === id);
   return h ? h.name : { claudeAgent: "Claude", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", antigravity: "Antigravity" }[id] || id;
 }
-function modelName(provider, slug, list) {
-  const h = (list || ui.harnesses || []).find((x) => x.id === provider);
+function modelName(provider, slug) {
+  const h = (ui.harnesses || []).find((x) => x.id === provider);
   const m = h && h.models.find((m) => m.slug === slug);
   return m ? m.name.replace(/^Claude\s+/, "") : slug;
 }
@@ -864,14 +858,14 @@ function notifyChanges(prev, next) {
       if (boardHasQa(r)) say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
       else say(key, title, r.implThread?.branch || r.branch || "", "good");
     }
-    else if (r.phase === "qa" && p.phase !== "qa") say(key, title, `QA agent: ${harnessLabel(r.qa, r.environmentId)}`);
+    else if (r.phase === "qa" && p.phase !== "qa") say(key, title, `QA agent: ${harnessLabel(r.qa)}`);
     else if (r.phase === "passed" && p.phase !== "passed") say(key, title, clip(r.qaSummary, 140), "good");
     else if (r.phase === "needsYou") say(key, title, r.question || "Send the findings back, or mark the ticket done.", "error", true);
     else if (r.phase === "failed") {
       const ev = [...r.events].reverse().find((e) => e.kind === "error");
       say(key, title, ev ? ev.text : "", "error", true);
     } else if (r.phase === "implementing" && p.phase === "qa")
-      say(key, `${key}: QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`, `Sent back to ${harnessLabel(r.implement, r.environmentId)}.`, "warn");
+      say(key, `${key}: QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`, `Sent back to ${harnessLabel(r.implement)}.`, "warn");
   }
 }
 
@@ -1209,9 +1203,6 @@ function mrBoxHtml(t, r, mr) {
     ${why || acts.length ? `<div class="mr-do">${why ? `<p class="mr-why">${esc(why)}</p>` : ""}${acts.length ? `<div class="mr-acts">${acts.map(btn).join("")}</div>` : ""}</div>` : ""}
   </section>`;
 }
-
-/** "on work-box" for runs in a linked environment. */
-const where = (r) => (r.environmentId ? `on ${r.environmentLabel || "another machine"}` : "");
 
 function sidebarTicketRow(t, r) {
   if (r.stage) return sidebarStageRow(t, r.stage);
@@ -2106,7 +2097,7 @@ function agentRow(r) {
   switch (r.phase) {
     case "implementing":
     case "qa":
-      detail = [harnessLabel(r.phase === "qa" ? r.qa : r.implement, r.environmentId), where(r)].filter(Boolean).join(" · ");
+      detail = harnessLabel(r.phase === "qa" ? r.qa : r.implement);
       break;
     case "needsInput":
       detail = clip(r.question, 120) || "Open the ticket to answer.";
@@ -2587,15 +2578,8 @@ function renderDrawer() {
     : t.local
       ? [`<span class="tag-local" title="Only Prompt Factory has this task">Local task</span>`, ...(snap.connected ? [`<button class="btn ghost xs" data-act="to-jira">${ic("upload")}Create in Jira</button>`] : [])]
       : [link(t.url, "ticket", "Jira")];
-  if (r?.environmentId) {
-    // Remote runs: the threads that do the work are there; the ones here coordinate.
-    if (r.remoteImplThread?.link) links.push(link(r.remoteImplThread.link, "thread", "Agent thread"));
-    if (r.remoteQaThread?.link) links.push(link(r.remoteQaThread.link, "shield", "QA thread"));
-    if (r.implThread?.link) links.push(link(r.implThread.link, "server", "Coordinator"));
-  } else {
-    if (r?.implThread?.link) links.push(link(r.implThread.link, "thread", r.qaThread ? "Implementation thread" : "Agent thread"));
-    if (r?.qaThread?.link) links.push(link(r.qaThread.link, "shield", "QA thread"));
-  }
+  if (r?.implThread?.link) links.push(link(r.implThread.link, "thread", r.qaThread ? "Implementation thread" : "Agent thread"));
+  if (r?.qaThread?.link) links.push(link(r.qaThread.link, "shield", "QA thread"));
 
   const busyBtn = (act) => ui.busy.has(`${t.key}:${act}`);
   const actionBtn = (a, i) => {
@@ -2829,15 +2813,14 @@ function stateCard(t, r) {
   }
   const branch = r.implThread?.branch || r.branch;
   // Where the user watches a working agent: the thread that does the work.
-  const workLink = (qa) =>
-    qa ? r.remoteQaThread?.link || r.qaThread?.link : r.remoteImplThread?.link || r.implThread?.link;
+  const workLink = (qa) => (qa ? r.qaThread?.link : r.implThread?.link);
   const branchActs = () => {
     const acts = [];
     if (branch) acts.push({ act: "copy-branch", label: "Copy branch", icon: "copy", kind: "ghost" });
-    if (r.implThread?.worktreePath && !r.environmentId) acts.push({ act: "open-worktree", label: "Open worktree", icon: "folder", kind: "ghost" });
+    if (r.implThread?.worktreePath) acts.push({ act: "open-worktree", label: "Open worktree", icon: "folder", kind: "ghost" });
     return acts;
   };
-  const branchLine = () => [branch && `Branch ${branch}`, repo, where(r)].filter(Boolean).join(" · ");
+  const branchLine = () => [branch && `Branch ${branch}`, repo].filter(Boolean).join(" · ");
   switch (r.phase) {
     case "implementing":
     case "qa": {
@@ -2847,7 +2830,7 @@ function stateCard(t, r) {
         tone: qa ? "qa" : "run",
         icon: spin,
         title: runLine(r),
-        meta: [ago(r.phaseSince), harnessLabel(qa ? r.qa : r.implement, r.environmentId), repo, where(r)].filter(Boolean).join(" · "),
+        meta: [ago(r.phaseSince), harnessLabel(qa ? r.qa : r.implement), repo].filter(Boolean).join(" · "),
         actions: href ? [{ url: href, label: "T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread in T3 Code" }] : [],
       };
     }
@@ -3333,7 +3316,7 @@ function agentTab(t, r) {
   }
   const live = isBusy(r)
     ? `<div class="ev"><div class="ic ${r.phase === "qa" ? "qa" : "run"}">${ic("loader", "spin")}</div><div><div class="what"><span>${esc(runLine(r))}</span><span class="when">${ago(r.phaseSince)}</span></div><div class="when">${esc(
-        [r.projectTitle || "Finding the repository", r.implThread?.branch || r.branch, where(r)].filter(Boolean).join(" · ")
+        [r.projectTitle || "Finding the repository", r.implThread?.branch || r.branch].filter(Boolean).join(" · ")
       )}</div></div></div>`
     : "";
   return `<div class="tl">${parts.join("")}${live}</div>${acts}`;
@@ -3354,7 +3337,7 @@ function ticketTab(t, r) {
       <dt>Updated</dt><dd><time datetime="${esc(t.updated)}">${day(t.updated)}</time></dd>
       ${
         r
-          ? `${r.environmentId ? `<dt>Runs on</dt><dd>${esc(r.environmentLabel)}</dd>` : ""}<dt>Repository</dt><dd>${
+          ? `<dt>Repository</dt><dd>${
               r.projectRoot
                 ? `<span class="with-copy">${esc(r.projectTitle)}${copyBtn(r.projectRoot, "Path copied")}</span><span class="sub mono" title="${esc(r.projectRoot)}">${esc(r.projectRoot)}</span>`
                 : "The agent is finding it"
@@ -4135,9 +4118,8 @@ const OTHER = "__other";
  * A harness picker: provider, model and option selects.
  * `other`: adds an "Other" choice with free text, for a harness that is not in
  * the list. Empty text there means the default of the machine.
- * `offPlace`: where the harnesses that are off live, for the note under the list.
  */
-function harnessPicker(container, harnesses, value, { seg = false, other = false, offPlace = "in T3 Code" } = {}) {
+function harnessPicker(container, harnesses, value, { seg = false, other = false } = {}) {
   const state = {
     provider: value?.provider || "",
     model: value?.model || "",
@@ -4190,7 +4172,7 @@ function harnessPicker(container, harnesses, value, { seg = false, other = false
         }</div>`
       : `<select class="input" data-role="prov">${optionsHtml([...enabled.map((x) => [x.id, esc(x.name)]), ...(other ? [[OTHER, "Other…"]] : [])], state.provider)}</select>`;
     const offNote = off.length
-      ? `<p class="help">Off ${esc(offPlace)}: ${off.map((x) => esc(x.name)).join(", ")}.</p>`
+      ? `<p class="help">Off in T3 Code: ${off.map((x) => esc(x.name)).join(", ")}.</p>`
       : "";
     if (isOther) {
       const fields = `<div class="row2"><div class="field"><label>Harness id</label><input class="input mono" data-role="other-prov" placeholder="${
@@ -4263,23 +4245,6 @@ function harnessPicker(container, harnesses, value, { seg = false, other = false
   };
 }
 
-// ------------------------------------------------------------ linked environments
-
-const ACCESS = [
-  ["full-access", "Full access"],
-  ["auto", "Auto"],
-  ["auto-accept-edits", "Accept edits"],
-  ["approval-required", "Approval required"],
-  ["read-only", "Read only"],
-];
-const accessLabel = (a) => ACCESS.find(([id]) => id === a)?.[1] || a || "unknown access";
-function envOnline(e) {
-  return /online|connected|ok|ready|answer|reachable|up/i.test(e.status) && !/not|un|off|fail|error|expired/i.test(e.status);
-}
-function envStatus(e) {
-  return e.status ? cap(e.status.replace(/[-_]/g, " ")) : "Unknown";
-}
-
 // ------------------------------------------------------------ dispatch dialog
 
 /** `note`: a Jira comment { author, text } to add to the agent's instructions. */
@@ -4308,14 +4273,9 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   $("#d-cancel", modal).onclick = () => closeModal();
   $("#d-close", modal).onclick = () => closeModal();
 
-  let draft, projects, harnesses, envs;
+  let draft, projects, harnesses;
   try {
-    [draft, projects, harnesses, envs] = await Promise.all([
-      invoke("draft_dispatch", { key }),
-      invoke("list_projects"),
-      loadHarnesses(),
-      invoke("list_environments").catch(() => []),
-    ]);
+    [draft, projects, harnesses] = await Promise.all([invoke("draft_dispatch", { key }), invoke("list_projects"), loadHarnesses()]);
   } catch (err) {
     $("#d-body", modal).innerHTML = errorHtml(err, "Could not prepare the agent");
     return;
@@ -4329,18 +4289,6 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const gitProjects = projects.filter((p) => p.isGit);
   // Default: the agent finds the repository. A project chosen last time stays chosen.
   const lastId = cfg.lastProjectId && gitProjects.find((p) => p.id === cfg.lastProjectId) ? cfg.lastProjectId : "";
-
-  const lastEnv = envs.find((e) => e.id === cfg.lastEnvironmentId) ? cfg.lastEnvironmentId : "";
-  // The machine comes first: the harness lists below depend on it.
-  const envRow = envs.length
-    ? `<div class="row2"><div class="field"><label>Runs on</label><select class="input" id="d-env">
-        <option value="">This machine</option>
-        <optgroup label="Linked environments">${optionsHtml(
-          envs.map((e) => [e.id, esc(e.label || e.id)]),
-          lastEnv
-        )}</optgroup></select></div><div class="field env-state" id="d-env-state"></div></div>
-      <div class="hsrc hidden" id="d-hsrc" aria-live="polite"></div>`
-    : "";
 
   const verdict = readiness(key);
   const already =
@@ -4359,7 +4307,6 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   $("#d-body", modal).innerHTML = `
     ${already}${notReady}
     <div id="d-offline"></div>
-    ${envRow}
     <div id="d-impl"></div>
     <div class="row2" id="d-repo-row">
       <div class="field"><label>Repository</label>
@@ -4387,9 +4334,6 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       </div>
     </details>`;
 
-  const envSel = $("#d-env", modal);
-  const envOf = () => envs.find((e) => e.id === envSel?.value);
-  const envName = (e) => e?.label || "that machine";
   const promptBox = $("#d-prompt", modal);
   const branchBox = $("#d-branch", modal);
   dirty = () => (promptBox.value !== draft.prompt || branchBox.value !== draft.branch ? "Discard your changes to the instructions?" : null);
@@ -4398,22 +4342,10 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     if (e.target.open) grow();
   });
 
-  // The pickers are made again when the machine changes, on fresh nodes so old listeners go.
-  let impl, qa;
-  const fresh = (sel) => {
-    const el = $(sel, modal);
-    const n = el.cloneNode(false);
-    el.replaceWith(n);
-    return n;
-  };
-  const qaLabel = () => ($("#d-qa-label", modal).textContent = harnessLabel(qa.value(), envSel?.value || "") || "the machine's default harness");
-  function buildPickers(list, envId, keep) {
-    const saved = envId ? cfg.remoteAgents?.[envId] : null;
-    const opts = { other: true, offPlace: envId ? `on ${envName(envOf())}` : "in T3 Code" };
-    impl = harnessPicker(fresh("#d-impl"), list, keep?.implement || saved?.implement || cfg.agents.implement, { ...opts, seg: true });
-    qa = harnessPicker(fresh("#d-qa-picker"), list, keep?.qa || saved?.qa || cfg.agents.qa, opts);
-    qaLabel();
-  }
+  const impl = harnessPicker($("#d-impl", modal), harnesses, cfg.agents.implement, { other: true, seg: true });
+  const qa = harnessPicker($("#d-qa-picker", modal), harnesses, cfg.agents.qa, { other: true });
+  const qaLabel = () => ($("#d-qa-label", modal).textContent = harnessLabel(qa.value()) || "the machine's default harness");
+  qaLabel();
   modal.addEventListener("change", (e) => e.target.closest("#d-qa-picker") && qaLabel());
   modal.addEventListener("input", (e) => e.target.closest("#d-qa-picker") && qaLabel());
   $("#d-qa-change", modal).onclick = (e) => {
@@ -4423,59 +4355,6 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     e.currentTarget.textContent = open ? "Done" : "Change";
   };
 
-  // The harnesses of a linked machine come from the cache. A read starts an
-  // agent here, so it runs only when the user asks for it.
-  let readSeq = 0;
-  let reading = false;
-  const readBtn = (label) => `<button type="button" class="btn ghost-muted xs" data-hsrc-refresh>${ic("refresh")}${label}</button>`;
-  /** Shows `html` in the line about the harness list, in red when `error`. */
-  function sourceNote(html, error = false) {
-    const src = $("#d-hsrc", modal);
-    src.classList.remove("hidden", "error");
-    src.classList.toggle("error", error);
-    src.innerHTML = html;
-  }
-  function showSource(env, data) {
-    sourceNote(`${ic("server")}<span>Harnesses on <b>${esc(envName(env))}</b>, read ${esc(ago(data.fetchedAt))} ago</span>${readBtn("Read again")}`);
-  }
-  async function loadEnvHarnesses(env, read = false) {
-    const seq = ++readSeq;
-    const cached = ui.envHarnesses[env.id];
-    if (!read) {
-      if (cached) {
-        buildPickers(cached.harnesses, env.id);
-        showSource(env, cached);
-      } else {
-        buildPickers([], env.id);
-        sourceNote(`${ic("server")}<span>The harnesses on <b>${esc(envName(env))}</b> are not read yet. The agent uses the machine's default, or the harness you enter.</span>${readBtn("Read harnesses")}`);
-      }
-      return;
-    }
-    const keep = impl && qa ? { implement: impl.value(), qa: qa.value() } : null;
-    reading = true;
-    syncStart();
-    sourceNote(`${spinner()}<span>Reading the harnesses on <b>${esc(envName(env))}</b>. An agent on this machine asks T3 Code. This can take a minute.</span>`);
-    try {
-      const data = await invoke("environment_harnesses", { id: env.id, refresh: !!cached });
-      ui.envHarnesses[env.id] = data;
-      if (seq !== readSeq || !ui.modalOpen) return;
-      buildPickers(data.harnesses, env.id, keep);
-      showSource(env, data);
-    } catch (err) {
-      if (seq !== readSeq || !ui.modalOpen) return;
-      sourceNote(`${ic("alert")}<span>${esc(err)} You can enter a harness in <b>Other</b>, or leave it empty for the machine's default.</span>${readBtn("Try again")}`, true);
-    } finally {
-      if (seq === readSeq) {
-        reading = false;
-        syncStart();
-      }
-    }
-  }
-  $("#d-hsrc", modal)?.addEventListener("click", (e) => {
-    const env = envOf();
-    if (env && e.target.closest("[data-hsrc-refresh]")) loadEnvHarnesses(env, true);
-  });
-
   // The instructions grow with their text instead of showing a resize grip.
   const grow = () => {
     promptBox.style.height = "auto";
@@ -4484,48 +4363,22 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   promptBox.addEventListener("input", grow);
   grow();
 
-  // Start works only when T3 Code runs and the chosen machine answers.
+  // Start works only when T3 Code runs.
   const startBtn = $("#d-start", modal);
   function syncStart() {
-    const env = envOf();
-    let block = "";
-    if (!snap.t3Online) block = "T3 Code is not running. Open T3 Code, then start the agent.";
-    else if (env && !envOnline(env)) block = `${envName(env)} does not answer (${envStatus(env)}). Choose another machine, or try again later.`;
+    const block = snap.t3Online ? "" : "T3 Code is not running. Open T3 Code, then start the agent.";
     $("#d-offline", modal).innerHTML = block ? `<div class="alert warning">${ic("alert")}<div class="alert-body">${esc(block)}</div></div>` : "";
     startBtn.disabled = !!block || startBtn.dataset.busy === "1";
-    $("#d-note", modal).textContent = reading ? "If you start now, the agent uses the harness that is selected now." : startNote();
+    $("#d-note", modal).textContent = startNote();
   }
 
   const sel = $("#d-project", modal);
   const base = $("#d-base", modal);
-  function onEnvChange() {
-    const env = envOf();
-    const state = $("#d-env-state", modal);
-    if (state)
-      state.innerHTML = env
-        ? `<span class="env-line"><span class="dot ${envOnline(env) ? "ok" : "bad"}"></span>${esc(envStatus(env))} · ${esc(accessLabel(env.access))}</span>`
-        : `<span class="env-line">${ic("monitor")}This machine's T3 Code</span>`;
-    if (env) loadEnvHarnesses(env);
-    else {
-      readSeq++;
-      reading = false;
-      $("#d-hsrc", modal)?.classList.add("hidden");
-      buildPickers(harnesses, "");
-    }
-    // In a linked environment the agent always finds the repository there.
-    sel.disabled = !!env;
-    if (env) sel.value = "";
-    syncStart();
-    onRepoChange();
-  }
   async function onRepoChange() {
     const auto = !sel.value;
-    const env = envOf();
     $("#d-base-field", modal).classList.toggle("hidden", auto);
     $("#d-repo-hint", modal).textContent = auto
-      ? env
-        ? `The agent picks the repository from the T3 Code projects on ${envName(env)}. An agent here coordinates it.`
-        : "The agent picks the repository from your T3 Code projects. If it is not sure, it asks you."
+      ? "The agent picks the repository from your T3 Code projects. If it is not sure, it asks you."
       : "T3 Code makes a new worktree from the branch you choose.";
     if (auto) return;
     const root = gitProjects.find((p) => p.id === sel.value)?.root;
@@ -4540,13 +4393,8 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     }
   }
   sel.addEventListener("change", onRepoChange);
-  envSel?.addEventListener("change", onEnvChange);
-  if (envSel) onEnvChange();
-  else {
-    buildPickers(harnesses, "");
-    syncStart();
-    await onRepoChange();
-  }
+  syncStart();
+  await onRepoChange();
 
   async function start() {
     if (startBtn.disabled) return;
@@ -4562,7 +4410,6 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       qaEnabled: $("#d-qa", modal).checked,
       mrEarly: $("#d-mr", modal).checked,
       prompt: promptBox.value,
-      environmentId: envSel?.value || null,
       lane: dropLane,
       board: curBoard().id,
     };
@@ -4577,7 +4424,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       ui.drawerReturn = key;
       ui.drawerTab = "agent";
       render();
-      toast(`${key}: Implementing`, [harnessLabel(req.implement, req.environmentId || ""), envOf() ? `on ${envOf().label}` : ""].filter(Boolean).join(" · "));
+      toast(`${key}: Implementing`, harnessLabel(req.implement));
     } catch (err) {
       // The error shows above the footer, where the user looks after a click on Start.
       showError(errBox, err, "Could not start the agent");
@@ -4828,7 +4675,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   const boardOpts = () => optionsHtml(cfg.boards.map((b) => [b.id, esc(b.name || "Board")]), bd.id);
   let pickers = {};
   // The agent roles on Settings → Agents, and the box of each picker.
-  const ROLE_BOX = { implement: "#s-impl", qa: "#s-qa", coordinator: "#s-coord", reviewer: "#s-reviewer" };
+  const ROLE_BOX = { implement: "#s-impl", qa: "#s-qa", reviewer: "#s-reviewer" };
   const collect = () => {
     for (const role in ROLE_BOX) if (pickers[role]) cfg.agents[role] = pickers[role].value();
     for (const [id, p] of Object.entries(pickers.actions || {})) {
@@ -4857,7 +4704,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <div class="side-h">All boards</div>
         <button data-tab="setup">${ic("checkCircle")}Setup</button><button data-tab="jira">${ic("ticket")}Jira</button><button data-tab="agents">${ic("bot")}Agents</button>
         <button data-tab="actions">${ic("zap")}Actions</button><button data-tab="prompts">${ic("message")}Prompts</button>
-        <button data-tab="environments">${ic("server")}Environments</button><button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
+        <button data-tab="git">${ic("branch")}Git</button><button data-tab="gitlab">${ic("gitMerge")}GitLab</button>${WEB ? "" : `<button data-tab="web">${ic("globe")}Web access</button>`}
         <button data-tab="appearance">${ic("palette")}Appearance</button>${DEBUG?.on ? `<button data-tab="debug">${ic("bug")}Debug</button>` : ""}<button data-tab="about">${ic("info")}About</button>
       </div>
       <div class="smain" id="s-main"></div>
@@ -5127,8 +4974,8 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       b.classList.toggle("on", b.dataset.tab === name);
       b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false");
     });
-    // Environments and GitLab act at once (Link, Connect); they have nothing to save.
-    const instant = ["setup", "environments", "gitlab", "web", "about", "debug"].includes(name);
+    // GitLab acts at once (Connect); it has nothing to save.
+    const instant = ["setup", "gitlab", "web", "about", "debug"].includes(name);
     $("#s-save", modal).classList.toggle("hidden", instant);
     $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
     $("#s-note", modal).textContent = instant && name !== "about" && name !== "debug" ? "Changes on this page apply at once." : "";
@@ -5153,7 +5000,6 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         showAutopilotPage(main, cfg, bd, () => (touched = true));
       },
       actions: showActions,
-      environments: showEnvironments,
       git: showGit,
       web: showWeb,
       gitlab: showGitLab,
@@ -5204,8 +5050,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
       <div><h3>Finding reviewer</h3><p class="d">Reads each QA blocker with the ticket and its evidence before it goes back. Findings the ticket does not need become notes, so the developer does not get them. It gets no repository, so a small model is enough.</p>
         <div id="s-reviewer"></div><p class="help">Each board turns the reviewer on or off in Settings → Lanes.</p></div>
-      <div><h3>Coordinator</h3><p class="d">Used only for linked machines. It runs on this machine, starts the agents there, waits for them and relays their results. It also reads the harness list of each linked machine. A fast model is enough.</p><div id="s-coord"></div></div>
-      <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings. For a linked machine, you choose its harnesses in the start dialog, and Prompt Factory keeps your last choice for each machine.</p>`;
+      <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings.</p>`;
     for (const [role, box] of Object.entries(ROLE_BOX)) pickers[role] = harnessPicker($(box, main), harnesses, cfg.agents[role]);
   }
   /** A new stage on the edited board, with one outcome that waits for the user. */
@@ -6271,7 +6116,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       if (a.kind === "agent") {
         body = `<div data-harness></div>
           <div class="field">${labelRow("Prompt", "agent", "Insert a placeholder…")}<textarea class="input mono" data-af="prompt" rows="7" spellcheck="false" placeholder="For example: Write release notes for {{key}} from the changes on {{branch}}. Keep them short.">${esc(a.prompt)}</textarea>
-            <p class="help">Prompt Factory adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project. When the ticket's agent works on a linked machine, this agent works there too.</p></div>
+            <p class="help">Prompt Factory adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project.</p></div>
           <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
           <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
           <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
@@ -6381,55 +6226,6 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         touched = true;
         draw();
       }
-    };
-  }
-
-  async function showEnvironments() {
-    main.innerHTML = `<div><h3>Environments</h3><p class="d">Agents can work on other machines that run T3 Code, for example your work machine. Prompt Factory links this T3 Code to them. The agent there does the work, and an agent here coordinates it.</p>
-        <div id="s-envs"><div class="loading">${spinner()}Reading linked environments…</div></div></div>
-      <div><h3>Link an environment</h3><p class="d">On the other machine, run <code>t3 pair</code> and copy its address and pairing code.</p>
-        <div class="stack">
-          <div class="row2"><div class="field"><label>Address</label><input class="input mono" id="s-env-url" placeholder="https://work-box.tailnet.ts.net" spellcheck="false" autocomplete="off"></div>
-            <div class="field"><label>Pairing code</label><input class="input mono" id="s-env-code" type="password" spellcheck="false" autocomplete="off"></div></div>
-          <div class="row2"><div class="field"><label>What agents may do there</label><select class="input" id="s-env-access">${optionsHtml(ACCESS)}</select></div>
-            <div class="field end"><button class="btn primary" id="s-env-link">${ic("link")}Link</button></div></div>
-          <p class="help">Agents need full access to change code and run tests there.</p>
-          <div id="s-env-err" class="alert error hidden"></div>
-        </div></div>`;
-    $("#s-env-link", main).onclick = () =>
-      busy($("#s-env-link", main), "Linking…", $("#s-env-err", main), async () => {
-        const msg = await invoke("link_environment", { url: $("#s-env-url", main).value, code: $("#s-env-code", main).value, access: $("#s-env-access", main).value });
-        toast("Environment linked", msg);
-        if (tab === "environments") await showEnvironments();
-      });
-    let envs;
-    try {
-      envs = await invoke("list_environments");
-    } catch (err) {
-      if (tab === "environments") $("#s-envs", main).innerHTML = errorHtml(err);
-      return;
-    }
-    if (tab !== "environments") return;
-    $("#s-envs", main).innerHTML = envs.length
-      ? `<div class="rules">${envs
-          .map(
-            (e) => `<div class="rule env-row"><span class="env-ic">${ic("server")}</span><div class="txt"><b>${esc(e.label || e.id)}</b><span><span class="dot ${envOnline(e) ? "ok" : "bad"}"></span>${esc(envStatus(e))} · ${esc(accessLabel(e.access))}${
-              e.expiresAt ? ` · until ${esc(new Date(e.expiresAt).toLocaleDateString())}` : ""
-            }</span><span class="mono">${esc(e.urls.join(", "))}</span>${e.lastError ? `<span class="tone-fail">${esc(e.lastError)}</span>` : ""}</div>
-            <button class="btn ghost-muted xs" data-unlink="${esc(e.id)}" data-label="${esc(e.label || e.id)}">Unlink</button></div>`
-          )
-          .join("")}</div>`
-      : `<div class="empty-note">No linked environments. Agents work only on this machine.</div>`;
-    $("#s-envs", main).onclick = async (ev) => {
-      const b = ev.target.closest("[data-unlink]");
-      if (!b) return;
-      if (!(await confirmDialog({ title: `Unlink ${b.dataset.label}?`, text: "Agents here can no longer work there. To link it again, you need a new pairing code.", ok: "Unlink", danger: true }))) return;
-      try {
-        toast("Environment unlinked", await invoke("unlink_environment", { id: b.dataset.unlink }));
-      } catch (err) {
-        toast("Could not unlink", err, "error");
-      }
-      if (tab === "environments") showEnvironments();
     };
   }
 
@@ -6785,9 +6581,6 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
     // A click on a desktop notification opens its ticket.
     await T.event.listen("open-ticket", (e) => openTicket(e.payload));
     loadHarnesses().catch(() => {});
-    invoke("cached_environment_harnesses")
-      .then((c) => (ui.envHarnesses = { ...c, ...ui.envHarnesses }))
-      .catch(() => {});
     applySnapshot(await invoke("get_state"));
   } catch (err) {
     document.body.innerHTML = `<div class="center-view"><div class="alert error">Prompt Factory could not start: ${esc(err)}</div></div>`;

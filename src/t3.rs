@@ -6,7 +6,6 @@ use crate::config::{Harness, provider_display_name};
 use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -124,163 +123,10 @@ pub struct ThreadSummary {
     pub link: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Environment {
-    pub id: String,
-    pub label: String,
-    pub status: String,
-    pub access: String,
-    pub expires_at: String,
-    pub urls: Vec<String>,
-    pub last_error: String,
-}
-
-/// The harnesses of a linked environment, as a scout agent read them.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct EnvHarnesses {
-    /// RFC 3339 time of the read.
-    pub fetched_at: String,
-    pub harnesses: Vec<HarnessInfo>,
-}
-
-fn env_harness_file() -> PathBuf {
-    crate::config::app_data_dir().join("environment-harnesses.json")
-}
-
-/// Every cached harness list, by environment id.
-pub fn cached_env_harnesses() -> BTreeMap<String, EnvHarnesses> {
-    crate::store::load_json(&env_harness_file())
-}
-
-pub fn cached_env_harness(env_id: &str) -> Option<EnvHarnesses> {
-    cached_env_harnesses().remove(env_id)
-}
-
-fn store_env_harnesses(env_id: &str, v: &EnvHarnesses) -> Result<()> {
-    let mut all = cached_env_harnesses();
-    all.insert(env_id.to_string(), v.clone());
-    let path = env_harness_file();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, serde_json::to_string_pretty(&all)?)?;
-    Ok(())
-}
-
-/// Reads the scout's output into the same shape as the local harness list.
-fn parse_scout(out: &Value) -> Vec<HarnessInfo> {
-    let mut list: Vec<HarnessInfo> = json_list(&out["providers"])
-        .filter_map(|p| {
-            let id = str_of(&p["instance_id"]).trim().to_string();
-            if id.is_empty() {
-                return None;
-            }
-            let models: Vec<ModelInfo> = json_list(&p["models"])
-                .filter_map(|m| {
-                    let slug = str_of(&m["slug"]).trim().to_string();
-                    if slug.is_empty() {
-                        return None;
-                    }
-                    let options = json_list(&m["options"])
-                        .filter_map(|o| {
-                            let oid = str_of(&o["id"]);
-                            let choices: Vec<Choice> = json_list(&o["values"])
-                                .filter_map(|c| {
-                                    let cid = str_of(&c["id"]);
-                                    (!cid.is_empty()).then(|| Choice {
-                                        label: value_label(&str_of(&c["label"]), &cid),
-                                        is_default: c["is_default"].as_bool().unwrap_or(false),
-                                        id: cid,
-                                    })
-                                })
-                                .collect();
-                            // One value is not a choice.
-                            (!oid.is_empty() && choices.len() > 1).then(|| ModelOption {
-                                label: option_label(&str_of(&o["label"]), &oid),
-                                id: oid,
-                                choices,
-                            })
-                        })
-                        .collect();
-                    Some(ModelInfo {
-                        name: non_empty(str_of(&m["name"]), &slug),
-                        slug,
-                        options,
-                    })
-                })
-                .collect();
-            let mut models = models;
-            // Two models with one name ("Auto", "Auto") get their ids.
-            let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
-            for m in &mut models {
-                if names.iter().filter(|n| **n == m.name).count() > 1 && m.name != m.slug {
-                    m.name = format!("{} ({})", m.name, m.slug);
-                }
-            }
-            let default_model = Some(str_of(&p["default_model"]))
-                .filter(|d| models.iter().any(|m| &m.slug == d))
-                .or_else(|| models.first().map(|m| m.slug.clone()))
-                .unwrap_or_default();
-            Some(HarnessInfo {
-                name: non_empty(str_of(&p["display_name"]), &provider_display_name(&id)),
-                driver: non_empty(str_of(&p["driver"]), &id),
-                enabled: p["enabled"].as_bool().unwrap_or(true),
-                default_model,
-                models,
-                id,
-            })
-        })
-        .collect();
-    list.sort_by_key(|h| !h.enabled);
-    list
-}
-
-/// "reasoningEffort" or "optimize_for" → "Reasoning effort", "Optimize for".
-fn option_label(label: &str, id: &str) -> String {
-    let label = label.trim();
-    if !label.is_empty() && label != id {
-        return label.to_string();
-    }
-    let mut words = String::new();
-    for (i, ch) in id.chars().enumerate() {
-        if ch == '_' || ch == '-' {
-            words.push(' ');
-        } else if ch.is_uppercase() && i > 0 {
-            words.push(' ');
-            words.extend(ch.to_lowercase());
-        } else {
-            words.push(ch);
-        }
-    }
-    capitalize(words.trim())
-}
-
 /// The text with its first letter in upper case.
 pub(crate) fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-/// A value label as T3 Code shows it: "Extra high" for xhigh, else Title case.
-fn value_label(label: &str, id: &str) -> String {
-    let label = label.trim();
-    if !label.is_empty() && !label.eq_ignore_ascii_case(id) {
-        return label.to_string();
-    }
-    match id {
-        "xhigh" => "Extra High".into(),
-        _ => capitalize(id),
-    }
-}
-
-fn non_empty(s: String, fallback: &str) -> String {
-    if s.trim().is_empty() {
-        fallback.to_string()
-    } else {
-        s
-    }
 }
 
 /// "Claude · Haiku 5.5 · Low" from a harness list.
@@ -638,120 +484,9 @@ impl T3 {
         harness_list(&read("model-manifest.json"), &read("settings.json"), &|id| read_json(caches.join(format!("{id}.json"))))
     }
 
-    /// "Claude · Haiku 5.5 · Low" for timeline text. `env_id` names a
-    /// linked environment; its cached list gives the names there.
-    pub fn harness_label(&self, h: &Harness, env_id: &str) -> String {
-        if env_id.is_empty() {
-            harness_label_in(&self.harnesses(), h)
-        } else {
-            harness_label_in(
-                &cached_env_harness(env_id).map(|c| c.harnesses).unwrap_or_default(),
-                h,
-            )
-        }
-    }
-
-    // ---------- linked environments ----------
-
-    /// Environments linked to this T3 Code server (`t3 environment link`).
-    /// Agents here can work there through T3's tools.
-    pub async fn environments(&self) -> Result<Vec<Environment>> {
-        let out = self.run(&["environment", "list", "--json"]).await?;
-        let v: Value = serde_json::from_str(out.trim())
-            .context("t3 environment list returned bad JSON")?;
-        Ok(json_list(&v)
-            .map(|e| Environment {
-                id: str_of(&e["environmentId"]),
-                label: str_of(&e["label"]),
-                status: str_of(&e["status"]),
-                access: str_of(&e["access"]),
-                expires_at: str_of(&e["expiresAt"]),
-                urls: json_list(&e["urls"])
-                    .filter_map(|u| u.as_str().map(String::from))
-                    .collect(),
-                last_error: str_of(&e["lastError"]),
-            })
-            .filter(|e| !e.id.is_empty())
-            .collect())
-    }
-
-    /// Links another environment. The pairing code goes through stdin
-    /// (`--from -`), so it does not show in the process list.
-    pub async fn link_environment(&self, url: &str, code: &str, access: &str) -> Result<String> {
-        let (url, code) = (url.trim(), code.trim());
-        if url.is_empty() || code.is_empty() {
-            bail!("Enter the address and the pairing code.");
-        }
-        if url.contains(char::is_whitespace) || code.contains(char::is_whitespace) {
-            bail!("The address and the pairing code cannot contain spaces.");
-        }
-        let args = ["environment", "link", "--access", access, "--from", "-"];
-        let t0 = std::time::Instant::now();
-        let out = self.run_piped(&args, &format!("{url} {code}\n")).await?;
-        trace(&args, t0, &out, out.status.success());
-        // Keep the CLI's sentences; drop its log lines and stack traces.
-        let text: String = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('[') && !l.starts_with("at "))
-        .collect::<Vec<_>>()
-        .join("\n");
-        if !out.status.success() {
-            bail!("{}", first_lines(&text, 3));
-        }
-        Ok(first_lines(&text, 2))
-    }
-
-    pub async fn unlink_environment(&self, id: &str) -> Result<String> {
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            bail!("Bad environment id.");
-        }
-        let out = self.run(&["environment", "unlink", id]).await?;
-        let mut all = cached_env_harnesses();
-        if all.remove(id).is_some() {
-            let _ = std::fs::write(env_harness_file(), serde_json::to_string_pretty(&all)?);
-        }
-        Ok(out)
-    }
-
-    /// Reads the harnesses of a linked environment. The CLI cannot list
-    /// them, so a short agent turn here calls `orchestrator_capabilities`.
-    /// The result goes into a cache.
-    pub async fn discover_env_harnesses(
-        &self,
-        env_id: &str,
-        env_label: &str,
-        scout: &Harness,
-    ) -> Result<EnvHarnesses> {
-        let target = TurnTarget::scratch(self.no_project_id()?, format!("Prompt Factory · read harnesses on {env_label}"), scout.clone());
-        let res = self
-            .run_turn(
-                &target,
-                &crate::prompts::harnesses_scout(env_id, env_label),
-                &crate::prompts::harnesses_schema(),
-            )
-            .await?;
-        let Some(out) = res.output else {
-            bail!("Could not read the harnesses on {env_label}: {}", first_lines(&res.why("The agent returned no list."), 3));
-        };
-        let list = parse_scout(&out);
-        if list.is_empty() {
-            let err = str_of(&out["error"]);
-            bail!(
-                "Could not read the harnesses on {env_label}: {}",
-                if err.is_empty() { "the list is empty." } else { err.as_str() }
-            );
-        }
-        let v = EnvHarnesses {
-            fetched_at: chrono::Utc::now().to_rfc3339(),
-            harnesses: list,
-        };
-        store_env_harnesses(env_id, &v)?;
-        Ok(v)
+    /// "Claude · Haiku 5.5 · Low" for timeline text.
+    pub fn harness_label(&self, h: &Harness) -> String {
+        harness_label_in(&self.harnesses(), h)
     }
 
     // ---------- threads ----------
@@ -1137,44 +872,9 @@ mod tests {
         assert_eq!((w.name.as_str(), w.default_model.as_str(), w.models.len()), ("Work box", "oc/x", 1));
         // Disabled providers go last.
         assert_eq!(list.last().unwrap().id, "codex");
-    }
 
-    #[test]
-    fn scout_output() {
-        let out = json!({
-            "providers": [
-                { "instance_id": "grok", "display_name": "Grok", "driver": "grok", "enabled": false, "default_model": "", "models": [] },
-                { "instance_id": "codex", "display_name": "", "driver": "", "enabled": true, "default_model": "gpt-x",
-                  "models": [
-                    { "slug": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "options": [
-                        { "id": "reasoningEffort", "label": "", "values": [
-                            { "id": "low", "label": "Low", "is_default": false },
-                            { "id": "high", "label": "", "is_default": true } ] },
-                        { "id": "tier", "label": "Tier", "values": [ { "id": "standard", "label": "Standard", "is_default": true } ] },
-                        { "id": "empty", "label": "Empty", "values": [] } ] },
-                    { "slug": "", "name": "no slug", "options": [] } ] },
-                { "instance_id": " ", "display_name": "x", "driver": "x", "enabled": true, "default_model": "", "models": [] }
-            ],
-            "error": ""
-        });
-        let list = parse_scout(&out);
-        assert_eq!(list.len(), 2);
-        let c = &list[0];
-        assert_eq!((c.id.as_str(), c.name.as_str(), c.driver.as_str()), ("codex", "Codex", "codex"));
-        assert!(c.enabled && list[1].id == "grok" && !list[1].enabled);
-        // An unknown default falls back to the first model.
-        assert_eq!(c.default_model, "gpt-6.2-sol");
-        assert_eq!(c.models.len(), 1);
-        let o = &c.models[0].options;
-        assert_eq!(o.len(), 1);
-        assert_eq!(o[0].label, "Reasoning effort");
-        assert_eq!(o[0].choices[1].label, "High");
-        assert_eq!(option_label("", "optimize_for"), "Optimize for");
-        assert_eq!(value_label("Xhigh", "xhigh"), "Extra High");
-        assert!(o[0].choices[1].is_default);
-
-        let h = Harness { provider: "codex".into(), model: "gpt-6.2-sol".into(), options: vec![] };
-        assert_eq!(harness_label_in(&list, &h), "Codex · GPT-6.2 Sol");
+        let h = Harness { provider: "codex".into(), model: "gpt-a".into(), options: vec![] };
+        assert_eq!(harness_label_in(&list, &h), format!("{} · GPT A", x.name));
         assert_eq!(harness_label_in(&list, &Harness::default()), "Default harness");
     }
 }

@@ -187,9 +187,8 @@ commands! {
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
             // The Jira and GitLab connections and the board filters have their own commands.
-            // So do the harnesses chosen per linked environment (start dialog).
             // Web access too (Settings → Web access applies at once).
-            let (jira, gitlab, remote, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.remote_agents.clone(), cur.web.clone());
+            let (jira, gitlab, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone());
             let filters: Vec<(String, config::BoardFilter)> = cur.boards.iter().map(|b| (b.id.clone(), b.filter.clone())).collect();
             // A deleted action's secret goes too.
             for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
@@ -203,7 +202,6 @@ commands! {
                     b.filter = f;
                 }
             }
-            cur.remote_agents = remote;
             cur.web = web;
             cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
             // A template equal to the default is saved as "default".
@@ -582,63 +580,6 @@ commands! {
         snap(&sh, engine::open_mr(&sh, &key).await)
     }
 
-    async fn list_environments(&sh) -> Vec<t3::Environment> {
-        sh.t3.environments().await.map_err(err)
-    }
-
-    /// Harness lists of linked environments that were read before.
-    sync fn cached_environment_harnesses() -> std::collections::BTreeMap<String, t3::EnvHarnesses> {
-        Ok(t3::cached_env_harnesses())
-    }
-
-    /// The harnesses of a linked environment. Uses the cache unless `refresh`.
-    async fn environment_harnesses(&sh, id: String, refresh: bool) -> t3::EnvHarnesses {
-        let asked = chrono::Utc::now();
-        let _one = SCOUT.lock().await;
-        if let Some(c) = t3::cached_env_harness(&id) {
-            // A read that finished while this call waited counts as fresh.
-            let newer = chrono::DateTime::parse_from_rfc3339(&c.fetched_at).is_ok_and(|t| t > asked);
-            if !refresh || newer {
-                return Ok(c);
-            }
-        }
-        let env = sh
-            .t3
-            .environments()
-            .await
-            .map_err(err)?
-            .into_iter()
-            .find(|e| e.id == id)
-            .ok_or("That environment is not linked any more.")?;
-        let label = if env.label.is_empty() { env.id.clone() } else { env.label };
-        let scout = sh.config.lock().unwrap().agents.coordinator.clone();
-        sh.t3
-            .discover_env_harnesses(&id, &label, &scout)
-            .await
-            .map_err(err)
-    }
-
-    async fn link_environment(&sh, url: String, code: String, access: String) -> String {
-        const ACCESS: [&str; 5] = [
-            "read-only",
-            "approval-required",
-            "auto-accept-edits",
-            "auto",
-            "full-access",
-        ];
-        if !ACCESS.contains(&access.as_str()) {
-            return Err("Unknown access level.".into());
-        }
-        sh.t3
-            .link_environment(&url, &code, &access)
-            .await
-            .map_err(err)
-    }
-
-    async fn unlink_environment(&sh, id: String) -> String {
-        sh.t3.unlink_environment(&id).await.map_err(err)
-    }
-
     sync fn debug_info() -> DebugInfo {
         let on = debug::on();
         let c = if on { debug::credentials() } else { Default::default() };
@@ -855,9 +796,6 @@ struct Created {
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<String>,
 }
-
-/// One reader at a time, so two dialogs do not start two scout agents.
-static SCOUT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A link to open: a T3 thread link from an agent becomes T3's hosted link.
 /// Only web links. The browser (web access) opens the result itself.
