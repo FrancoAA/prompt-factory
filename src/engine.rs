@@ -654,7 +654,7 @@ impl Shared {
                     pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found).map(|m| (key.clone(), m.clone()))
                 })
                 .collect();
-            let unknown = tickets
+            let unknown: Vec<String> = tickets
                 .iter()
                 .map(|t| &t.ticket.key)
                 .filter(|k| !mrs.contains_key(*k) && !found.get(*k).is_some_and(|f| f.searched))
@@ -665,11 +665,9 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let autopilot = cfg
-            .boards
-            .iter()
-            .map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online)))
-            .collect();
+        let ready = crate::autopilot::ready_marks();
+        let info = crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown, ready: &ready };
+        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &info, t3_online))).collect();
         Snapshot {
             load_problems: crate::store::problems(),
             autopilot,

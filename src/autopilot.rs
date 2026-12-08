@@ -17,12 +17,13 @@
 //! board's limits. A pause in the top bar stops everything on that board. Each
 //! step goes on the card's timeline and in the Autopilot log (`autopilot-log.json`).
 
-use crate::config::{step, ApRule, Autopilot, Board, Config};
+use crate::config::{step, ApRule, Autopilot, Board, BoardFilter, Config};
 use crate::engine::{self, BoardTicket, DispatchRequest, Phase, Run, S};
+use crate::gitlab::MergeRequest;
 use anyhow::Result;
 use chrono::{Datelike, Local, NaiveTime};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 // ---------------------------------------------------------------- status
@@ -46,6 +47,13 @@ pub struct Status {
     pub next: Vec<QueueItem>,
     /// Tickets in the lane that Autopilot does not take, and why (at most 5).
     pub skipped: Vec<QueueItem>,
+    /// Tickets in the lane that the board filters hide. Autopilot does not
+    /// take them, and they are not in `skipped`.
+    pub hidden: u32,
+    /// By ticket key: the tickets of the board in Autopilot's line, and the
+    /// tickets that the user marked "Ready for Autopilot". For the ticket
+    /// panel and the Ready tag on the cards.
+    pub tickets: BTreeMap<String, ApTicket>,
     /// The last steps, newest first (at most 6).
     pub log: Vec<LogEntry>,
 }
@@ -58,6 +66,22 @@ pub struct QueueItem {
     pub priority: String,
     /// Why Autopilot does not take it. Empty in `next`.
     pub reason: String,
+    /// The user marked it "Ready for Autopilot".
+    pub marked: bool,
+    /// Only the "Only tickets with" rules stop it: a mark lets Autopilot take it.
+    pub markable: bool,
+}
+
+/// A ticket of the board for Autopilot.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApTicket {
+    /// Its place in Autopilot's line, from 1. 0: not in the line.
+    pub place: u32,
+    pub marked: bool,
+    pub markable: bool,
+    /// Why it is not in the line. Empty when it is.
+    pub reason: String,
 }
 
 /// Agents at work: a run whose agent works, or that a CLI process waits for.
@@ -66,10 +90,13 @@ pub fn working(runs: &BTreeMap<String, Run>) -> u32 {
 }
 
 /// The Autopilot status of a board. `tickets` and `runs`: all boards'.
-pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
+pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, mrs: &MrInfo, t3_online: bool) -> Status {
     let ap = &b.autopilot;
     let working = working(runs);
-    let (next, skipped) = queue(b, tickets, runs);
+    let lane = from_lane(b);
+    let hidden = tickets.iter().filter(|t| t.board == b.id && t.column == lane && !shown(&t.ticket, &b.filter, mrs)).count() as u32;
+    let (next, skipped) = queue(b, tickets, runs, mrs);
+    let ap_tickets = ap_tickets(b, tickets, runs, mrs, &next, &skipped);
     let spent = spent_today();
     let gate = gate(ap, t3_online, working, spent, Local::now().naive_local());
     let state = if !ap.any_on() {
@@ -96,6 +123,8 @@ pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap
         hours_note: hours_note(&ap.hours, Local::now().naive_local()),
         next: next.into_iter().take(5).collect(),
         skipped: skipped.into_iter().take(5).collect(),
+        hidden,
+        tickets: ap_tickets,
         log: read_log().into_iter().rev().filter(|e| on_board(e, b, runs)).take(6).collect(),
     }
 }
@@ -210,12 +239,16 @@ fn rule_hits(t: &crate::jira::Ticket, r: &ApRule) -> bool {
     field_values(t, &r.field).iter().any(|v| v.eq_ignore_ascii_case(r.value.trim()))
 }
 
-/// Why a ticket does not pass the rules. None: it passes. The "only" rules of
-/// one field are alternatives; rules of different fields must all match.
-pub fn rule_block(t: &crate::jira::Ticket, ap: &Autopilot) -> Option<String> {
-    if let Some(r) = ap.never.iter().find(|r| !r.value.trim().is_empty() && rule_hits(t, r)) {
-        return Some(format!("{}: {}", field_name(&r.field), r.value.trim()));
-    }
+/// The "Never tickets with" rule that the ticket matches. A mark does not
+/// change it.
+fn never_block(t: &crate::jira::Ticket, ap: &Autopilot) -> Option<String> {
+    ap.never.iter().find(|r| !r.value.trim().is_empty() && rule_hits(t, r)).map(|r| format!("{}: {}", field_name(&r.field), r.value.trim()))
+}
+
+/// The "Only tickets with" rules that the ticket does not match. The rules of
+/// one field are alternatives; rules of different fields must all match. A
+/// ticket that the user marked "Ready for Autopilot" passes them.
+fn only_block(t: &crate::jira::Ticket, ap: &Autopilot) -> Option<String> {
     let mut fields: Vec<&str> = ap.only.iter().filter(|r| !r.value.trim().is_empty()).map(|r| r.field.as_str()).collect();
     fields.dedup();
     for f in fields {
@@ -271,29 +304,161 @@ fn note_not_started(board: &str, key: &str, why: String) {
     NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert((board.to_string(), key.to_string()), why);
 }
 
-/// The tickets of the board to start, in order, and the ones in the lane it skips.
-pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
+/// What the queue needs besides the tickets and runs: the merge requests of
+/// the snapshot by ticket key, the keys not searched yet (`Snapshot::mrs`,
+/// `Snapshot::mr_unknown`), and the "Ready for Autopilot" marks (`ready_marks`).
+pub struct MrInfo<'a> {
+    pub mrs: &'a BTreeMap<String, MergeRequest>,
+    pub unknown: &'a [String],
+    pub ready: &'a BTreeSet<String>,
+}
+
+// ---------------------------------------------------------------- ready marks
+
+/// The tickets that the user marked "Ready for Autopilot" in the app, as
+/// `board:key` (`engine::hold_key`). A mark lets a ticket pass the board's
+/// "Only tickets with" rules; a "Never tickets with" rule still stops it.
+/// Jira does not change. The mark goes when the ticket gets a run.
+static READY: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+
+fn ready_path() -> std::path::PathBuf {
+    crate::config::app_data_dir().join("autopilot-ready.json")
+}
+
+/// All marks.
+pub fn ready_marks() -> BTreeSet<String> {
+    READY.lock().unwrap().get_or_insert_with(|| crate::store::load_json(&ready_path())).clone()
+}
+
+fn save_ready(marks: BTreeSet<String>) {
+    crate::store::save_json(&ready_path(), &marks);
+    *READY.lock().unwrap() = Some(marks);
+}
+
+/// "Ready for Autopilot" and "Not ready" in the ticket panel and the
+/// Autopilot panel.
+pub fn set_ready(sh: &S, board: &str, key: &str, ready: bool) -> Result<()> {
+    if !sh.config().boards.iter().any(|b| b.id == board) {
+        anyhow::bail!("There is no board \"{board}\".");
+    }
+    let mut marks = ready_marks();
+    let changed = if ready { marks.insert(engine::hold_key(board, key)) } else { marks.remove(&engine::hold_key(board, key)) };
+    if !changed {
+        return Ok(());
+    }
+    save_ready(marks);
+    log_on(board, "mark", key, if ready { format!("{key} is ready for Autopilot") } else { format!("{key} is not ready for Autopilot") }, "You changed it in the app.");
+    sh.emit();
+    Ok(())
+}
+
+/// Removes the marks of tickets that have a run: Autopilot or the user started them.
+fn drop_used_marks(with_runs: &BTreeSet<String>) {
+    let marks = ready_marks();
+    let keep: BTreeSet<String> = marks.iter().filter(|m| !with_runs.contains(m.split_once(':').map_or(m.as_str(), |(_, k)| k))).cloned().collect();
+    if keep.len() != marks.len() {
+        save_ready(keep);
+    }
+}
+
+/// A Jira or GitLab time. Jira writes `2026-01-02T10:00:00.000+0000`.
+fn parse_time_any(s: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(s).ok().or_else(|| chrono::DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z").ok())
+}
+
+/// The values of a ticket for a list filter of the board. The same as the
+/// `values` of `FILTERS` in ui/app.js.
+fn filter_values(t: &crate::jira::Ticket, filter: &str, m: &MrInfo) -> Vec<String> {
+    let mr = m.mrs.get(&t.key);
+    // A GitLab card: its key is `group/app!12`.
+    let mr_card = !t.source.is_empty() && t.key.contains('!');
+    match filter {
+        "statuses" => vec![t.status.clone()],
+        "types" => vec![t.issue_type.clone()],
+        "priorities" => vec![t.priority.clone()],
+        "labels" => t.labels.clone(),
+        "components" => t.components.clone(),
+        "mrs" => match mr {
+            None if m.unknown.contains(&t.key) => vec!["unknown".into()],
+            None => vec!["none".into()],
+            Some(mr) if mr.state == "merged" && t.status_category == "done" => vec!["merged".into()],
+            Some(mr) if mr.state == "merged" => vec!["merged".into(), "mergedNotDone".into()],
+            Some(mr) if mr.state == "closed" => vec!["closed".into()],
+            Some(mr) => vec![if mr.draft { "draft" } else { "open" }.into()],
+        },
+        "repos" => vec![mr.map(|m| m.project_path.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| if mr_card { t.project_name.clone() } else { String::new() })],
+        "authors" => vec![mr.map(|m| m.author.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| if mr_card { t.reporter.clone() } else { String::new() })],
+        "pipelines" => vec![match mr.map(|m| m.pipeline_status.as_str()) {
+            None => String::new(),
+            Some("") => "No pipeline".into(),
+            Some("success") => "Passed".into(),
+            Some("failed") => "Failed".into(),
+            Some("running" | "pending" | "created" | "preparing" | "waiting_for_resource" | "scheduled") => "Running".into(),
+            Some(s) => {
+                let s = s.replace('_', " ");
+                let mut c = s.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            }
+        }],
+        _ => vec![],
+    }
+}
+
+/// True when the board's saved filters show the ticket: the same test as
+/// `passesFilter` in ui/app.js. The search box and the project list are not
+/// saved: they do not hide a ticket from Autopilot.
+pub fn shown(t: &crate::jira::Ticket, f: &BoardFilter, m: &MrInfo) -> bool {
+    let old = |at: chrono::DateTime<chrono::FixedOffset>| at < chrono::Utc::now() - chrono::Duration::days(f.created_days as i64);
+    if f.created_days > 0 && parse_time_any(&t.created).is_some_and(old) {
+        return false;
+    }
+    let lists: [(&str, &Vec<String>); 9] = [
+        ("statuses", &f.statuses),
+        ("types", &f.types),
+        ("priorities", &f.priorities),
+        ("labels", &f.labels),
+        ("components", &f.components),
+        ("mrs", &f.mrs),
+        ("repos", &f.repos),
+        ("authors", &f.authors),
+        ("pipelines", &f.pipelines),
+    ];
+    lists.iter().all(|(k, want)| want.is_empty() || filter_values(t, k, m).iter().any(|v| want.contains(v)))
+}
+
+/// The tickets of the board to start, in order, and the ones in the lane it
+/// skips. A ticket that the board filters hide is in neither list: Autopilot
+/// starts only the tickets that the user sees.
+pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, mrs: &MrInfo) -> (Vec<QueueItem>, Vec<QueueItem>) {
     let ap = &b.autopilot;
     let lane = from_lane(b);
     let board = b.id.as_str();
     let mut take: Vec<&BoardTicket> = Vec::new();
     let mut skip = Vec::new();
-    let item = |b: &BoardTicket, reason: String| QueueItem {
+    let item = |b: &BoardTicket, reason: String, markable: bool| QueueItem {
         key: b.ticket.key.clone(),
         summary: b.ticket.summary.clone(),
         priority: b.ticket.priority.clone(),
         reason,
+        marked: mrs.ready.contains(&engine::hold_key(board, &b.ticket.key)),
+        markable,
     };
-    for b in tickets.iter().filter(|t| t.board == board && t.column == lane) {
+    let filter = &b.filter;
+    for b in tickets.iter().filter(|t| t.board == board && t.column == lane && shown(&t.ticket, filter, mrs)) {
+        let marked = mrs.ready.contains(&engine::hold_key(board, &b.ticket.key));
+        let mut markable = false;
         let reason = if runs.contains_key(&b.ticket.key) {
             Some("It had an agent run".to_string())
-        } else if let Some(r) = rule_block(&b.ticket, ap) {
+        } else if let Some(r) = never_block(&b.ticket, ap) {
+            Some(r)
+        } else if let Some(r) = only_block(&b.ticket, ap).filter(|_| !marked) {
+            markable = true;
             Some(r)
         } else {
             not_started(board, &b.ticket.key).map(|e| format!("Could not start: {e}"))
         };
         match reason {
-            Some(r) => skip.push(item(b, r)),
+            Some(r) => skip.push(item(b, r, markable)),
             None => take.push(b),
         }
     }
@@ -305,7 +470,36 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -
             priority_rank(&a.ticket.priority).cmp(&priority_rank(&b.ticket.priority)).then(by_age)
         }
     });
-    (take.into_iter().map(|b| item(b, String::new())).collect(), skip)
+    (take.into_iter().map(|b| item(b, String::new(), false)).collect(), skip)
+}
+
+/// The tickets of the board in Autopilot's line, the marked tickets, and the
+/// skipped tickets of the lane that a mark lets in.
+fn ap_tickets(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, mrs: &MrInfo, next: &[QueueItem], skipped: &[QueueItem]) -> BTreeMap<String, ApTicket> {
+    let mut out: BTreeMap<String, ApTicket> = next
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (q.key.clone(), ApTicket { place: i as u32 + 1, marked: q.marked, ..Default::default() }))
+        .collect();
+    for q in skipped.iter().filter(|q| q.marked || q.markable) {
+        out.insert(q.key.clone(), ApTicket { place: 0, marked: q.marked, markable: q.markable, reason: q.reason.clone() });
+    }
+    // Marked tickets that are not in the lane, or that the filters hide.
+    let lane = from_lane(b);
+    for t in tickets.iter().filter(|t| t.board == b.id && !runs.contains_key(&t.ticket.key)) {
+        if out.contains_key(&t.ticket.key) || !mrs.ready.contains(&engine::hold_key(&b.id, &t.ticket.key)) {
+            continue;
+        }
+        let reason = if let Some(r) = never_block(&t.ticket, &b.autopilot) {
+            r
+        } else if t.column != lane {
+            format!("Starts when it is in {}", b.lane(&lane).map(|l| l.name.as_str()).unwrap_or("the Autopilot lane"))
+        } else {
+            "Hidden by the filters".to_string()
+        };
+        out.insert(t.ticket.key.clone(), ApTicket { place: 0, marked: true, markable: false, reason });
+    }
+    out
 }
 
 // ---------------------------------------------------------------- budget
@@ -345,7 +539,7 @@ async fn count_spent(sh: &S) {
 #[serde(rename_all = "camelCase", default)]
 pub struct LogEntry {
     pub at: String,
-    /// start | retry | move | fix | stop | answer | ask | merge | error | pause
+    /// start | retry | move | fix | stop | answer | ask | merge | error | pause | mark
     pub kind: String,
     /// The board id. Empty: the board of the ticket's run.
     pub board: String,
@@ -443,6 +637,10 @@ pub async fn tick(sh: &S) {
 
 async fn pass(sh: &S) {
     let cfg = sh.config();
+    // Also while Autopilot is off or paused: a ticket that the user started
+    // keeps no mark, so "Forget this run" does not put it back in the line.
+    let with_runs: BTreeSet<String> = sh.runs.lock().unwrap().keys().cloned().collect();
+    drop_used_marks(&with_runs);
     merges(sh, &cfg).await;
     if !cfg.boards.iter().any(|b| b.autopilot.active()) {
         return;
@@ -506,7 +704,8 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
     if !ap.pick_up {
         return;
     }
-    let (next, _) = queue(b, &snap.tickets, &snap.runs);
+    let ready = ready_marks();
+    let (next, _) = queue(b, &snap.tickets, &snap.runs, &MrInfo { mrs: &snap.mrs, unknown: &snap.mr_unknown, ready: &ready });
     for q in next {
         if gate(&ap, t3, *working, spent_today(), now) != Gate::Open {
             break;
@@ -1007,7 +1206,7 @@ mod tests {
             t("A-4", "Highest", "2026-01-01", &[]),
             t("A-5", "Highest", "2026-01-01", &["agent-ok", "no-agent"]),
         ];
-        let (next, skip) = queue(&c, &tickets, &BTreeMap::new());
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &no_mrs());
         let keys: Vec<&str> = next.iter().map(|q| q.key.as_str()).collect();
         assert_eq!(keys, ["A-3", "A-2", "A-1"]);
         assert_eq!(skip.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-4", "A-5"]);
@@ -1016,8 +1215,85 @@ mod tests {
 
         let mut c2 = cfg();
         c2.autopilot.order = "oldest".into();
-        let (next, _) = queue(&c2, &tickets, &BTreeMap::new());
+        let (next, _) = queue(&c2, &tickets, &BTreeMap::new(), &no_mrs());
         assert_eq!(next[0].key, "A-1");
+    }
+
+    /// Why a ticket does not pass the rules, with no mark. None: it passes.
+    fn rule_block(t: &Ticket, ap: &Autopilot) -> Option<String> {
+        never_block(t, ap).or_else(|| only_block(t, ap))
+    }
+
+    fn no_mrs() -> MrInfo<'static> {
+        static NONE: BTreeMap<String, MergeRequest> = BTreeMap::new();
+        static NO_MARKS: BTreeSet<String> = BTreeSet::new();
+        MrInfo { mrs: &NONE, unknown: &[], ready: &NO_MARKS }
+    }
+
+    #[test]
+    fn a_marked_ticket_passes_the_only_rules() {
+        let c = cfg();
+        let mut never = t("A-3", "Low", "2026-01-01", &["no-agent"]);
+        never.column = "todo".into();
+        let mut elsewhere = t("A-4", "Low", "2026-01-01", &[]);
+        elsewhere.column = "inProgress".into();
+        let tickets = vec![t("A-1", "Low", "2026-01-01", &["agent-ok"]), t("A-2", "High", "2026-01-02", &[]), never, elsewhere];
+        // No marks: A-2 has no label agent-ok, and a mark would let it in.
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &no_mrs());
+        assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-1"]);
+        assert!(skip.iter().find(|q| q.key == "A-2").unwrap().markable);
+        assert!(!skip.iter().find(|q| q.key == "A-3").unwrap().markable, "a Never rule: a mark does not help");
+
+        let board = crate::config::FIRST_BOARD;
+        let marks: BTreeSet<String> = ["A-2", "A-3", "A-4"].iter().map(|k| engine::hold_key(board, k)).collect();
+        let m = MrInfo { ready: &marks, ..no_mrs() };
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &m);
+        assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-2", "A-1"]);
+        assert!(next[0].marked);
+        assert_eq!(skip.iter().find(|q| q.key == "A-3").unwrap().reason, "Label: no-agent");
+
+        let all = ap_tickets(&c, &tickets, &BTreeMap::new(), &m, &next, &skip);
+        assert_eq!(all["A-2"].place, 1);
+        assert_eq!(all["A-1"].place, 2);
+        assert!(all["A-3"].marked && all["A-3"].reason == "Label: no-agent");
+        assert!(all["A-4"].reason.starts_with("Starts when it is in "), "{}", all["A-4"].reason);
+
+        // A mark on another board does not count here.
+        let other: BTreeSet<String> = [engine::hold_key("other", "A-2")].into();
+        let (next, _) = queue(&c, &tickets, &BTreeMap::new(), &MrInfo { ready: &other, ..no_mrs() });
+        assert_eq!(next.len(), 1);
+    }
+
+    #[test]
+    fn a_ticket_the_filters_hide_is_not_taken() {
+        let mut c = cfg();
+        let mut bug = t("A-2", "Highest", "2026-01-01", &["agent-ok"]);
+        bug.ticket.issue_type = "Bug".into();
+        let tickets = vec![t("A-1", "Low", "2026-01-01", &["agent-ok"]), bug];
+        c.filter.types = vec!["Task".into()];
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &no_mrs());
+        assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-1"]);
+        assert!(skip.is_empty(), "a hidden ticket is not in the skipped list");
+
+        // The merge request filter: a ticket with no merge request (searched) is "none".
+        c.filter.types.clear();
+        c.filter.mrs = vec!["open".into()];
+        assert!(queue(&c, &tickets, &BTreeMap::new(), &no_mrs()).0.is_empty());
+        c.filter.mrs = vec!["none".into()];
+        assert_eq!(queue(&c, &tickets, &BTreeMap::new(), &no_mrs()).0.len(), 2);
+        let unknown = vec!["A-1".to_string()];
+        let m = MrInfo { unknown: &unknown, ..no_mrs() };
+        assert_eq!(queue(&c, &tickets, &BTreeMap::new(), &m).0.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-2"]);
+
+        // Created: a Jira time, older than the filter's days.
+        c.filter.mrs.clear();
+        c.filter.created_days = 7;
+        let mut new = t("A-3", "Low", "", &["agent-ok"]);
+        new.ticket.created = (chrono::Utc::now() - chrono::Duration::days(1)).format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string();
+        let mut old = t("A-4", "Low", "", &["agent-ok"]);
+        old.ticket.created = "2025-01-02T10:00:00.000+0000".into();
+        let (next, _) = queue(&c, &[new, old], &BTreeMap::new(), &no_mrs());
+        assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-3"]);
     }
 
     #[test]
@@ -1026,7 +1302,7 @@ mod tests {
         let tickets = vec![t("A-1", "High", "2026-01-01", &["agent-ok"])];
         let mut runs = BTreeMap::new();
         runs.insert("A-1".to_string(), Run { key: "A-1".into(), phase: Phase::Passed, ..Default::default() });
-        let (next, skip) = queue(&c, &tickets, &runs);
+        let (next, skip) = queue(&c, &tickets, &runs, &no_mrs());
         assert!(next.is_empty());
         assert_eq!(skip[0].reason, "It had an agent run");
     }
