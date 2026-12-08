@@ -24,6 +24,7 @@ function apApplyPreset(cfg, name) {
   const ap = cfg.autopilot;
   ap.preset = name;
   ap.pickUp = p.pickUp;
+  if (ap.pickUp) apEnsureLane(cfg);
   ap.retries = p.retries;
   ap.fixPipeline = p.fixPipeline;
   ap.fixConflicts = p.fixConflicts;
@@ -32,6 +33,28 @@ function apApplyPreset(cfg, name) {
     ap.qaFailLane = cfg.lanes.some((l) => l.id === ap.qaFailLane) ? ap.qaFailLane : apGuessLane(cfg);
     ap.qaFail = ap.qaFailLane ? "lane" : "stop";
   } else ap.qaFail = "stop";
+}
+
+/** The `fromLane` option that adds a new "Up next" lane. */
+const AP_NEW_LANE = "+new";
+
+/**
+ * Gives board `b` (the settings copy) a lane for Autopilot: the chosen lane
+ * when Jira never fills it, else the first such lane, else a new empty
+ * "Up next" lane before the agent's lane. `fresh`: always a new lane.
+ */
+function apEnsureLane(b, fresh = false) {
+  const ap = b.autopilot;
+  if (!fresh && apLaneOk(b, ap.fromLane)) return;
+  const have = !fresh && b.lanes.find((l) => apLaneOk(b, l.id));
+  if (have) return void (ap.fromLane = have.id);
+  let id = "upNext";
+  let n = 1;
+  while (b.lanes.some((l) => l.id === id)) id = `upNext-${++n}`;
+  const agent = agentLaneOf(b);
+  const at = agent ? b.lanes.findIndex((l) => l.id === agent) : Math.min(1, b.lanes.length);
+  b.lanes.splice(at, 0, { id, name: n > 1 ? `Up next ${n}` : "Up next", statuses: [], viewOnly: [], dropStatus: "", label: "", actions: [] });
+  ap.fromLane = id;
 }
 
 /** The differences from the chosen preset, in words. */
@@ -51,7 +74,7 @@ function apChanges(cfg) {
 
 // ------------------------------------------------------------ top bar
 
-const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"], answer: ["run", "message"], ask: ["wait", "help"], merge: ["pass", "gitMerge"], mark: ["run", "pilot"] };
+const AP_LOG_ICON = { start: ["run", "play"], retry: ["", "refresh"], move: ["wait", "arrowRight"], error: ["fail", "alert"], pause: ["", "pause"], fix: ["run", "gitMerge"], stop: ["wait", "alert"], answer: ["run", "message"], ask: ["wait", "help"], merge: ["pass", "gitMerge"] };
 
 function apPillHtml(st, ap) {
   const agents = `<span class="dim">· ${st.working} of ${st.maxAgents} agent${st.maxAgents === 1 ? "" : "s"}</span>`;
@@ -121,21 +144,18 @@ function apDrawPanel() {
   const pct = st.budget > 0 && st.spent != null ? Math.min(100, (st.spent / st.budget) * 100) : null;
   const preset = `${AP_PRESETS[ap.preset]?.title || "Assist"}${apChanges(curBoard()).length ? " · changed" : ""}`;
 
-  const row = (n, x) =>
+  const q = (n, x) =>
     `<button type="button" class="ap-qr ${x.reason ? "skip" : ""}" data-ap-open="${esc(x.key)}" title="${esc(x.reason || x.summary)}"><span class="n">${n}</span><span class="k">${esc(x.key)}</span><span class="t">${esc(
       x.summary
-    )}</span>${x.marked && !x.reason ? `<span class="sub ready" title="Ready for Autopilot">${ic("pilot")}Ready</span>` : `<span class="sub">${esc(x.reason ? x.reason : x.priority)}</span>`}</button>`;
-  // Only the "Only tickets with" rules stop it: a mark lets Autopilot take it.
-  const q = (n, x) =>
-    x.markable
-      ? `<div class="ap-qrow">${row(n, x)}<button type="button" class="btn outline xs ap-mk" data-ap-ready="${esc(x.key)}" title="Ready for Autopilot: Autopilot starts it when an agent slot is free">${ic("pilot")}Ready</button></div>`
-      : row(n, x);
+    )}</span><span class="sub">${esc(x.reason ? x.reason : x.priority)}</span></button>`;
   // Autopilot starts only the tickets that the board filters show.
   const hidden = st.hidden
     ? `<p class="help ap-hidden">${ic("filter")}${st.hidden === 1 ? "1 ticket" : `${st.hidden} tickets`} in this lane ${st.hidden === 1 ? "is" : "are"} hidden by the filters. Autopilot does not start ${st.hidden === 1 ? "it" : "them"}.</p>`
     : "";
-  const next = ap.pickUp
-    ? `<section><div class="ap-lbl">Next in ${esc(laneName(ap.fromLane) || "the first lane")}</div><div class="ap-q">${
+  const next = st.noLane
+    ? `<section><div class="ap-lbl">Up next</div><p class="help" style="margin:0">Autopilot needs an Up next lane: a lane that no Jira status fills. Choose a From lane in Settings → Autopilot. One choice is a new Up next lane.</p></section>`
+    : ap.pickUp
+    ? `<section><div class="ap-lbl">${esc(laneName(ap.fromLane))}</div><div class="ap-q">${
         st.next.length || st.skipped.length
           ? st.next.map((x, i) => q(i + 1, x)).join("") + st.skipped.slice(0, 3).map((x) => q("", x)).join("")
           : `<p class="help" style="margin:0">${st.hidden ? "No ticket that the filters show waits in this lane." : "No ticket waits in this lane."}</p>`
@@ -199,11 +219,6 @@ document.addEventListener("click", (e) => {
     apClose();
     return openAutopilotLog();
   }
-  const mk = e.target.closest("[data-ap-ready]");
-  if (mk) {
-    const key = mk.dataset.apReady;
-    return act(() => invoke("autopilot_ready", { key, ready: true }), { ok: `${key} is ready for Autopilot`, err: "Could not change the mark", btn: mk });
-  }
   const open = e.target.closest("[data-ap-open]");
   if (open) {
     apClose();
@@ -255,27 +270,6 @@ async function openAutopilotLog() {
 
 // ------------------------------------------------------------ Settings → Autopilot
 
-const AP_FIELDS = [
-  ["label", "Label"],
-  ["type", "Type"],
-  ["priority", "Priority"],
-  ["component", "Component"],
-  ["project", "Project"],
-];
-
-/** The values the board's tickets have for a rule field: the suggestions. */
-function apKnownValues(field) {
-  const vals = new Set();
-  for (const t of boardTickets()) {
-    if (field === "label") (t.labels || []).forEach((v) => vals.add(v));
-    else if (field === "component") (t.components || []).forEach((v) => vals.add(v));
-    else if (field === "type") t.issueType && vals.add(t.issueType);
-    else if (field === "priority") t.priority && vals.add(t.priority);
-    else if (field === "project") t.projectKey && vals.add(t.projectKey);
-  }
-  return [...vals].sort();
-}
-
 /**
  * Settings → Autopilot for board `b`. `cfg` is the settings dialog's copy
  * and `b` is a board in it: Save keeps them.
@@ -284,7 +278,6 @@ function apKnownValues(field) {
 function showAutopilotPage(main, cfg, b, changed) {
   b.autopilot ||= {};
   const ap = b.autopilot;
-  const adding = { only: null, never: null }; // field of the open "Add a rule" form
 
   const sw = (key, on, label) => `<input type="checkbox" class="switch" data-apk="${key}" aria-label="${esc(label)}" ${on ? "checked" : ""}>`;
   const row = (title, help, ctl, cls = "") => `<div class="ap-row ${cls}"><div><b>${title}</b>${help ? `<p class="help">${help}</p>` : ""}</div><div class="ap-ctl">${ctl}</div></div>`;
@@ -308,25 +301,6 @@ function showAutopilotPage(main, cfg, b, changed) {
     `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:86px">${times()
       .map((t) => `<option ${t === v ? "selected" : ""}>${t}</option>`)
       .join("")}</select>`;
-  const rules = (kind) => {
-    const list = ap[kind] || [];
-    const chips = list
-      .map(
-        (r, i) =>
-          `<span class="ap-chip">${ic("tag")}${esc(AP_FIELDS.find((f) => f[0] === r.field)?.[1] || r.field)}: ${esc(r.value)}<button type="button" class="btn ghost-muted xs" data-rule-del="${kind}" data-i="${i}" aria-label="Remove the rule ${esc(
-            r.value
-          )}">${ic("x")}</button></span>`
-      )
-      .join("");
-    const f = adding[kind];
-    const add = f
-      ? `<span class="ap-rule-form"><select class="input" data-rule-field="${kind}" aria-label="Field">${optionsHtml(AP_FIELDS, f)}</select><input class="input" data-rule-value="${kind}" list="ap-vals-${kind}" placeholder="Value" aria-label="Value" spellcheck="false"><datalist id="ap-vals-${kind}">${apKnownValues(f)
-          .map((v) => `<option value="${esc(v)}">`)
-          .join("")}</datalist><button type="button" class="btn outline xs" data-rule-ok="${kind}">Add</button><button type="button" class="btn ghost-muted xs" data-rule-cancel="${kind}" aria-label="Cancel">${ic("x")}</button></span>`
-      : `<button type="button" class="ap-chip add" data-rule-add="${kind}">${ic("plus")}Add a rule</button>`;
-    return `<div class="ap-chips">${chips}${add}</div>`;
-  };
-
   const draw = () => {
     const changes = apChanges(b);
     const presetName = AP_PRESETS[ap.preset]?.title || "Assist";
@@ -348,9 +322,19 @@ function showAutopilotPage(main, cfg, b, changed) {
           ${row("Start tickets without me", "When an agent slot is free, Autopilot starts the next ticket. It skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work.", sw("pickUp", ap.pickUp, "Start tickets without me"))}
           ${
             ap.pickUp
-              ? `${row("From lane", "", laneSel("fromLane", ap.fromLane || b.lanes[0]?.id, "From lane"), "sub")}
-                 ${row("Only tickets with", "Rules of one field are alternatives. Rules of different fields must all match.", rules("only"), "sub")}
-                 ${row("Never tickets with", "", rules("never"), "sub")}
+              ? `${row(
+                  "From lane",
+                  "Cards get into this lane only when you drag them there: Jira never fills it. A lane with no Jira status, that is not the first, the agent's or the last lane.",
+                  `<select class="input" data-apk="fromLane" aria-label="From lane" style="width:170px">${optionsHtml(
+                    [
+                      ...(apLaneOk(b, ap.fromLane) ? [] : [["", "Choose a lane"]]),
+                      ...b.lanes.filter((l) => apLaneOk(b, l.id)).map((l) => [l.id, esc(l.name)]),
+                      [AP_NEW_LANE, "New lane: Up next"],
+                    ],
+                    ap.fromLane
+                  )}</select>`,
+                  "sub"
+                )}
                  ${row("Order", "", `<select class="input" data-apk="order" aria-label="Order" style="width:190px"><option value="priority" ${ap.order !== "oldest" ? "selected" : ""}>Priority, then oldest</option><option value="oldest" ${ap.order === "oldest" ? "selected" : ""}>Oldest first</option></select>`, "sub")}
                  ${row("Agent", `${agentText}. Change it on the Agents page.`, `<button type="button" class="btn ghost sm" data-goto="agents">${ic("bot")}Agents</button>`, "sub")}`
               : ""
@@ -428,23 +412,10 @@ function showAutopilotPage(main, cfg, b, changed) {
       const k = el.dataset.apk;
       let v = el.type === "checkbox" ? el.checked : el.value;
       if (el.type === "number") v = Math.max(Number(el.min) || 0, Math.min(Number(el.max) || 1e9, Number(el.value) || 0));
-      if (k === "pickUp" && v && !ap.fromLane) ap.fromLane = b.lanes[0]?.id || "";
       set(k, v);
+      if ((k === "pickUp" && v) || (k === "fromLane" && v === AP_NEW_LANE)) apEnsureLane(b, k === "fromLane");
       if (el.type !== "number") draw();
-    } else if (el.dataset.ruleField) {
-      adding[el.dataset.ruleField] = el.value;
-      draw();
-      main.querySelector(`[data-rule-value="${el.dataset.ruleField}"]`)?.focus();
     }
-  };
-  const addRule = (kind) => {
-    const input = main.querySelector(`[data-rule-value="${kind}"]`);
-    const value = input?.value.trim();
-    if (!value) return input?.focus();
-    ap[kind] = [...(ap[kind] || []), { field: adding[kind], value }];
-    adding[kind] = null;
-    changed();
-    draw();
   };
   main.onclick = (e) => {
     const p = e.target.closest("[data-preset]");
@@ -459,34 +430,8 @@ function showAutopilotPage(main, cfg, b, changed) {
       if (sg.dataset.apseg === "qaFail" && sg.dataset.v === "lane" && !b.lanes.some((l) => l.id === ap.qaFailLane)) ap.qaFailLane = apGuessLane(b) || "";
       return draw();
     }
-    const add = e.target.closest("[data-rule-add]");
-    if (add) {
-      adding[add.dataset.ruleAdd] = "label";
-      draw();
-      return main.querySelector(`[data-rule-value="${add.dataset.ruleAdd}"]`)?.focus();
-    }
-    const ok = e.target.closest("[data-rule-ok]");
-    if (ok) return addRule(ok.dataset.ruleOk);
-    const cancel = e.target.closest("[data-rule-cancel]");
-    if (cancel) {
-      adding[cancel.dataset.ruleCancel] = null;
-      return draw();
-    }
-    const del = e.target.closest("[data-rule-del]");
-    if (del) {
-      ap[del.dataset.ruleDel].splice(Number(del.dataset.i), 1);
-      changed();
-      return draw();
-    }
     const go = e.target.closest("[data-goto]");
     if (go) $(`#s-side [data-tab="${go.dataset.goto}"]`)?.click();
-  };
-  main.onkeydown = (e) => {
-    const v = e.target.closest("[data-rule-value]");
-    if (v && e.key === "Enter") {
-      e.preventDefault();
-      addRule(v.dataset.ruleValue);
-    }
   };
   draw();
 }

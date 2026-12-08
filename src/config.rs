@@ -888,6 +888,34 @@ impl Board {
             .map_or(String::new(), |l| l.id.clone())
     }
 
+    /// True when Jira never fills the lane: it has no status, no drop status
+    /// and no label, and it is not a lane where tickets go by their Jira
+    /// category (the first, the work and the done lane, see
+    /// `engine::category_lane`). Only the user (or a step) puts cards in it.
+    /// Autopilot takes its tickets from such a lane.
+    pub fn board_only(&self, id: &str) -> bool {
+        self.lane(id).is_some_and(|l| l.statuses.is_empty() && l.drop_status.is_empty() && l.label.is_empty())
+            && id != self.first_lane()
+            && id != self.work_lane()
+            && id != self.done_lane()
+    }
+
+    /// The id of the `n`th "Up next" lane: `upNext`, `upNext-2`, ...
+    fn up_next_id(n: u32) -> String {
+        if n == 1 { "upNext".into() } else { format!("upNext-{n}") }
+    }
+
+    /// Adds an empty board-only "Up next" lane before the agent's lane (after
+    /// the first lane when no lane starts the agent). Returns its id.
+    pub fn add_up_next(&mut self) -> String {
+        let n = (1..).find(|&n| self.lane(&Self::up_next_id(n)).is_none()).unwrap();
+        let id = Self::up_next_id(n);
+        let agent = self.agent_lane();
+        let at = self.lanes.iter().position(|l| l.id == agent).unwrap_or(1).min(self.lanes.len());
+        self.lanes.insert(at, Lane { id: id.clone(), name: if n == 1 { "Up next".into() } else { format!("Up next {n}") }, ..Default::default() });
+        id
+    }
+
     /// The first lane, where new cards go.
     pub fn first_lane(&self) -> String {
         self.lanes.first().map(|l| l.id.clone()).unwrap_or_default()
@@ -985,6 +1013,12 @@ impl Board {
                 l.actions.push(LaneStep { action: step::MERGE.into(), ..Default::default() });
             }
         }
+        // Autopilot's old ticket rules: a board that picked up tickets gets an
+        // empty "Up next" lane before the agent's lane, so nothing starts until
+        // the user drags a card there.
+        if self.autopilot.old_rules.take().is_some() && self.autopilot.pick_up && !self.board_only(&self.autopilot.from_lane) {
+            self.autopilot.from_lane = self.add_up_next();
+        }
         self.jql = self.jql.trim().to_string();
         self.name = self.name.trim().to_string();
         if self.name.is_empty() {
@@ -1061,12 +1095,15 @@ pub struct Autopilot {
     pub paused: bool,
     /// Start tickets without the user.
     pub pick_up: bool,
-    /// The lane the tickets come from. Empty: the first lane.
+    /// The lane the tickets come from: a board-only lane (see
+    /// `Lane::board_only`), so only the user puts cards in it. Empty, or a
+    /// lane that Jira fills: Autopilot starts nothing.
     pub from_lane: String,
-    /// A ticket must match these rules: one value of each field.
-    pub only: Vec<ApRule>,
-    /// A ticket that matches one of these rules is never taken.
-    pub never: Vec<ApRule>,
+    /// The ticket rules before the "Up next" lane ("Only tickets with"): read
+    /// once, never written. `Board::normalize` gives a board that picked up
+    /// tickets an "Up next" lane.
+    #[serde(skip_serializing, rename = "only")]
+    pub old_rules: Option<serde_json::Value>,
     /// priority (then oldest) | oldest
     pub order: String,
     /// When QA fails the last round: stop (wait in the lane) | lane (move it).
@@ -1102,8 +1139,7 @@ impl Default for Autopilot {
             paused: false,
             pick_up: false,
             from_lane: String::new(),
-            only: vec![ApRule { field: "label".into(), value: "agent-ok".into() }],
-            never: vec![ApRule { field: "label".into(), value: "no-agent".into() }],
+            old_rules: None,
             order: "priority".into(),
             qa_fail: "stop".into(),
             qa_fail_lane: String::new(),
@@ -1131,14 +1167,6 @@ impl Autopilot {
             || self.fix_conflicts
             || self.questions == "standin"
     }
-}
-
-/// A rule on a ticket field: label, type, priority, component or project.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ApRule {
-    pub field: String,
-    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

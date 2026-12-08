@@ -628,8 +628,7 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let ready = crate::autopilot::ready_marks();
-        let info = crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown, ready: &ready };
+        let info = crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown };
         let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &info, t3_online))).collect();
         Snapshot {
             load_problems: crate::store::problems(),
@@ -1374,11 +1373,15 @@ async fn place_as(sh: &S, board: &str, key: &str, target: &str, jira: bool) -> R
         sh.emit();
         return Ok(Moved { text: String::new(), problem: None });
     }
-    if !jira {
+    // Autopilot's lane ("Up next") has no Jira status: Jira does not change,
+    // and the card shows no warning for it. (A move to another board-only
+    // lane still asks Jira: it removes the label of the lane it leaves.)
+    let up_next = target == b.autopilot.from_lane && b.board_only(target);
+    if !jira || up_next {
         match sh.ticket(key) {
             Some(t) if lane_for(&t, &b) == target => sh.set_hold(&b.id, key, None),
             Some(t) => {
-                let fits = status_fits(&b, target, &t.status, &t.status_category);
+                let fits = up_next || status_fits(&b, target, &t.status, &t.status_category);
                 sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status, fits, board_only: true, ..Default::default() }));
             }
             None => {}
