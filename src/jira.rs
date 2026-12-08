@@ -709,13 +709,16 @@ fn attachment_ids(html: &Value) -> Vec<String> {
 }
 
 /// Adds the board filter's server-side conditions to the board JQL:
-/// `(<where>) AND updated >= -30d AND sprint in openSprints() ORDER BY …`.
-pub fn filtered_jql(jql: &str, updated_days: u32, sprint: bool) -> String {
+/// `(<where>) AND updated >= -30d AND created >= -7d AND sprint in openSprints() ORDER BY …`.
+pub fn filtered_jql(jql: &str, f: &crate::config::BoardFilter) -> String {
     let mut extra = Vec::new();
-    if updated_days > 0 {
-        extra.push(format!("updated >= -{updated_days}d"));
+    if f.updated_days > 0 {
+        extra.push(format!("updated >= -{}d", f.updated_days));
     }
-    if sprint {
+    if f.created_days > 0 {
+        extra.push(format!("created >= -{}d", f.created_days));
+    }
+    if f.sprint {
         extra.push("sprint in openSprints()".to_string());
     }
     if extra.is_empty() {
@@ -1129,14 +1132,19 @@ mod tests {
     #[test]
     fn filter_jql() {
         let base = "assignee = currentUser() AND (statusCategory != Done OR updated >= -14d) ORDER BY priority DESC";
-        assert_eq!(filtered_jql(base, 0, false), base);
+        let f = |updated_days, created_days, sprint| crate::config::BoardFilter { updated_days, created_days, sprint, ..Default::default() };
+        assert_eq!(filtered_jql(base, &f(0, 0, false)), base);
         assert_eq!(
-            filtered_jql(base, 30, true),
+            filtered_jql(base, &f(30, 0, true)),
             "(assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)) AND updated >= -30d AND sprint in openSprints() ORDER BY priority DESC"
         );
         assert_eq!(
-            filtered_jql("project = A", 7, false),
+            filtered_jql("project = A", &f(7, 0, false)),
             "(project = A) AND updated >= -7d"
+        );
+        assert_eq!(
+            filtered_jql("project = A", &f(0, 90, false)),
+            "(project = A) AND created >= -90d"
         );
     }
 

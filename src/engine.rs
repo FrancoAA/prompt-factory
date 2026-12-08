@@ -611,14 +611,13 @@ impl Shared {
         let live = self.live.lock().unwrap().clone();
         let mut runs = self.runs.lock().unwrap().clone();
         let holds = self.holds.lock().unwrap().clone();
-        let local: Vec<(String, Ticket)> = self
-            .tasks
-            .lock()
-            .unwrap()
-            .tasks
-            .iter()
-            .map(|t| (cfg.board(&t.board).id.clone(), crate::tasks::ticket_of(t, &cfg)))
-            .collect();
+        let (local, card_mrs): (Vec<(String, Ticket)>, BTreeMap<String, MergeRequest>) = {
+            let store = self.tasks.lock().unwrap();
+            let local = store.tasks.iter().map(|t| (cfg.board(&t.board).id.clone(), crate::tasks::ticket_of(t, &cfg))).collect();
+            // A GitLab card keeps its merge request: the board shows it before the first GitLab sync too.
+            let mrs = store.tasks.iter().filter_map(|t| t.mr.clone().map(|m| (t.key.clone(), m))).collect();
+            (local, mrs)
+        };
         let jira_tickets = self.tickets.lock().unwrap().clone();
         let board_keys = self.board_keys.lock().unwrap().clone();
         let mut tickets: Vec<BoardTicket> = Vec::new();
@@ -648,8 +647,8 @@ impl Shared {
                 .iter()
                 .filter_map(|t| {
                     let key = &t.ticket.key;
-                    pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found.get(key).and_then(|f| f.mr.as_ref()))
-                        .map(|m| (key.clone(), m.clone()))
+                    let found = found.get(key).and_then(|f| f.mr.as_ref()).or_else(|| card_mrs.get(key));
+                    pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found).map(|m| (key.clone(), m.clone()))
                 })
                 .collect();
             let unknown = tickets
@@ -1112,7 +1111,7 @@ pub async fn set_filter(sh: &S, board: &str, f: BoardFilter) -> Result<()> {
     let reload = {
         let mut cfg = sh.config.lock().unwrap();
         let b = cfg.board_mut(board).ok_or_else(|| anyhow!("There is no board \"{board}\"."))?;
-        let reload = b.filter.updated_days != f.updated_days || b.filter.sprint != f.sprint;
+        let reload = b.filter.updated_days != f.updated_days || b.filter.created_days != f.created_days || b.filter.sprint != f.sprint;
         b.filter = f;
         cfg.save()?;
         reload
@@ -1216,7 +1215,7 @@ pub async fn sync(sh: &S) -> Result<()> {
     let mut errors: Vec<(String, anyhow::Error)> = Vec::new();
     let mut not_searched: Vec<String> = Vec::new();
     for b in cfg.boards.iter().filter(|b| !b.jql.is_empty()) {
-        let jql = crate::jira::filtered_jql(&b.jql, b.filter.updated_days, b.filter.sprint);
+        let jql = crate::jira::filtered_jql(&b.jql, &b.filter);
         crate::debug::log("sync", &format!("Jira sync of board {} started. JQL: {jql}", b.id));
         let found = match jira.search(&jql).await {
             Ok(list) => list,
