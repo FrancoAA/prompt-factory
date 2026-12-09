@@ -1,133 +1,87 @@
-//! Settle on Done: when a ticket is done (its Jira status is in the Done
-//! category; for a local task, the board's done lane), Prompt Factory settles
-//! the ticket's agent threads in T3 Code, like Settle in T3 Code's sidebar.
-//! The threads of a ticket are the T3 threads whose title starts with
-//! "<KEY> · ", as for the stats. A thread that is settled or archived, a
-//! thread that someone un-settled, and a thread that is busy or waits for an
-//! approval stay as they are. Settings → Agents turns it off.
+//! Settle by hand: **Settle agent threads** in the ticket panel's ⋯ menu
+//! settles the ticket's agent threads in T3 Code, as Settle does in T3 Code's
+//! sidebar. The threads of a ticket are the T3 threads whose title starts
+//! with "<KEY> · ", as for the stats. A thread that is settled or archived,
+//! and a thread that is busy or waits for an approval, stays as it is.
 
 use crate::engine::S;
-use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use anyhow::{Context, Result, bail};
+use std::time::Duration;
 
-/// One sweep at a time.
-static RUNNING: AtomicBool = AtomicBool::new(false);
-/// Threads whose settle failed: not tried again until the app starts again.
-static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-/// When the MCP session could not open: wait 30 minutes before the next try.
-static NO_SESSION: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// Starts a sweep in the background, unless one runs.
-pub fn spawn_sweep(sh: &S) {
-    if !sh.config().agents.settle_done || !sh.t3.server_running() {
-        return;
+/// Settles the ticket's threads. Returns the text for the toast.
+pub async fn settle_ticket(sh: &S, key: &str) -> Result<String> {
+    if !sh.t3.server_running() {
+        bail!("T3 Code is not running. Open T3 Code, then try again.");
     }
-    if NO_SESSION.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(30 * 60)) {
-        return;
+    let threads = open_threads(sh, key)?;
+    if threads.is_empty() {
+        return Ok(format!("{key} has no active agent threads in T3 Code."));
     }
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let sh = sh.clone();
-    tauri::async_runtime::spawn(async move {
-        sweep(&sh).await;
-        RUNNING.store(false, Ordering::SeqCst);
-    });
-}
-
-async fn sweep(sh: &S) {
-    let keys = done_keys(sh);
-    if keys.is_empty() {
-        return;
-    }
-    let threads = match open_threads(sh, &keys) {
-        Ok(t) => t,
-        Err(e) => return crate::debug::error("settle", &format!("Could not read T3 Code's threads: {e:#}")),
-    };
-    let failed = FAILED.lock().unwrap().clone();
+    // The database does not say if an agent works in the thread now.
     let mut todo = Vec::new();
-    for (key, id, title) in threads.into_iter().filter(|(_, id, _)| !failed.contains(id)) {
-        // The database does not say if an agent works in the thread now.
+    let mut busy = 0;
+    for (id, title) in threads {
         match sh.t3.thread_show(&id).await {
-            Ok(s) if s.is_busy() || s.pending_requests > 0 => {}
-            Ok(_) => todo.push((key, id, title)),
-            Err(e) => {
-                FAILED.lock().unwrap().insert(id.clone());
-                crate::debug::error("settle", &format!("{key}: could not read the thread {title:?}: {e}"));
+            Ok(s) if s.is_busy() || s.pending_requests > 0 => busy += 1,
+            _ => todo.push((id, title)),
+        }
+    }
+    let mut settled = 0;
+    let mut errors = Vec::new();
+    if !todo.is_empty() {
+        let mut mcp = sh.t3.mcp().await.context("Could not open an MCP session with T3 Code")?;
+        for (id, title) in todo {
+            match mcp.settle(&id).await {
+                Ok(()) => settled += 1,
+                Err(e) => errors.push(format!("{title}: {e}")),
             }
         }
+        mcp.close().await;
     }
-    if todo.is_empty() {
-        return;
+    crate::debug::log("settle", &format!("{key}: settled {settled} thread(s), {busy} busy, {} failed", errors.len()));
+    if settled == 0 && !errors.is_empty() {
+        bail!("{}", errors.join("\n"));
     }
-    let mut mcp = match sh.t3.mcp().await {
-        Ok(m) => m,
-        Err(e) => {
-            *NO_SESSION.lock().unwrap() = Some(Instant::now());
-            return crate::debug::error("settle", &format!("Could not open an MCP session with T3 Code: {e:#}"));
-        }
-    };
-    // By ticket: (settled, failures).
-    let mut done: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-    for (key, id, title) in todo {
-        let e = done.entry(key.clone()).or_default();
-        match mcp.settle(&id).await {
-            Ok(()) => e.0 += 1,
-            Err(err) => {
-                FAILED.lock().unwrap().insert(id);
-                e.1.push(format!("{title}: {err}"));
-            }
-        }
+    if settled > 0 {
+        sh.event(key, "info", format!("Settled {}", threads_text(settled, "in T3 Code")));
     }
-    mcp.close().await;
-    for (key, (n, errors)) in done {
-        crate::debug::log("settle", &format!("{key}: settled {n} thread(s), {} failed", errors.len()));
-        if n > 0 {
-            sh.event(&key, "info", format!("Settled {n} agent thread{} in T3 Code: the ticket is done", if n == 1 { "" } else { "s" }));
-        }
-        if !errors.is_empty() {
-            let m = errors.len();
-            sh.event_detail(&key, "warn", format!("Could not settle {m} agent thread{} in T3 Code", if m == 1 { "" } else { "s" }), errors.join("\n"));
-        }
+    if !errors.is_empty() {
+        sh.event_detail(key, "warn", format!("Could not settle {}", threads_text(errors.len(), "in T3 Code")), errors.join("\n"));
     }
+    let mut text = if settled > 0 { format!("{key}: settled {}.", threads_text(settled, "")) } else { format!("{key}: nothing settled.") };
+    if busy > 0 {
+        text.push_str(if busy == 1 { " 1 thread stays: an agent works in it." } else { " Some threads stay: agents work in them." });
+    }
+    if !errors.is_empty() {
+        text.push_str(&format!(" Could not settle {}: {}", errors.len(), errors.join("; ")));
+    }
+    Ok(text)
 }
 
-/// The done tickets where no agent or stage works now.
-fn done_keys(sh: &S) -> HashSet<String> {
-    let cfg = sh.config();
-    let mut keys: HashSet<String> = sh.tickets.lock().unwrap().iter().filter(|t| t.status_category == "done").map(|t| t.key.clone()).collect();
-    for t in &sh.tasks.lock().unwrap().tasks {
-        if crate::tasks::ticket_of(t, &cfg).status_category == "done" {
-            keys.insert(t.key.clone());
-        }
-    }
-    let busy: HashSet<String> = sh.action_runs.lock().unwrap().iter().filter(|r| r.state == "running").map(|r| r.key.clone()).collect();
-    keys.retain(|k| !busy.contains(k) && !sh.is_live(k) && !sh.is_settling(k) && sh.get_run(k).is_none_or(|r| r.pending.is_none()));
-    keys
+/// "3 agent threads in T3 Code"
+fn threads_text(n: usize, tail: &str) -> String {
+    let s = format!("{n} agent thread{}", if n == 1 { "" } else { "s" });
+    if tail.is_empty() { s } else { format!("{s} {tail}") }
 }
 
-/// The ticket threads to settle, as (key, thread id, title): not deleted, not
-/// archived, not settled and never un-settled. T3 Code's database, read only.
-fn open_threads(sh: &S, keys: &HashSet<String>) -> Result<Vec<(String, String, String)>> {
+/// The ticket's threads to settle, as (thread id, title): not deleted, not
+/// archived and not settled. T3 Code's database, read only.
+fn open_threads(sh: &S, key: &str) -> Result<Vec<(String, String)>> {
     let db = sh.t3.userdata().join("statev2.sqlite");
     let conn = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| format!("Cannot open {}", db.display()))?;
+        .with_context(|| format!("Cannot open T3 Code's database {}", db.display()))?;
     conn.busy_timeout(Duration::from_secs(3))?;
     let mut stmt = conn.prepare(
         "SELECT thread_id, title FROM orchestration_v2_projection_threads
          WHERE deleted_at IS NULL AND archived_at IS NULL AND title LIKE '% · %'
-           AND json_extract(payload_json, '$.settledAt') IS NULL
-           AND json_extract(payload_json, '$.unsettledAt') IS NULL",
+           AND json_extract(payload_json, '$.settledAt') IS NULL",
     )?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     let mut out = Vec::new();
     for row in rows {
         let (id, title) = row?;
-        if let Some(key) = ticket_key(&title).filter(|k| keys.contains(*k)) {
-            out.push((key.to_string(), id, title));
+        if ticket_key(&title) == Some(key) {
+            out.push((id, title));
         }
     }
     Ok(out)

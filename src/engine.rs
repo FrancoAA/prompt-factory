@@ -834,7 +834,7 @@ impl Shared {
         self.live.lock().unwrap().contains(key)
     }
 
-    pub(crate) fn is_settling(&self, key: &str) -> bool {
+    fn is_settling(&self, key: &str) -> bool {
         self.settling.lock().unwrap().contains(key)
     }
 }
@@ -3685,8 +3685,6 @@ pub fn start_loops(sh: S) {
                 crate::sources::sync(&sh1).await;
                 refresh_mrs(&sh1).await;
                 discover_mrs(&sh1).await;
-                // The agent threads of done tickets, in the background.
-                crate::settle::spawn_sweep(&sh1);
             }
             // Jira every 60 s.
             if tick.is_multiple_of(10) && sh1.jira.lock().unwrap().is_some() {
