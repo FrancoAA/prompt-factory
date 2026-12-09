@@ -2725,7 +2725,6 @@ function renderDrawer() {
   const menuHtml = menu
     .map((m, i) => {
       if (m.head) return `${i ? '<div class="sep"></div>' : ""}<div class="menu-head">${esc(m.head)}</div>`;
-      if (m.note) return `${i ? '<div class="sep"></div>' : ""}<div class="menu-note">${ic("help")}<span>${esc(m.note)}</span></div>`;
       return `${m.danger && i > 0 ? '<div class="sep"></div>' : ""}<button role="menuitem" data-act="${m.act}" class="${m.danger ? "danger" : ""} ${m.compact ? "compact" : ""}">${ic(m.icon)}<div><b>${esc(m.label)}</b>${
         m.hint ? `<span>${esc(m.hint)}</span>` : ""
       }</div></button>`;
@@ -3070,8 +3069,8 @@ function stateCard(t, r) {
 /** Rare or destructive actions, kept out of the way in the ⋯ menu. */
 function menuItems(t, r) {
   const items = [];
-  if (isBusy(r)) items.push({ note: "Prompt Factory cannot stop an agent. To stop it, stop it in T3 Code." });
-  else if (r) {
+  // While an agent works, the run has no menu items: the agent thread link steers or stops it.
+  if (r && !isBusy(r)) {
     if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
     if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)
       items.push({ act: "done", icon: "checkCircle", label: "Mark as done", hint: boardHasQa(r) ? "No more QA rounds." : `The ticket moves to ${lane(doneLaneOf(curBoard()))?.name || "the last lane"}.` });
