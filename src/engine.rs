@@ -3125,21 +3125,25 @@ async fn adopt_thread_mrs(sh: &S, key: &str, mut prs: Vec<crate::t3::ThreadPr>) 
 /// Finds the merge request of each ticket on the board.
 /// 1. A run's threads: T3 Code links the merge requests that an agent opens
 ///    to its thread. Prompt Factory keeps the MR on the run.
-/// 2. Tickets with no thread: GitLab search for the key.
+/// 2. GitLab, when the threads give none: the merge requests of the run's
+///    branch (an MR that the agent, a skill or you opened, which T3 Code does
+///    not link), then a search for the key in the titles and descriptions.
+///    An MR of the run's branch goes on the run.
 ///
-/// Threads are read each time; GitLab search runs at most every 10 minutes
-/// per ticket (30 after a find).
+/// Threads are read each time. GitLab is asked at most every 3 minutes for a
+/// ticket with a run branch, else every 10 minutes (30 after a find).
 pub async fn discover_mrs(sh: &S) {
     let gl = sh.gitlab().ok();
     let mut keys: Vec<String> = sh.tickets.lock().unwrap().iter().map(|t| t.key.clone()).collect();
     // A card from a GitLab source has its MR already (see sources.rs).
     keys.extend(sh.tasks.lock().unwrap().tasks.iter().filter(|t| t.mr.is_none()).map(|t| t.key.clone()));
+    let has_mr = |key: &str| sh.get_run(key).and_then(|r| r.mr).is_some_and(|m| m.state != "closed");
     let mut changed = false;
     for key in keys {
-        let run = sh.get_run(&key);
-        if run.as_ref().and_then(|r| r.mr.as_ref()).is_some_and(|m| m.state != "closed") {
+        if has_mr(&key) {
             continue;
         }
+        let run = sh.get_run(&key);
         let threads: Vec<String> = run
             .iter()
             .flat_map(|r| [r.impl_thread.as_ref(), r.qa_thread.as_ref()])
@@ -3147,16 +3151,7 @@ pub async fn discover_mrs(sh: &S) {
             .map(|t| t.id.clone())
             .filter(|id| !id.is_empty())
             .collect();
-        // Threads are local and cheap to read: every time. GitLab search: seldom.
-        let due = !threads.is_empty()
-            || sh.found_mrs.lock().unwrap().get(&key).is_none_or(|f| {
-                let wait = if f.mr.is_some() { 30 * 60 } else { 10 * 60 };
-                f.checked.elapsed() > std::time::Duration::from_secs(wait)
-            });
-        if !due {
-            continue;
-        }
-        let mut pick: Option<MergeRequest> = None;
+        // Threads are local and cheap to read: every time.
         if !threads.is_empty() {
             let mut prs = Vec::new();
             for id in &threads {
@@ -3165,17 +3160,45 @@ pub async fn discover_mrs(sh: &S) {
                 }
             }
             adopt_thread_mrs(sh, &key, prs).await;
-        } else if let Some(g) = &gl {
-            // No thread to ask: search GitLab. It cannot be reached (for example, no VPN): try next time.
-            let Ok(list) = g.find_mrs_for_key(&key).await else { break };
-            pick = list
-                .iter()
-                .find(|m| m.state == "opened")
-                .or_else(|| list.iter().find(|m| m.state == "merged"))
-                .cloned();
-            if let Some(m) = pick.take() {
-                pick = Some(if m.state == "opened" { g.refresh(&m).await.unwrap_or(m) } else { m });
+            if has_mr(&key) {
+                continue;
             }
+        }
+        let branch = run.as_ref().map(|r| r.work_branch()).unwrap_or_default();
+        // GitLab: seldom.
+        let due = sh.found_mrs.lock().unwrap().get(&key).is_none_or(|f| {
+            let wait = match (&f.mr, branch.is_empty()) {
+                (Some(_), _) => 30 * 60,
+                (None, false) => 3 * 60,
+                (None, true) => 10 * 60,
+            };
+            !f.searched || f.checked.elapsed() > std::time::Duration::from_secs(wait)
+        });
+        let mut pick: Option<MergeRequest> = None;
+        if let Some(g) = gl.as_ref().filter(|_| due) {
+            // GitLab cannot be reached (for example, no VPN): try next time.
+            let by_branch = if branch.is_empty() { Ok(Vec::new()) } else { g.find_mrs_for_branch(&branch).await };
+            let Ok(by_branch) = by_branch else { break };
+            if let Some(m) = best_mr(&by_branch) {
+                let m = if m.state == "opened" { g.refresh(&m).await.unwrap_or(m) } else { m };
+                // The run's own MR: the run keeps it, like an MR that it opened.
+                let (n, state, url) = (m.iid, if m.state == "opened" { "open" } else { "merged" }, m.web_url.clone());
+                sh.update(&key, |r| {
+                    r.mr = Some(m);
+                    r.event("pr", format!("Merge request !{n} found: {state} for the branch {branch}")).detail = url;
+                });
+                sh.found_mrs.lock().unwrap().remove(&key);
+                continue;
+            }
+            if pick.is_none() {
+                let Ok(list) = g.find_mrs_for_key(&key).await else { break };
+                if let Some(m) = best_mr(&list) {
+                    pick = Some(if m.state == "opened" { g.refresh(&m).await.unwrap_or(m) } else { m });
+                }
+            }
+        } else if gl.is_some() || (!threads.is_empty() && !due) {
+            // Not due: the last result stays.
+            continue;
         }
         let searched = !threads.is_empty() || gl.is_some();
         let before = sh.found_mrs.lock().unwrap().insert(
@@ -3188,6 +3211,11 @@ pub async fn discover_mrs(sh: &S) {
     if changed {
         sh.emit();
     }
+}
+
+/// The MR to show from a search: an open one first, else a merged one.
+fn best_mr(list: &[MergeRequest]) -> Option<MergeRequest> {
+    list.iter().find(|m| m.state == "opened").or_else(|| list.iter().find(|m| m.state == "merged")).cloned()
 }
 
 /// Asks the ticket's developer agent to fix its merge request: the failed
@@ -3890,6 +3918,14 @@ pub fn delete_task(sh: &S, key: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::Lane;
+
+    #[test]
+    fn a_search_shows_an_open_mr_first_then_a_merged_one() {
+        let mr = |iid, state: &str| MergeRequest { iid, state: state.into(), ..Default::default() };
+        assert_eq!(best_mr(&[mr(1, "closed"), mr(2, "merged"), mr(3, "opened")]).map(|m| m.iid), Some(3));
+        assert_eq!(best_mr(&[mr(1, "closed"), mr(2, "merged")]).map(|m| m.iid), Some(2));
+        assert_eq!(best_mr(&[mr(1, "closed")]), None);
+    }
 
     #[test]
     fn saved_data_from_linked_environments_still_loads() {
