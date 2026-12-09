@@ -357,6 +357,7 @@ commands! {
                 previous_findings: &findings,
                 last_reviewed: "(example SHA)",
                 own_worktree_from: "",
+                same_thread: false,
             };
             let full = prompts::qa_prompt(&ctx, &template);
             let body = full.strip_suffix(prompts::QA_REPORT).unwrap_or(&full).to_string();

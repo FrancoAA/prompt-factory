@@ -41,6 +41,9 @@ pub struct ActionRun {
     pub detail: String,
     /// The agent thread in T3 Code.
     pub link: String,
+    /// Its thread id. The next run of the same step on the card can go to it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub thread: String,
     /// A readiness check's verdict: can a developer agent implement the ticket now?
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
@@ -208,11 +211,37 @@ pub(crate) fn begin(sh: &S, key: &str, action: &str, name: &str, kind: &str, mv:
     id
 }
 
-pub(crate) fn set_link(sh: &S, id: &str, link: &str) {
+/// The run's thread: its id and link. An empty value keeps the old one.
+pub(crate) fn set_thread(sh: &S, id: &str, thread: &str, link: &str) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
-        r.link = link.into();
+        if !thread.is_empty() {
+            r.thread = thread.into();
+        }
+        if !link.is_empty() {
+            r.link = link.into();
+        }
     }
     sh.emit();
+}
+
+/// The first line of a message to the thread of an earlier run.
+pub(crate) const AGAIN: &str = "This is a new run of this step on the card. Work from this message: the card can have changed since your last run.\n\n";
+
+/// The thread of the last run of this step on the card (the stage on this
+/// board, or the custom action), when a new turn with this harness can go to it.
+/// It is set as the run's thread now, so the log links to it while the agent works.
+pub(crate) async fn reuse_thread(sh: &S, log_id: &str, key: &str, board: Option<&str>, action: &str, h: &crate::config::Harness) -> Option<String> {
+    let last = sh
+        .action_runs
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r.id != log_id && r.key == key && r.action == action && board.is_none_or(|b| r.board == b) && !r.thread.is_empty())
+        .map(|r| r.thread.clone())?;
+    let t = sh.t3.reusable(&last, h).await?;
+    set_thread(sh, log_id, &t.id, &t.link);
+    Some(t.id)
 }
 
 fn set_verdict(sh: &S, id: &str, ready: bool, already_done: bool, missing: Vec<String>) {
@@ -655,7 +684,11 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
     let harness = if a.harness.provider.is_empty() { cfg.agents.implement.clone() } else { a.harness.clone() };
-    let target = TurnTarget::scratch(project_id.clone(), title, harness);
+    let reuse = if a.new_thread { None } else { reuse_thread(sh, log_id, &key, None, &a.id, &harness).await };
+    let (target, message) = match reuse {
+        Some(thread_id) => (TurnTarget::Send { thread_id }, format!("{AGAIN}{message}")),
+        None => (TurnTarget::scratch(project_id.clone(), title, harness), message),
+    };
     let schema = prompts::action_schema(a.readiness);
     let res = match logged_turn(sh, log_id, &target, project_id, &message, &schema).await {
         Ok(r) => r,
@@ -682,16 +715,24 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
     (state, detail, link)
 }
 
-/// Runs the agent turn. While the agent works, the log shows the link of its new thread.
+/// Runs the agent turn. While the agent works, the log shows the link of its
+/// new thread. Then the log keeps the thread's id.
 pub(crate) async fn logged_turn(sh: &S, log_id: &str, target: &TurnTarget, project_id: String, message: &str, schema: &Value) -> Result<TurnResult> {
-    let (sh2, id2, title) = (sh.clone(), log_id.to_string(), target.title());
-    let finder = tauri::async_runtime::spawn(async move {
-        if let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 40, || false).await {
-            set_link(&sh2, &id2, &t.link);
-        }
+    let finder = matches!(target, TurnTarget::Start { .. }).then(|| {
+        let (sh2, id2, title) = (sh.clone(), log_id.to_string(), target.title());
+        tauri::async_runtime::spawn(async move {
+            if let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 40, || false).await {
+                set_thread(&sh2, &id2, &t.id, &t.link);
+            }
+        })
     });
     let res = sh.t3.run_turn(target, message, schema).await;
-    finder.abort();
+    if let Some(f) = finder {
+        f.abort();
+    }
+    if let Ok(r) = &res {
+        set_thread(sh, log_id, &r.thread_id, "");
+    }
     res
 }
 

@@ -259,6 +259,18 @@ pub struct Stage {
     pub outcomes: Vec<Outcome>,
     /// What the result does outside Prompt Factory, after an outcome.
     pub effects: Vec<Effect>,
+    /// Each run starts a new T3 thread. Off: a run goes to the thread of the
+    /// stage's last run on the card (see `same_thread`).
+    pub new_thread: bool,
+}
+
+impl Stage {
+    /// A run goes to the thread of the last run on the card, when that thread
+    /// is free. A new branch and the merge request's code always get a new
+    /// thread, because each run makes its own worktree.
+    pub fn same_thread(&self) -> bool {
+        !self.new_thread && matches!(self.workspace, Workspace::None | Workspace::Ticket | Workspace::Repository)
+    }
 }
 
 /// What an effect sends: one thing for each item of a result list.
@@ -518,6 +530,9 @@ pub struct CustomAction {
     /// the ticket now, and lists what is missing. The board shows the verdict,
     /// and the start dialog warns when the ticket is not ready.
     pub readiness: bool,
+    /// Each run starts a new T3 thread. Off: a run goes to the thread of the
+    /// action's last run on the card, when that thread is free.
+    pub new_thread: bool,
     // Shell: a command on this machine, with the ticket in HANDOFF_* variables.
     pub command: String,
     /// Working folder. Empty: the ticket's worktree on this machine, else the home folder.
@@ -1493,6 +1508,17 @@ pub fn delete_secret(v: Vault, site: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stage_reuses_its_thread_only_where_it_makes_no_worktree() {
+        let st = |workspace, new_thread| Stage { workspace, new_thread, ..Default::default() };
+        assert!(st(Workspace::None, false).same_thread());
+        assert!(st(Workspace::Ticket, false).same_thread());
+        assert!(st(Workspace::Repository, false).same_thread());
+        assert!(!st(Workspace::Branch, false).same_thread());
+        assert!(!st(Workspace::MergeRequest, false).same_thread());
+        assert!(!st(Workspace::None, true).same_thread());
+    }
 
     #[test]
     fn moves_change_jira_only_when_the_board_says_so_or_autopilot_is_on() {

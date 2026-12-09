@@ -312,7 +312,20 @@ async fn go(sh: &S, log_id: &str, st: &Stage, key: &str, mv: &Moving) -> Result<
     let title = format!("{key} · {}", st.name);
     let (target, project_id, project, branch) = target(sh, st, &ctx, &title).await?;
     let earlier = earlier(sh, &mv.board, key);
-    let msg = message(st, &ctx, &earlier, &project, &branch);
+    let mut msg = message(st, &ctx, &earlier, &project, &branch);
+    let reuse = match &target {
+        TurnTarget::Start { harness, .. } if st.same_thread() => {
+            actions::reuse_thread(sh, log_id, key, Some(&mv.board), &format!("{}{}", step::STAGE, st.id), harness).await
+        }
+        _ => None,
+    };
+    let target = match reuse {
+        Some(thread_id) => {
+            msg = format!("{}{msg}", actions::AGAIN);
+            TurnTarget::Send { thread_id }
+        }
+        None => target,
+    };
     let schema = schema(st);
     let res = actions::logged_turn(sh, log_id, &target, project_id, &msg, &schema).await?;
     let out = res.output.clone().unwrap_or(Value::Null);
