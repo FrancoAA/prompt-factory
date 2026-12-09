@@ -337,7 +337,7 @@ async function deleteTask(key) {
 
 // "N" makes a new task, like "/" finds one.
 document.addEventListener("keydown", (e) => {
-  if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || ui.modalOpen) return;
+  if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || ui.modalOpen || ui.settingsOpen) return;
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable) return;
   if ($("#board-view").classList.contains("hidden")) return;
   e.preventDefault();

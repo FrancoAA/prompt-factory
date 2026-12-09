@@ -326,6 +326,7 @@ const ui = {
   drawerTab: "agent",
   drag: null,
   modalOpen: false,
+  settingsOpen: false, // the Settings page covers the window (openSettings)
   harnesses: null,
   filterOpen: null, // name of the open filter menu
   filterLoading: false, // Jira reloads after an Updated, Created or Open sprints change
@@ -746,14 +747,18 @@ function linkLabels(root) {
  * The app's own confirm dialog, over any other dialog.
  * Resolves true when the user confirms.
  */
-function confirmDialog({ title, text = "", ok = "OK", danger = false }) {
+/**
+ * Asks a question. Resolves true for `ok`, false for Cancel (or `no`), and
+ * "alt" for the optional third button `alt`.
+ */
+function confirmDialog({ title, text = "", ok = "OK", danger = false, alt = "", no = "Cancel" }) {
   return new Promise((resolve) => {
     const back = document.activeElement;
     const layer = document.createElement("div");
     layer.className = "scrim confirm-layer";
     layer.innerHTML = `<div class="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="cf-t" aria-describedby="cf-p">
       <div class="mh"><div><h2 id="cf-t">${esc(title)}</h2>${text ? `<p id="cf-p">${esc(text)}</p>` : ""}</div></div>
-      <div class="mf"><span class="spacer"></span><button class="btn ghost" data-cf="no">Cancel</button><button class="btn ${danger ? "danger-outline" : "primary"}" data-cf="yes">${esc(ok)}</button></div></div>`;
+      <div class="mf"><span class="spacer"></span><button class="btn ghost" data-cf="no">${esc(no)}</button>${alt ? `<button class="btn danger-outline" data-cf="alt">${esc(alt)}</button>` : ""}<button class="btn ${danger ? "danger-outline" : "primary"}" data-cf="yes">${esc(ok)}</button></div></div>`;
     const done = (v) => {
       layer.remove();
       back?.focus?.();
@@ -762,7 +767,7 @@ function confirmDialog({ title, text = "", ok = "OK", danger = false }) {
     layer.addEventListener("pointerdown", (e) => e.target === layer && done(false));
     layer.addEventListener("click", (e) => {
       const b = e.target.closest("[data-cf]");
-      if (b) done(b.dataset.cf === "yes");
+      if (b) done(b.dataset.cf === "alt" ? "alt" : b.dataset.cf === "yes");
     });
     layer.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -1684,7 +1689,7 @@ for (const id of ["#search", "#search-compact"]) {
 }
 const searchBox = () => ($("#search").offsetParent ? $("#search") : $("#search-compact"));
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "/" || ui.modalOpen || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if (e.key !== "/" || ui.modalOpen || ui.settingsOpen || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   if ($("#board-view").classList.contains("hidden")) return;
   e.preventDefault();
   searchBox().focus();
@@ -1729,7 +1734,7 @@ function toggleSidebar() {
 }
 $("#btn-sidebar").addEventListener("click", toggleSidebar);
 document.addEventListener("keydown", (e) => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "b" || ui.modalOpen) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "b" || ui.modalOpen || ui.settingsOpen) return;
   if ($("#board-view").classList.contains("hidden")) return;
   e.preventDefault();
   toggleSidebar();
@@ -2389,7 +2394,7 @@ $("#board").addEventListener("keydown", (e) => {
 });
 // j, k or an arrow key with no focus starts at the selected card, or the first one.
 document.addEventListener("keydown", (e) => {
-  if (ui.modalOpen || e.target !== document.body || !["j", "k", "ArrowDown", "ArrowUp"].includes(e.key)) return;
+  if (ui.modalOpen || ui.settingsOpen || e.target !== document.body || !["j", "k", "ArrowDown", "ArrowUp"].includes(e.key)) return;
   if ($("#board-view").classList.contains("hidden")) return;
   const first = document.querySelector("#board .card");
   if (!first) return;
@@ -4064,20 +4069,57 @@ async function closeModal(force = false) {
   ui.modalOpen = false;
   ui.modalGuard = null;
   $("#modal-root").innerHTML = "";
-  if (ui.appearanceDraft) {
-    ui.appearanceDraft = null;
-    applyAppearance();
-  }
   const back = ui.modalReturn;
   ui.modalReturn = null;
   if (back?.isConnected) back.focus();
   else focusCard(ui.drawerKey);
 }
+
+/**
+ * Closes the Settings page. Without `force`, it asks first when there are
+ * changes that are not saved (Save, Discard, Stay). Resolves true when it closed.
+ */
+async function closeSettings(force = false) {
+  if (!ui.settingsOpen) return true;
+  if (!force && ui.settingsLeave && !(await ui.settingsLeave())) return false;
+  ui.settingsOpen = false;
+  ui.settingsLeave = ui.settingsTick = ui.settingsGo = null;
+  $("#settings-root").innerHTML = "";
+  for (const v of document.querySelectorAll(".center-view, .shell")) v.removeAttribute("inert");
+  if (ui.appearanceDraft) {
+    ui.appearanceDraft = null;
+    applyAppearance();
+  }
+  if (location.hash.startsWith("#settings")) history.replaceState(history.state, "", location.pathname + location.search);
+  const back = ui.settingsReturn;
+  ui.settingsReturn = null;
+  if (back?.isConnected) back.focus();
+  else focusCard(ui.drawerKey);
+  return true;
+}
+/** The part in the address (#settings/<part>), or "". */
+const settingsPart = () => /^#settings\/([a-z]+)$/.exec(location.hash)?.[1] || "";
+// Back and Forward of a browser: leave Settings (it asks about changes), open it, or go to another part.
+window.addEventListener("popstate", async () => {
+  const part = settingsPart();
+  if (ui.settingsOpen && !part) {
+    if (!(await closeSettings())) history.pushState(history.state, "", `#settings/${ui.settingsTab}`);
+  } else if (part && !ui.settingsOpen) openSettings(part);
+  else if (part) ui.settingsGo?.(part);
+});
+// The save bar follows the changes. Some changes come from a click, or after a dialog.
+for (const ev of ["input", "change", "click", "keyup"]) document.addEventListener(ev, () => ui.settingsOpen && setTimeout(() => ui.settingsTick?.()));
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   // In an answer field, Escape only leaves the field: the text stays.
   if (!ui.modalOpen && e.target.matches?.(".q-answer")) return e.target.blur();
   if (ui.modalOpen) closeModal();
+  else if (ui.settingsOpen) {
+    e.preventDefault();
+    // In a text field, Escape only leaves the field; the next one leaves Settings.
+    if (e.target.matches?.("input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea")) e.target.blur();
+    else closeSettings();
+  }
   else if (ui.laneMenu) {
     const id = ui.laneMenu;
     ui.laneMenu = null;
@@ -4651,11 +4693,18 @@ function openNewBoard() {
 
 // ------------------------------------------------------------ settings
 
-/** `lane`: on the Board page, the lane to show. `addLane`: add a new lane there. */
-async function openSettings(tab = "jira", { lane: focusLane = null, addLane = false, action: focusAction = null, stage: focusStage = null } = {}) {
+/**
+ * Settings: a page that covers the window (#settings-root), with its own address
+ * (#settings/<part>). Without `tab` (the Settings button), a phone shows the
+ * list of pages first. `lane`: on the Lanes page, the lane to show. `addLane`:
+ * add a new lane there.
+ */
+async function openSettings(tab, { lane: focusLane = null, addLane = false, action: focusAction = null, stage: focusStage = null } = {}) {
+  const atMenu = tab === undefined;
+  tab ||= "jira";
+  if (ui.settingsOpen && !(await closeSettings())) return;
   const harnesses = await loadHarnesses().catch(() => []);
   const cfg = structuredClone(snap.config);
-  const saved = JSON.stringify(snap.config);
   // The board that the "This board" pages change. It starts as the open board.
   let bd = cfg.boards.find((b) => b.id === curBoard().id) || cfg.boards[0];
   const boardOpts = () => optionsHtml(cfg.boards.map((b) => [b.id, esc(b.name || "Board")]), bd.id);
@@ -4697,38 +4746,139 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     },
   ];
   const pageOf = (part) => PAGES.find((p) => p.parts.some(([id]) => id === part)) || PAGES[0];
-  const sideBtn = (p) => `<button data-tab="${p.id}">${ic(p.icon)}${p.label}</button>`;
-  const modal = openModal(
-    `<div class="mh"><div><h2>Settings</h2></div><button class="btn ghost-muted icon-sm" id="s-close" aria-label="Close">${ic("x")}</button></div>
-    <div class="settings">
-      <div class="side" id="s-side" role="navigation" aria-label="Settings pages">
+  const sideBtn = (p) => `<button type="button" data-tab="${p.id}">${ic(p.icon)}<span>${p.label}</span>${ic("chevronRight", "sp-go")}</button>`;
+  const backTo = ui.view === "stats" ? "Stats" : curBoard().name || "the board";
+  ui.settingsReturn = document.activeElement;
+  ui.settingsOpen = true;
+  const root = $("#settings-root");
+  root.innerHTML = `<div class="settings-page ${atMenu ? "at-menu" : ""}" role="region" aria-label="Settings">
+      <nav class="side" id="s-side" aria-label="Settings pages">
+        <button type="button" class="sp-back" id="s-close">${ic("chevronLeft")}<span>Back to <b>${esc(backTo)}</b></span></button>
         <div class="side-h">This board</div>
         <select class="input side-board" id="s-board" aria-label="The board these pages change">${boardOpts()}</select>
         ${PAGES.filter((p) => p.board).map(sideBtn).join("")}
         <div class="side-h">All boards</div>
         ${PAGES.filter((p) => !p.board).map(sideBtn).join("")}
+      </nav>
+      <div class="sp-main">
+        <div class="sp-top"><button type="button" class="btn ghost-muted sm sp-menu" id="s-menu" aria-label="Back to the list of settings pages">${ic("chevronLeft")}Settings</button><div class="sp-crumb" id="s-crumb"></div></div>
+        <div class="sp-head"><h1 id="s-title" tabindex="-1"></h1><p class="sp-instant hidden" id="s-instant">Changes on this page apply at once.</p>
+          <div class="tabs s-parts hidden" id="s-parts" role="tablist" aria-label="Parts of this page"></div></div>
+        <div class="smain" id="s-main"></div>
+        <div class="sp-bar hidden" id="s-bar">
+          <div id="s-err" class="alert error hidden" role="alert"></div>
+          <div class="sp-bar-row" role="status"><span class="sp-dot" aria-hidden="true"></span><span id="s-count"></span><span class="note" id="s-note"></span><span class="spacer"></span><button type="button" class="btn ghost" id="s-cancel">Discard</button><button type="button" class="btn primary" id="s-save">Save</button></div>
+        </div>
       </div>
-      <div class="spage"><div class="tabs s-parts hidden" id="s-parts" role="tablist" aria-label="Parts of this page"></div><div class="smain" id="s-main"></div></div>
-    </div>
-    <div id="s-err" class="alert error mf-alert hidden" role="alert"></div>
-    <div class="mf"><span class="note" id="s-note"></span><span class="spacer"></span><button class="btn ghost" id="s-cancel">Cancel</button><button class="btn primary" id="s-save">Save</button></div>`,
-    {
-      wide: true,
-      // Ask only after the user changed a field (the pickers fill in defaults themselves).
-      guard: () => {
-        collect();
-        return touched && (JSON.stringify(cfg) !== saved || Object.keys(secrets).length) ? "Discard the changes to your settings?" : null;
-      },
+    </div>`;
+  const spage = root.firstElementChild;
+  // The views under the page take no focus and no clicks.
+  for (const v of document.querySelectorAll(".center-view, .shell")) v.setAttribute("inert", "");
+  // Each time a part changes: link the labels to their fields, and hide a first
+  // heading that says the title or the tab again (it stays for screen readers).
+  new MutationObserver(() => {
+    linkLabels(spage);
+    const page = pageOf(tab);
+    const names = [page.label, ...page.parts.filter(([id]) => id === tab).map(([, l]) => l)].map((x) => x.toLowerCase());
+    const first = $("#s-main", spage)?.querySelector(":scope > h3:first-child, :scope > :first-child > h3:first-child");
+    for (const h of spage.querySelectorAll("h3.sp-dup")) if (h !== first) h.classList.remove("sp-dup");
+    first?.classList.toggle("sp-dup", names.includes(first.textContent.trim().toLowerCase()));
+  }).observe(spage, { childList: true, subtree: true });
+
+  // The parts of the config that this page saves. The connections, web access
+  // and the board filters have their own commands (save_settings keeps them).
+  const OWN = new Set(["jira", "gitlab", "web"]);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  /** The number of changed settings: each top-level part, each part of a board, each secret. */
+  const changeCount = () => {
+    const was = snap.config;
+    let n = Object.keys(secrets).length;
+    for (const k of new Set([...Object.keys(was), ...Object.keys(cfg)])) if (k !== "boards" && !OWN.has(k) && !same(was[k], cfg[k])) n++;
+    for (const id of new Set([...was.boards, ...cfg.boards].map((b) => b.id))) {
+      const a = was.boards.find((b) => b.id === id);
+      const b = cfg.boards.find((x) => x.id === id);
+      if (!a || !b) n++;
+      else for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (k !== "filter" && !same(a[k], b[k])) n++;
     }
-  );
-  $("#s-close", modal).onclick = () => closeModal();
-  $("#s-cancel", modal).onclick = () => closeModal();
+    return n;
+  };
+  // Only after the user changed a field: the pickers fill in defaults themselves.
+  const dirty = () => {
+    collect();
+    return touched && changeCount() > 0;
+  };
+  const bar = $("#s-bar", spage);
+  const refreshBar = () => {
+    if (!ui.settingsOpen || !spage.isConnected) return;
+    const n = dirty() ? changeCount() : 0;
+    bar.classList.toggle("hidden", !n);
+    spage.classList.toggle("has-bar", !!n);
+    $("#s-count", spage).textContent = n === 1 ? "1 change not saved" : `${n} changes not saved`;
+    if (!n) $("#s-note", spage).textContent = "";
+  };
+  ui.settingsTick = refreshBar;
+  /** Puts the page back to `conf` (after Save, or Discard) and draws the part again. */
+  const resetTo = (conf) => {
+    const id = bd.id;
+    for (const k of Object.keys(cfg)) delete cfg[k];
+    Object.assign(cfg, structuredClone(conf));
+    bd = cfg.boards.find((b) => b.id === id) || cfg.boards[0];
+    for (const k of Object.keys(secrets)) delete secrets[k];
+    touched = false;
+    pickers = {};
+    if (ui.appearanceDraft) {
+      ui.appearanceDraft = null;
+      applyAppearance();
+    }
+    $("#s-board", spage).innerHTML = boardOpts();
+    $("#s-err", spage).classList.add("hidden");
+    const y = main.scrollTop;
+    show(tab).then(() => (main.scrollTop = y));
+    refreshBar();
+  };
+  const save = async () => {
+    collect();
+    applySnapshot(await invoke("save_settings", { config: cfg }));
+    for (const [id, value] of Object.entries(secrets)) {
+      if (cfg.actions.some((a) => a.id === id)) await invoke("set_action_secret", { id, value });
+    }
+    resetTo(snap.config);
+    toast("Settings saved");
+  };
+  /** Before Settings closes: Save, Discard, or Stay. True when it can close. */
+  ui.settingsLeave = async () => {
+    if (!dirty()) return true;
+    const n = changeCount();
+    const answer = await confirmDialog({
+      title: "Save your changes?",
+      text: `${n === 1 ? "1 change is" : `${n} changes are`} not saved.`,
+      ok: "Save",
+      alt: "Discard",
+      no: "Stay",
+    });
+    if (answer === "alt") return true;
+    if (answer !== true) return false;
+    try {
+      await save();
+      return true;
+    } catch (err) {
+      $("#s-err", spage).textContent = `Could not save the settings: ${err}`;
+      $("#s-err", spage).classList.remove("hidden");
+      return false;
+    }
+  };
+  $("#s-close", spage).onclick = () => closeSettings();
+  $("#s-cancel", spage).onclick = () => resetTo(snap.config);
+  $("#s-menu", spage).onclick = () => {
+    spage.classList.add("at-menu");
+    $("#s-side button.on", spage)?.focus();
+  };
 
   let statuses = null;
   // The Jira statuses of each board's projects (Settings → Lanes).
   const statusesOf = {};
   let touched = false;
-  const main = $("#s-main", modal);
+  const main = $("#s-main", spage);
   for (const ev of ["input", "change"]) main.addEventListener(ev, () => (touched = true));
   /** Waits for what a page needs. On an error the page shows it, and the result is null. */
   const load = async (promise) => {
@@ -4927,7 +5077,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
           draw(null);
         })
     );
-    // Poll while this page shows; stop when the tab or the dialog closes.
+    // Poll while this page shows; stop when the part or Settings closes.
     const poll = async () => {
       if (tab !== "debug" || !box.isConnected) return;
       const fresh = await invoke("debug_tail", { after }).catch(() => []);
@@ -4972,21 +5122,24 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     // Each page sets its own handlers; the last page's must not act on this one.
     main.onclick = main.oninput = main.onchange = main.onkeydown = null;
     const page = pageOf(name);
-    modal.querySelectorAll("#s-side button").forEach((b) => {
+    spage.querySelectorAll("#s-side button").forEach((b) => {
       b.classList.toggle("on", b.dataset.tab === page.id);
       b.setAttribute("aria-current", b.dataset.tab === page.id ? "page" : "false");
     });
-    const parts = $("#s-parts", modal);
+    const parts = $("#s-parts", spage);
     parts.classList.toggle("hidden", page.parts.length < 2);
+    $("#s-title", spage).textContent = page.label;
+    $("#s-menu", spage).innerHTML = `${ic("chevronLeft")}${esc(page.label)}`;
+    $("#s-crumb", spage).innerHTML = `<span>Settings</span>${page.board ? `<span>${esc(bd.name || "Board")}</span>` : ""}<b>${esc(page.label)}</b>`;
+    spage.dataset.page = page.id;
+    ui.settingsTab = name;
+    if (location.hash !== `#settings/${name}`) history.replaceState(history.state, "", `#settings/${name}`);
     parts.innerHTML = page.parts
       .map(([id, label]) => `<button role="tab" data-part="${id}" aria-selected="${id === name}" class="${id === name ? "on" : ""}">${label}</button>`)
       .join("");
     main.scrollTop = 0;
-    // GitLab acts at once (Connect); it has nothing to save.
-    const instant = ["setup", "gitlab", "web", "about", "debug"].includes(name);
-    $("#s-save", modal).classList.toggle("hidden", instant);
-    $("#s-cancel", modal).textContent = instant ? "Close" : "Cancel";
-    $("#s-note", modal).textContent = instant && name !== "about" && name !== "debug" ? "Changes on this page apply at once." : "";
+    // Setup, GitLab and Web access act at once (Connect); they have nothing to save.
+    $("#s-instant", spage).classList.toggle("hidden", !["setup", "gitlab", "web"].includes(name));
     const pages = {
       setup: () => showSetupPage(main, () => tab === "setup"),
       about: showAbout,
@@ -5028,7 +5181,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         <p class="help">Each board has its own Jira query. Change it in Settings → Board → Sources.</p></div>${local}`;
       $("#s-disconnect", main).onclick = async () => {
         if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs, their threads and your local tasks stay.", ok: "Disconnect", danger: true }))) return;
-        closeModal(true);
+        closeSettings(true);
         connectFilled = false;
         applySnapshot(await invoke("disconnect_jira"));
       };
@@ -5378,7 +5531,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
 
   /**
    * Settings → Board → Export: the board as a board file. The file has the saved
-   * board, so changes in this dialog must be saved first.
+   * board, so changes on the Settings page must be saved first.
    */
   function showExport() {
     const saved = snap.config.boards.find((b) => b.id === bd.id);
@@ -5468,7 +5621,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     main.oninput = (e) => {
       if (e.target.id === "s-bname") {
         bd.name = e.target.value;
-        const opt = $(`#s-board option[value="${CSS.escape(bd.id)}"]`, modal);
+        const opt = $(`#s-board option[value="${CSS.escape(bd.id)}"]`, spage);
         if (opt) opt.textContent = bd.name.trim() || "Board";
       }
     };
@@ -5494,9 +5647,9 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
         cfg.boards = cfg.boards.filter((b) => b !== bd);
         bd = cfg.boards[0];
         touched = true;
-        $("#s-board", modal).innerHTML = boardOpts();
+        $("#s-board", spage).innerHTML = boardOpts();
         showBoardInfo();
-        $("#s-note", modal).textContent = "Save to delete the board.";
+        $("#s-note", spage).textContent = "Save to delete the board.";
       }
     };
   }
@@ -6299,7 +6452,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
   /**
    * Settings → App → Appearance: T3 Code's appearance choices where Prompt Factory has
    * the surface for them, and the compact view. Each change shows at once;
-   * Cancel puts the saved appearance back (closeModal).
+   * Discard, or leaving Settings without Save, puts the saved appearance back (closeSettings).
    */
   async function showAppearance() {
     cfg.appearance = { ...APPEARANCE, ...(cfg.appearance || {}) };
@@ -6470,7 +6623,7 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
       });
   }
 
-  $("#s-board", modal).addEventListener("change", (e) => {
+  $("#s-board", spage).addEventListener("change", (e) => {
     collect();
     pickers = {};
     bd = cfg.boards.find((b) => b.id === e.target.value) || cfg.boards[0];
@@ -6482,27 +6635,22 @@ async function openSettings(tab = "jira", { lane: focusLane = null, addLane = fa
     pickers = {};
     show(part);
   };
-  $("#s-side", modal).addEventListener("click", (e) => {
+  $("#s-side", spage).addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
-    if (b) go(PAGES.find((p) => p.id === b.dataset.tab).parts[0][0]);
+    if (!b) return;
+    spage.classList.remove("at-menu");
+    go(PAGES.find((p) => p.id === b.dataset.tab).parts[0][0]);
   });
-  $("#s-parts", modal).addEventListener("click", (e) => {
+  ui.settingsGo = (part) => PAGES.some((p) => p.parts.some(([id]) => id === part)) && go(part);
+  $("#s-parts", spage).addEventListener("click", (e) => {
     const b = e.target.closest("[data-part]");
     if (b) go(b.dataset.part);
   });
-  $("#s-save", modal).onclick = () => {
-    collect();
-    const save = async () => {
-      applySnapshot(await invoke("save_settings", { config: cfg }));
-      for (const [id, value] of Object.entries(secrets)) {
-        if (cfg.actions.some((a) => a.id === id)) await invoke("set_action_secret", { id, value });
-      }
-      closeModal(true);
-      toast("Settings saved");
-    };
-    busy($("#s-save", modal), "Saving…", $("#s-err", modal), save, "Could not save the settings");
-  };
-  show(tab);
+  $("#s-save", spage).onclick = () => busy($("#s-save", spage), "Saving…", $("#s-err", spage), save, "Could not save the settings");
+  // A new address, so the Back button of a browser closes Settings.
+  if (!location.hash.startsWith("#settings")) history.pushState(history.state, "", `#settings/${tab}`);
+  await show(tab);
+  (atMenu && spage.matches(".at-menu") && getComputedStyle($("#s-menu", spage)).display !== "none" ? $("#s-side button[data-tab]", spage) : $("#s-title", spage))?.focus({ preventScroll: true });
 }
 
 /** The same name as `prompts::branch_name` in Rust, for the preview in Settings → Connections → Git. */
@@ -6597,6 +6745,13 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
     await T.event.listen("open-ticket", (e) => openTicket(e.payload));
     loadHarnesses().catch(() => {});
     applySnapshot(await invoke("get_state"));
+    // A reload keeps the Settings page that was open. The address without it goes
+    // first in the history, so Back closes Settings and stays in the app.
+    const part = settingsPart();
+    if (part) {
+      history.replaceState(history.state, "", location.pathname + location.search);
+      openSettings(part);
+    }
   } catch (err) {
     document.body.innerHTML = `<div class="center-view"><div class="alert error">Prompt Factory could not start: ${esc(err)}</div></div>`;
   }
