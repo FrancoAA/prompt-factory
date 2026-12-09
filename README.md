@@ -396,7 +396,7 @@ The sidebar shows **Needs you** (questions, approvals, QA failures), **Agents at
 
 ## The ticket panel
 
-Drag the left edge of the panel to make it wider or narrower. Double-click the edge for the default width (520 px). Prompt Factory keeps your width. When the board has space for its lanes beside the panel (150 px each), the panel docks beside the board, so the board stays in view. Else it opens over the board, under the filter bar. To give the board more space, hide the sidebar with the button at the left of the top bar, or with `Ctrl+B`.
+Drag the left edge of the panel to make it wider or narrower. Double-click the edge for the default width (520 px). Prompt Factory keeps your width. The panel opens over the board and the filter bar, from the top bar to the bottom of the window, so the board keeps its lane widths.
 
 The top of the panel shows one card with the current state and the next step:
 
