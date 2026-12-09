@@ -5335,8 +5335,12 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
       <div><h3>Finding reviewer</h3><p class="d">Reads each QA blocker with the ticket and its evidence before it goes back. Findings the ticket does not need become notes, so the developer does not get them. It gets no repository, so a small model is enough.</p>
         <div id="s-reviewer"></div><p class="help">Each board turns the reviewer on or off in Settings → Lanes.</p></div>
-      <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings.</p>`;
+      <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings.</p>
+      <div><h3>Agent threads</h3>
+        <label class="check"><input type="checkbox" id="s-settle" ${cfg.agents.settleDone !== false ? "checked" : ""}><span>Settle a ticket's threads when the ticket is done</span></label>
+        <p class="help check-help">When the ticket's Jira status is in the Done category (a local task: the done lane), Prompt Factory settles its agent threads in T3 Code, as Settle does in T3 Code's sidebar. A thread that you un-settle, or where an agent works, stays as it is.</p></div>`;
     for (const [role, box] of Object.entries(ROLE_BOX)) pickers[role] = harnessPicker($(box, main), harnesses, cfg.agents[role]);
+    $("#s-settle", main).addEventListener("change", (e) => (cfg.agents.settleDone = e.target.checked));
   }
   /** A new stage on the edited board, with one outcome that waits for the user. */
   function newStage() {

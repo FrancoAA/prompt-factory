@@ -49,6 +49,8 @@ pub struct Agents {
     /// Checks each QA blocker against the ticket before it goes back to the
     /// developer. It gets no repository, so a small model is enough.
     pub reviewer: Harness,
+    /// Settle a ticket's agent threads in T3 Code when the ticket is done (settle.rs).
+    pub settle_done: bool,
 }
 
 impl Default for Agents {
@@ -62,6 +64,7 @@ impl Default for Agents {
             implement: claude("claude-opus-5-5", "high"),
             qa: claude("claude-sonnet-5-5", "high"),
             reviewer: claude("claude-haiku-5-5", "low"),
+            settle_done: true,
         }
     }
 }

@@ -11,6 +11,7 @@ mod files;
 mod gitlab;
 mod jira;
 mod prompts;
+mod settle;
 mod setup;
 mod effects;
 mod sources;
