@@ -6870,7 +6870,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           <p class="help">Next branch: <code id="s-prefix-ex"></code>. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a <code>/</code>. Branches that exist keep their names.</p></div></div>
       <div><h3>Attribution</h3><p class="d">Credit lines that say Prompt Factory or an agent made the work.</p>
         <label class="check"><input type="checkbox" id="s-attr" ${cfg.git.attribution ? "checked" : ""}><span>Add attribution</span></label>
-        <p class="help after-check">On: Prompt Factory names itself in its Jira comments and merge requests, and agents can add their usual credit lines to commits and pull requests (for example <code>Co-Authored-By</code>). Off: Prompt Factory leaves its name out and tells the agents not to add credit lines.</p></div>`;
+        <p class="help after-check">Off: no credit lines in Jira comments, merge requests or commits (for example <code>Co-Authored-By</code>).</p></div>`;
     const box = $("#s-prefix", main);
     const ex = () => ($("#s-prefix-ex", main).textContent = branchName(box.value, t.key, t.summary));
     box.addEventListener("input", () => {
