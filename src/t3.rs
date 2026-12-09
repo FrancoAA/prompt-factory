@@ -976,25 +976,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn mcp_answers_come_from_json_or_an_event_stream() {
-        let json = r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#;
-        assert_eq!(rpc_reply(json, 2).unwrap()["result"]["ok"], true);
-        assert!(rpc_reply(json, 3).is_none(), "another request's answer");
-        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}\n\n";
-        assert!(rpc_reply(sse, 5).is_some());
-        assert!(rpc_reply("not json", 1).is_none());
-    }
-
-    #[test]
-    fn a_tool_error_gives_its_message() {
-        // The answer of T3 Code 0.1.15 for a thread that is not there.
-        let r = json!({ "content": [{ "type": "text", "text": "{\"_tag\":\"OrchestratorMcpFailure\",\"code\":\"thread_not_found\",\"message\":\"The thread was not found.\"}" }], "isError": true });
-        assert_eq!(tool_error(&r).as_deref(), Some("The thread was not found."));
-        assert_eq!(tool_error(&json!({ "content": [{ "type": "text", "text": "boom" }], "isError": true })).as_deref(), Some("boom"));
-        assert!(tool_error(&json!({ "content": [], "structuredContent": {} })).is_none());
-    }
-
-    #[test]
     fn harnesses_follow_the_provider_lists() {
         let effort = json!({ "optionDescriptors": [
             { "id": "effort", "label": "Reasoning", "type": "select", "options": [ { "id": "low", "label": "Low" }, { "id": "high", "label": "High", "isDefault": true } ] },
@@ -1038,5 +1019,24 @@ mod tests {
         let h = Harness { provider: "codex".into(), model: "gpt-a".into(), options: vec![] };
         assert_eq!(harness_label_in(&list, &h), format!("{} · GPT A", x.name));
         assert_eq!(harness_label_in(&list, &Harness::default()), "Default harness");
+    }
+
+    #[test]
+    fn mcp_answers_come_from_json_or_an_event_stream() {
+        let json = r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#;
+        assert_eq!(rpc_reply(json, 2).unwrap()["result"]["ok"], true);
+        assert!(rpc_reply(json, 3).is_none(), "another request's answer");
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}\n\n";
+        assert!(rpc_reply(sse, 5).is_some());
+        assert!(rpc_reply("not json", 1).is_none());
+    }
+
+    #[test]
+    fn a_tool_error_gives_its_message() {
+        // The answer of T3 Code 0.1.15 for a thread that is not there.
+        let r = json!({ "content": [{ "type": "text", "text": "{\"_tag\":\"OrchestratorMcpFailure\",\"code\":\"thread_not_found\",\"message\":\"The thread was not found.\"}" }], "isError": true });
+        assert_eq!(tool_error(&r).as_deref(), Some("The thread was not found."));
+        assert_eq!(tool_error(&json!({ "content": [{ "type": "text", "text": "boom" }], "isError": true })).as_deref(), Some("boom"));
+        assert!(tool_error(&json!({ "content": [], "structuredContent": {} })).is_none());
     }
 }
