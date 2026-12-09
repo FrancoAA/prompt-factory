@@ -425,6 +425,12 @@ commands! {
         snap(&sh, actions::run_by_hand(&sh, &key, &action))
     }
 
+    /// Settings → Actions: the request of a webhook for a ticket, and with
+    /// `send`, a test send. Nothing goes to the action log.
+    async fn test_webhook(&sh, action: config::CustomAction, key: String, send: bool, secret: Option<String>) -> actions::WebhookTest {
+        actions::test_webhook(&sh, &action, &key, send, secret).await.map_err(|e| err(format!("{e:#}")))
+    }
+
     /// Runs a stage of the card's board by hand (ticket panel).
     sync fn run_stage(&sh, key: String, stage: String, board: Option<String>) -> Snapshot {
         let board = board.unwrap_or_else(|| sh.board_of(&key));

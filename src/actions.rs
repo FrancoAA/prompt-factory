@@ -600,45 +600,142 @@ fn json_inner(s: &str) -> String {
     q[1..q.len() - 1].to_string()
 }
 
-async fn webhook(a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {
+/// The body of a webhook: Prompt Factory's own JSON, or the action's body
+/// with the placeholders in. Err: why it is not JSON, and the text after the
+/// placeholders went in.
+fn webhook_body(a: &CustomAction, ctx: &Context) -> std::result::Result<Value, (String, String)> {
+    if a.body.trim().is_empty() {
+        return Ok(ctx.payload(&a.id));
+    }
+    let vars: Vec<(&str, String)> = ctx.vars.iter().map(|(k, v)| (*k, json_inner(v))).collect();
+    let text = prompts::render(&a.body, &vars);
+    serde_json::from_str::<Value>(&text).map_err(|e| (format!("The body is not valid JSON after the placeholders go in: {e}"), text))
+}
+
+/// The address, or why the action has none.
+fn webhook_url(a: &CustomAction) -> std::result::Result<&str, String> {
     let url = a.url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return ("failed", "The action has no http:// or https:// address. Add one in Settings → Actions.".into(), String::new());
-    }
-    let body = if a.body.trim().is_empty() {
-        ctx.payload(&a.id)
+    if url.starts_with("https://") || url.starts_with("http://") {
+        Ok(url)
     } else {
-        let vars: Vec<(&str, String)> = ctx.vars.iter().map(|(k, v)| (*k, json_inner(v))).collect();
-        let text = prompts::render(&a.body, &vars);
-        match serde_json::from_str::<Value>(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                return ("failed", format!("The body is not valid JSON after the placeholders go in: {e}"), String::new());
-            }
+        Err("The action has no http:// or https:// address. Add one in Settings → Actions.".into())
+    }
+}
+
+/// The secret header and its value: the `typed` value (not saved yet), else
+/// the keyring. None: the action has no secret header. Err: no value.
+fn webhook_secret(a: &CustomAction, typed: Option<&str>) -> std::result::Result<Option<(String, String)>, String> {
+    if a.secret_header.trim().is_empty() {
+        return Ok(None);
+    }
+    let value = typed.filter(|v| !v.trim().is_empty()).map(|v| v.trim().to_string()).or_else(|| load_secret(Vault::Action, &a.id));
+    match value {
+        Some(v) => Ok(Some((a.secret_header.trim().to_string(), v))),
+        None => Err(format!("No value is saved for the {} header. Add it in Settings → Actions.", a.secret_header.trim())),
+    }
+}
+
+/// Sends the POST. Returns the HTTP status and the end of the answer.
+async fn webhook_send(url: &str, body: &Value, secret: Option<&(String, String)>, test: bool) -> std::result::Result<(u16, String), String> {
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let mut req = http.post(url).json(body).header("User-Agent", "prompt-factory/0.1");
+    if let Some((name, value)) = secret {
+        req = req.header(name.as_str(), value.as_str());
+    }
+    if test {
+        req = req.header("X-Prompt-Factory-Test", "true");
+    }
+    let res = req.send().await.map_err(|e| format!("The request failed: {e}"))?;
+    let code = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    Ok((code, tail(&text, 1_500)))
+}
+
+async fn webhook(a: &CustomAction, ctx: &Context) -> (&'static str, String, String) {
+    let url = match webhook_url(a) {
+        Ok(u) => u,
+        Err(e) => return ("failed", e, String::new()),
+    };
+    let body = match webhook_body(a, ctx) {
+        Ok(b) => b,
+        Err((e, _)) => return ("failed", e, String::new()),
+    };
+    let secret = match webhook_secret(a, None) {
+        Ok(s) => s,
+        Err(e) => return ("failed", e, String::new()),
+    };
+    match webhook_send(url, &body, secret.as_ref(), false).await {
+        Ok((code, text)) => {
+            let detail = format!("HTTP {code}{}", if text.trim().is_empty() { String::new() } else { format!("\n{text}") });
+            (if (200..300).contains(&code) { "ok" } else { "failed" }, detail, String::new())
+        }
+        Err(e) => ("failed", e, String::new()),
+    }
+}
+
+/// What a webhook test shows: the request for a real ticket and, after a send, the answer.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookTest {
+    pub url: String,
+    /// The body as it goes out (formatted JSON). When it is not JSON: the text after the placeholders went in.
+    pub body: String,
+    /// The request headers. The secret header's value is hidden.
+    pub headers: Vec<(String, String)>,
+    /// Why the webhook cannot send. Empty: it can.
+    pub error: String,
+    /// The HTTP status of a test send. 0: nothing was sent.
+    pub status: u16,
+    pub response: String,
+}
+
+/// Builds the action's request for the ticket, as a lane would send it now
+/// (the ticket's lane is the lane it enters). With `send`, it also sends it,
+/// with the header `X-Prompt-Factory-Test: true`. The action can be one that
+/// is not saved yet; `secret` is a header value that is typed but not saved.
+pub async fn test_webhook(sh: &S, a: &CustomAction, key: &str, send: bool, secret: Option<String>) -> Result<WebhookTest> {
+    let b = sh.board(&sh.board_of(key));
+    let mv = Moving::by_hand(sh, &b, key);
+    let ctx = context(sh, key, &mv).await.map_err(|e| anyhow!("Could not read {key}: {e}"))?;
+    let mut t = WebhookTest { url: a.url.trim().to_string(), ..Default::default() };
+    let mut problems = Vec::new();
+    if let Err(e) = webhook_url(a) {
+        problems.push(e);
+    }
+    let body = match webhook_body(a, &ctx) {
+        Ok(v) => {
+            t.body = serde_json::to_string_pretty(&v).unwrap_or_default();
+            Some(v)
+        }
+        Err((e, text)) => {
+            t.body = text;
+            problems.push(e);
+            None
         }
     };
-    let http = match reqwest::Client::builder().timeout(Duration::from_secs(30)).build() {
-        Ok(c) => c,
-        Err(e) => return ("failed", e.to_string(), String::new()),
+    t.headers = vec![("Content-Type".into(), "application/json".into()), ("User-Agent".into(), "prompt-factory/0.1".into())];
+    let secret = match webhook_secret(a, secret.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            problems.push(e);
+            None
+        }
     };
-    let mut req = http.post(url).json(&body).header("User-Agent", "prompt-factory/0.1");
-    if !a.secret_header.is_empty() {
-        match load_secret(Vault::Action, &a.id) {
-            Some(v) => req = req.header(a.secret_header.as_str(), v),
-            None => {
-                return ("failed", format!("No value is saved for the {} header. Add it in Settings → Actions.", a.secret_header), String::new());
+    if let Some((name, _)) = &secret {
+        t.headers.push((name.clone(), "•••••• (hidden)".into()));
+    }
+    t.error = problems.join("\n");
+    if send && t.error.is_empty() {
+        t.headers.push(("X-Prompt-Factory-Test".into(), "true".into()));
+        match webhook_send(&t.url, body.as_ref().unwrap_or(&Value::Null), secret.as_ref(), true).await {
+            Ok((code, text)) => {
+                t.status = code;
+                t.response = text;
             }
+            Err(e) => t.error = e,
         }
     }
-    match req.send().await {
-        Ok(res) => {
-            let code = res.status();
-            let text = res.text().await.unwrap_or_default();
-            let detail = format!("HTTP {}{}", code.as_u16(), if text.trim().is_empty() { String::new() } else { format!("\n{}", tail(&text, 1_500)) });
-            (if code.is_success() { "ok" } else { "failed" }, detail, String::new())
-        }
-        Err(e) => ("failed", format!("The request failed: {e}"), String::new()),
-    }
+    Ok(t)
 }
 
 /// What the agent must know besides the user's prompt.
@@ -772,6 +869,33 @@ pub fn run_by_hand(sh: &S, key: &str, action_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_webhook_body_is_json_or_says_why_not() {
+        let ctx = Context {
+            ticket: Ticket { key: "PF-1".into(), summary: "Say \"hi\"".into(), ..Default::default() },
+            run: None,
+            mr: None,
+            vars: vec![("key", "PF-1".into()), ("summary", "Say \"hi\"".into())],
+            answers: vec![],
+        };
+        let a = |body: &str| CustomAction { id: "hook".into(), kind: ActionKind::Webhook, body: body.into(), ..Default::default() };
+        // Quotes in a value stay inside the JSON string.
+        let v = webhook_body(&a(r#"{"text": "{{key}}: {{summary}}"}"#), &ctx).unwrap();
+        assert_eq!(v["text"], "PF-1: Say \"hi\"");
+        // No body: Prompt Factory's own JSON.
+        assert_eq!(webhook_body(&a(""), &ctx).unwrap()["ticket"]["key"], "PF-1");
+        // Not JSON: the reason and the text after the placeholders.
+        let (why, text) = webhook_body(&a(r#"{"text": {{key}}}"#), &ctx).unwrap_err();
+        assert!(why.starts_with("The body is not valid JSON"), "{why}");
+        assert_eq!(text.trim_end(), r#"{"text": PF-1}"#);
+        assert!(webhook_url(&CustomAction { url: "hooks.example.com".into(), ..a("") }).is_err());
+        assert!(webhook_url(&CustomAction { url: " https://hooks.example.com/x ".into(), ..a("") }).is_ok());
+        // A typed value wins over the keyring, which is not read then.
+        let h = CustomAction { secret_header: "Authorization".into(), ..a("") };
+        assert_eq!(webhook_secret(&h, Some(" Bearer x ")).unwrap(), Some(("Authorization".into(), "Bearer x".into())));
+        assert_eq!(webhook_secret(&a(""), Some("x")).unwrap(), None);
+    }
 
     #[test]
     fn json_values_are_escaped() {

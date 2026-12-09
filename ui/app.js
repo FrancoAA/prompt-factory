@@ -4863,6 +4863,34 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   const kept = (h, p) => (h?.provider || JSON.stringify(p.value()) !== p.start ? p.value() : h);
   // Secret header values typed on the Actions page. They go to the keyring on Save.
   const secrets = {};
+  // Webhook tests on the Actions page, by action id: the chosen ticket and the last result.
+  const whKey = {};
+  const whOut = {};
+  /** The test row of a webhook: a ticket, Preview (sends nothing) and Send a test. */
+  const whTestHtml = (a) => {
+    const list = [...new Map((snap.tickets || []).map((t) => [t.key, t])).values()];
+    if (!list.length) return `<div class="wh-test"><p class="help">To test the webhook, add a ticket to a board. The test uses a real ticket.</p></div>`;
+    if (!list.some((t) => t.key === whKey[a.id])) whKey[a.id] = (list.find((t) => t.key === ui.drawerKey) || list.find((t) => snap.runs?.[t.key]) || list[0]).key;
+    return `<div class="wh-test">
+        <div class="wh-test-h"><label for="wh-key-${esc(a.id)}">Test with</label>
+          <select class="input" id="wh-key-${esc(a.id)}" data-wh-key>${optionsHtml(list.map((t) => [t.key, `${esc(t.key)} · ${esc(clip(t.summary, 60))}`]), whKey[a.id])}</select>
+          <button type="button" class="btn ghost sm" data-wh="preview">${ic("eye")}Preview</button>
+          <button type="button" class="btn sm" data-wh="send">${ic("send")}Send a test</button></div>
+        <p class="help">Preview shows the request for this ticket, as a lane sends it now, and sends nothing. Send a test posts it now, with the header <code>X-Prompt-Factory-Test: true</code>. The action log does not keep tests.</p>
+        <div class="wh-out" data-wh-out aria-live="polite">${whOut[a.id] || ""}</div>
+      </div>`;
+  };
+  /** The result of a webhook test: the answer of a send, what stops it, then the request. */
+  const whOutHtml = (r) => {
+    const ok = r.status >= 200 && r.status < 300;
+    const head = r.status
+      ? `<div class="wh-status ${ok ? "ok" : "bad"}">${ic(ok ? "checkCircle" : "alert")}HTTP ${r.status} · ${ok ? "the webhook took the test" : "the webhook refused the test"}</div>`
+      : "";
+    const err = r.error ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>${r.status ? "" : "It cannot send"}</b>${esc(r.error)}</div></div>` : "";
+    const headers = r.headers.map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("\n");
+    const answer = r.status ? `<div class="wh-l">Answer</div><pre class="wh-pre">${esc(r.response || "(empty)")}</pre>` : "";
+    return `${head}${err}<div class="wh-l">POST ${esc(r.url || "(no address)")}</div><pre class="wh-pre">${headers}</pre><div class="wh-l">Body</div><pre class="wh-pre">${esc(r.body)}</pre>${answer}`;
+  };
   // The 8 pages of the sidebar. A page with more parts shows them as tabs at its top.
   const PAGES = [
     { id: "boardinfo", label: "Board", icon: "kanban", board: true, parts: [["boardinfo", "General"], ["sources", "Sources"], ["export", "Export"]] },
@@ -6443,7 +6471,8 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
               typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
-            }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>`;
+            }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>
+          ${whTestHtml(a)}`;
       }
       return `<section class="lane-ed act-ed ${focusAction === a.id ? "focus" : ""}" data-act-id="${esc(a.id)}" aria-label="${esc(a.name)} action">
         <div class="lane-ed-h">${ic(KINDS[a.kind]?.icon || "zap")}<input class="input lane-name" data-af="name" value="${esc(a.name)}" aria-label="Action name" spellcheck="false">
@@ -6500,6 +6529,11 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     };
     main.onchange = (e) => {
       const t = e.target;
+      if (t.matches("[data-wh-key]")) {
+        const a = actAt(t);
+        if (a) whKey[a.id] = t.value;
+        return;
+      }
       if (t.matches("[data-ins-sel]")) {
         const a = actAt(t);
         return typePick(t, a && field(a, a.kind === "agent" ? "prompt" : a.kind === "shell" ? "command" : "body"));
@@ -6514,6 +6548,25 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       const b = e.target.closest("button");
       const a = b && actAt(b);
       if (!a) return;
+      if (b.dataset.wh) {
+        if (b.disabled) return;
+        collect();
+        const label = b.innerHTML;
+        b.disabled = true;
+        b.innerHTML = `${spinner()}${esc(b.textContent.trim())}`;
+        try {
+          const r = await invoke("test_webhook", { action: a, key: whKey[a.id], send: b.dataset.wh === "send", secret: secrets[a.id] || null });
+          whOut[a.id] = whOutHtml(r);
+        } catch (err) {
+          whOut[a.id] = errorHtml(err, "The test did not run");
+        } finally {
+          b.disabled = false;
+          b.innerHTML = label;
+        }
+        const out = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-wh-out]`);
+        if (out) out.innerHTML = whOut[a.id];
+        return;
+      }
       if (b.dataset.kind && b.dataset.kind !== a.kind) {
         a.kind = b.dataset.kind;
         touched = true;
