@@ -429,9 +429,20 @@ body.sb-hidden .tb-tools { display: flex; }
 .board-empty svg.i { width: 22px; height: 22px; color: var(--icon-muted); margin-bottom: 4px; }
 .board-empty b { color: var(--text); font-weight: 500; font-size: 14px; }
 .board-empty .btn { margin-top: 8px; }
-.board { display: grid; grid-template-columns: repeat(var(--lanes, 4), minmax(248px, 1fr)) 30px; gap: 16px; padding: 14px 20px 20px; min-height: 100%; align-items: stretch; }
-.col { display: flex; flex-direction: column; min-width: 0; border-radius: 12px; padding: 4px; margin: -4px; transition: background-color 0.15s, box-shadow 0.15s; }
-.col.drop { background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); }
+/*
+ * --board-pt and --board-pb: the top and bottom padding, which the lanes cover.
+ * --lane-gap: the space between the cards of two lanes. The lanes touch, and
+ * a dashed line between two lanes separates them.
+ */
+.board { --board-pt: 14px; --board-pb: 20px; --lane-gap: 16px; display: grid; grid-template-columns: repeat(var(--lanes, 4), minmax(248px, 1fr)) calc(30px + var(--lane-gap) / 2); gap: 0; padding: var(--board-pt) calc(20px - var(--lane-gap) / 2) var(--board-pb); min-height: 100%; align-items: stretch; }
+.col {
+  display: flex; flex-direction: column; min-width: 0;
+  /* The whole height of the board, over its top and bottom padding; the head stays where the padding ends. */
+  margin: calc(-1 * var(--board-pt)) 0 calc(-1 * var(--board-pb)); padding: var(--board-pt) calc(var(--lane-gap) / 2) calc(var(--board-pb) + 4px);
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.col + .col { border-inline-start: 1.5px dashed color-mix(in srgb, var(--text-muted) 40%, transparent); }
+.col.drop { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 /* During a drag the column under the pointer says what a drop does. */
 .col.drop .col-h::after { content: attr(data-drop); margin-left: auto; color: var(--run-text); font-size: 12px; font-weight: 500; }
 .col-h { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 4px; margin-bottom: 8px; font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em; }
@@ -451,7 +462,7 @@ body.sb-hidden .tb-tools { display: flex; }
 .lane-menu { width: 200px; }
 .menu button.danger b, .menu button.danger svg.i { color: var(--error-fg); }
 .lane-add {
-  align-self: start; width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer;
+  align-self: start; margin-inline-start: calc(var(--lane-gap) / 2); width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer;
   border: 1px dashed var(--border); border-radius: var(--control-radius); background: none; color: var(--text-muted);
 }
 .lane-add:hover { color: var(--text); border-style: solid; background: var(--row-hover); }
@@ -539,7 +550,7 @@ body.sb-hidden .tb-tools { display: flex; }
    so the board and the selected card stay in view. Else it overlays the board. */
 body.drawer-docked .drawer { position: relative; flex: none; box-shadow: none; z-index: auto; }
 body.drawer-docked.has-drawer .lane-add { display: none; }
-body.drawer-docked.has-drawer .board { grid-template-columns: repeat(var(--lanes, 4), minmax(150px, 1fr)); gap: 10px; padding-left: 12px; padding-right: 12px; }
+body.drawer-docked.has-drawer .board { --lane-gap: 10px; grid-template-columns: repeat(var(--lanes, 4), minmax(150px, 1fr)); padding-left: 7px; padding-right: 7px; }
 body.drawer-docked.has-drawer .card { padding: 10px 11px 11px; }
 body.drawer-docked.has-drawer .card .title { font-size: 13.5px; }
 /* Narrow lanes: the hidden lane button must not take the lane name's space. It floats over the head's end and gets a background when it shows. */
@@ -1148,7 +1159,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 
 @media (max-width: 1100px) {
   :root { --sidebar-width: 224px; }
-  .board { grid-template-columns: repeat(var(--lanes, 4), minmax(200px, 1fr)) 30px; gap: 12px; padding: 12px 16px 16px; }
+  .board { --board-pt: 12px; --board-pb: 16px; --lane-gap: 12px; grid-template-columns: repeat(var(--lanes, 4), minmax(200px, 1fr)) calc(30px + var(--lane-gap) / 2); padding: var(--board-pt) calc(16px - var(--lane-gap) / 2) var(--board-pb); }
   .topbar, .filterbar { padding-left: 16px; padding-right: 16px; }
 }
 /* Narrow: no sidebar. The top bar takes its search and settings, and keeps the needs-you count.
@@ -1160,7 +1171,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .tb-count { display: none !important; }
   .tb-info h1.tb-wide { display: none; }
   .tb-boards:not(.hidden) { display: block; }
-  .board { grid-template-columns: repeat(var(--lanes, 4), 85%) 30px; }
+  .board { grid-template-columns: repeat(var(--lanes, 4), 85%) calc(30px + var(--lane-gap) / 2); }
   .board-scroll { scroll-snap-type: x mandatory; scroll-padding-left: 12px; }
   .col { scroll-snap-align: start; }
   .drawer-resize, .sb-toggle { display: none; }
@@ -1243,7 +1254,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .fb-sync { position: sticky; right: -12px; flex: none; margin-right: -12px; padding: 0 12px 0 8px; background: linear-gradient(to right, transparent, var(--canvas) 8px); }
 :where(.compact) .fb-sync:not(.bad) .lbl { display: none; }
 /* Board */
-:where(.compact) .board { gap: 8px; padding: 6px 10px 12px; }
+:where(.compact) .board { --board-pt: 6px; --board-pb: 12px; --lane-gap: 8px; padding: var(--board-pt) calc(10px - var(--lane-gap) / 2) var(--board-pb); }
 :where(.compact) .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }
 :where(.compact) .col-list { gap: 6px; }
 :where(.compact) .col-empty { min-height: 64px; padding: 12px 10px; }
@@ -1283,7 +1294,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   /* A filter menu opens as a sheet at the bottom, so the scroll row does not cut it off. */
   .fmenu { position: fixed; left: 8px; right: 8px; top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: 60dvh; transform-origin: bottom center; z-index: 30; }
   .fmenu button { padding: 9px 10px; }
-  .board { grid-template-columns: repeat(var(--lanes, 4), 88%) 30px; }
+  .board { grid-template-columns: repeat(var(--lanes, 4), 88%) calc(30px + var(--lane-gap) / 2); }
   .board-scroll { scroll-padding-left: 10px; }
   #toasts { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100% - 16px); }
   /* The top bar: the spinner says that agents work, and the search takes the rest of the row. */
@@ -1691,9 +1702,11 @@ body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work { dis
 .ap-tag svg.i { width: 10px; height: 10px; }
 .ap-tag.place { background: var(--accent); border-color: var(--accent); color: var(--accent-fg, #fff); font-weight: 600; font-variant-numeric: tabular-nums; }
 /* The Up next lane: Jira never fills it, Autopilot takes its cards. */
-.col.ap-lane { background: color-mix(in srgb, var(--accent) 4%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 30%, transparent); }
+/* Up next: an accent tint, and accent dashed lines on both sides (the next lane leaves out its own line). */
+.col.ap-lane { border-inline: 1.5px dashed color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 4%, transparent); }
+.col.ap-lane + .col { border-inline-start-color: transparent; }
 .col.ap-lane .col-h > svg.i { color: var(--run-text); }
-.col.ap-lane.drop { background: color-mix(in srgb, var(--accent) 8%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent); }
+.col.ap-lane.drop { background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
 .ap-lane-hint { display: flex; align-items: flex-start; gap: 6px; margin: -4px 4px 8px; font-size: 12px; line-height: 1.4; color: var(--text-muted); }
 .ap-lane-hint svg.i { width: 12px; height: 12px; flex: none; margin-top: 2px; color: var(--run-text); }
 .ap-sec { display: grid; gap: 2px; }
