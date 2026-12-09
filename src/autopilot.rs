@@ -53,6 +53,9 @@ pub struct Status {
     /// By ticket key: the place of each ticket in Autopilot's line, from 1.
     /// For the cards of the lane and the ticket panel.
     pub places: BTreeMap<String, u32>,
+    /// By ticket key: why Autopilot does not take a card of its lane (all of
+    /// them, also the ones that `skipped` leaves out). For the cards.
+    pub why: BTreeMap<String, String>,
     /// Autopilot picks up tickets, but the board has no lane for it: a
     /// board-only lane ("Up next") that only the user puts cards in.
     pub no_lane: bool,
@@ -80,8 +83,17 @@ pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap
     let ap = &b.autopilot;
     let working = working(runs);
     let lane = from_lane(b);
-    let hidden = tickets.iter().filter(|t| t.board == b.id && t.column == lane && !shown(&t.ticket, &b.filter, mrs)).count() as u32;
+    let hidden_keys: Vec<&str> = tickets
+        .iter()
+        .filter(|t| !lane.is_empty() && t.board == b.id && t.column == lane && !shown(&t.ticket, &b.filter, mrs))
+        .map(|t| t.ticket.key.as_str())
+        .collect();
+    let hidden = hidden_keys.len() as u32;
     let (next, skipped) = queue(b, tickets, runs, mrs);
+    let mut why: BTreeMap<String, String> = skipped.iter().map(|q| (q.key.clone(), q.reason.clone())).collect();
+    for k in hidden_keys {
+        why.insert(k.to_string(), HIDDEN.to_string());
+    }
     let places = next.iter().enumerate().map(|(i, q)| (q.key.clone(), i as u32 + 1)).collect();
     let spent = spent_today();
     let gate = gate(ap, t3_online, working, spent, Local::now().naive_local());
@@ -111,6 +123,7 @@ pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap
         skipped: skipped.into_iter().take(5).collect(),
         hidden,
         places,
+        why,
         no_lane: ap.pick_up && lane.is_empty(),
         log: read_log().into_iter().rev().filter(|e| on_board(e, b, runs)).take(6).collect(),
     }
@@ -233,6 +246,41 @@ pub fn from_lane(b: &Board) -> String {
     String::new()
 }
 
+/// Why the queue skips a ticket that had a run before the user put it in the lane.
+const HAD_RUN: &str = "It had an agent run. Move it out of the lane and back to start a new run";
+
+/// Why the queue leaves out a ticket that the board filters hide.
+const HIDDEN: &str = "The board filters hide it";
+
+/// True when the run's agent is done: no agent works, and none waits for an answer.
+fn ended(r: &Run) -> bool {
+    !r.live && matches!(r.phase, Phase::ImplDone | Phase::Passed | Phase::NeedsYou | Phase::Failed)
+}
+
+/// The user moved a card to `lane` on the board. A move into Autopilot's
+/// lane means "start this": an ended run may be followed by a new one, the
+/// old start error is forgotten, and Autopilot looks at once (not at its next
+/// tick). A move to another lane takes that back.
+pub fn moved_by_hand(sh: &S, board: &str, key: &str, lane: &str) {
+    let b = sh.board(board);
+    let queue = from_lane(&b);
+    let into = !queue.is_empty() && lane == queue;
+    if let Some(r) = sh.get_run(key) {
+        let again = into && ended(&r) && !sh.is_live(key);
+        if r.again != again {
+            sh.update(key, |r| r.again = again);
+        }
+    }
+    if !into {
+        return;
+    }
+    if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
+        m.remove(&(b.id.clone(), key.to_string()));
+    }
+    let sh = sh.clone();
+    tauri::async_runtime::spawn(async move { tick(&sh).await });
+}
+
 /// Tickets that Prompt Factory could not start, with the reason. A ticket
 /// stays here until it leaves the lane or the app starts again. By (board, key):
 /// each board cleans only its own entries.
@@ -336,8 +384,8 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, m
     };
     let filter = &b.filter;
     for b in tickets.iter().filter(|t| !lane.is_empty() && t.board == board && t.column == lane && shown(&t.ticket, filter, mrs)) {
-        let reason = if runs.contains_key(&b.ticket.key) {
-            Some("It had an agent run".to_string())
+        let reason = if runs.get(&b.ticket.key).is_some_and(|r| !r.again) {
+            Some(HAD_RUN.to_string())
         } else {
             not_started(board, &b.ticket.key).map(|e| format!("Could not start: {e}"))
         };
@@ -513,7 +561,8 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
 
     // Tries: the run keeps its slot, so the number of agents does not stop them.
     if ap.retries > 0 && matches!(gate(&ap, t3, 0, spent_today(), now), Gate::Open | Gate::Agents) {
-        for r in runs.iter().filter(|r| r.phase == Phase::Failed && r.retryable && !r.live) {
+        // A run that the user put back in the lane starts again from the queue, not as a try.
+        for r in runs.iter().filter(|r| r.phase == Phase::Failed && r.retryable && !r.live && !r.again) {
             if r.auto_tries >= ap.retries || minutes_since(&r.phase_since) < ap.retry_wait_min as i64 {
                 continue;
             }
@@ -1139,7 +1188,24 @@ mod tests {
         runs.insert("A-1".to_string(), Run { key: "A-1".into(), phase: Phase::Passed, ..Default::default() });
         let (next, skip) = queue(&c, &tickets, &runs, &no_mrs());
         assert!(next.is_empty());
-        assert_eq!(skip[0].reason, "It had an agent run");
+        assert_eq!(skip[0].reason, HAD_RUN);
+        // Put in the lane again by the user: taken.
+        runs.get_mut("A-1").unwrap().again = true;
+        let (next, skip) = queue(&c, &tickets, &runs, &no_mrs());
+        assert_eq!(next[0].key, "A-1");
+        assert!(skip.is_empty());
+    }
+
+    #[test]
+    fn only_an_ended_run_can_start_again() {
+        let r = |phase| Run { phase, ..Default::default() };
+        for p in [Phase::ImplDone, Phase::Passed, Phase::NeedsYou, Phase::Failed] {
+            assert!(ended(&r(p)), "{p:?}");
+        }
+        for p in [Phase::Implementing, Phase::Qa, Phase::NeedsInput] {
+            assert!(!ended(&r(p)), "{p:?}");
+        }
+        assert!(!ended(&Run { live: true, ..r(Phase::Failed) }));
     }
 
     #[test]

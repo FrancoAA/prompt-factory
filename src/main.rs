@@ -388,7 +388,11 @@ commands! {
     async fn move_ticket(&sh, key: String, lane: String, board: Option<String>) -> Snapshot {
         // When Jira does not follow, the card's `hold` says why.
         let board = board.unwrap_or_else(|| sh.board_of(&key));
-        snap(&sh, engine::enter_lane(&sh, &board, &key, &lane).await)
+        let res = engine::enter_lane(&sh, &board, &key, &lane).await;
+        if res.is_ok() {
+            autopilot::moved_by_hand(&sh, &board, &key, &lane);
+        }
+        snap(&sh, res)
     }
 
     /// "Try Jira again" for a card that the board holds in a lane.
