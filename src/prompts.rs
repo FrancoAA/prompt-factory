@@ -101,7 +101,7 @@ pub fn implement_schema() -> Value {
                 "description": "done: the ticket is implemented and committed. no_change: the code already does what the ticket asks, so you committed nothing. needs_input: you cannot continue without an answer from the user."
             }),
         ),
-        ("summary", text("What you changed and how you tested it, in 1 to 6 short sentences.")),
+        ("summary", text(&summary_text("What you changed and how you tested it."))),
         ("question", text("When result is needs_input: one clear question for the user. Otherwise an empty string.")),
         ("repository", text("Absolute path of the main checkout of the repository you changed. Empty if you did not choose one yet.")),
         ("worktree", text("Absolute path of the git worktree where you made the change. Empty if none yet.")),
@@ -131,7 +131,7 @@ pub fn qa_schema() -> Value {
                 "description": "fail when there is at least one blocker; else pass. Minor findings do not fail the ticket."
             }),
         ),
-        ("summary", text("What you checked and the result, in 1 to 5 short sentences.")),
+        ("summary", text(&summary_text("What you checked and the result."))),
         ("reviewed_commit", text("The full SHA of the branch head that you reviewed.")),
         ("findings", json!({ "type": "array", "description": "Each problem you found. Empty when there are none.", "items": finding })),
     ])
@@ -165,9 +165,18 @@ fn match_on(project_key: &str, project_name: &str) -> String {
     }
 }
 
+/// The `summary` field's description: what it says, in a format that the
+/// board, Jira comments and merge requests show well.
+pub fn summary_text(what: &str) -> String {
+    format!(
+        "{what} Markdown: first one short sentence with the result, then at most 6 short bullets (`- `), one fact each. \
+Put commands, file paths, branches, commit SHAs and IDs in backticks. No headings."
+    )
+}
+
 /// What an agent of a custom action returns.
 pub fn action_schema(readiness: bool) -> Value {
-    let summary = ("summary", text("What you did and the result, in 1 to 6 short sentences."));
+    let summary = ("summary", text(&summary_text("What you did and the result.")));
     if !readiness {
         return object(&[summary]);
     }
