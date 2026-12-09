@@ -153,7 +153,7 @@ function apDrawPanel() {
     ? `<p class="help ap-hidden">${ic("filter")}${st.hidden === 1 ? "1 ticket" : `${st.hidden} tickets`} in this lane ${st.hidden === 1 ? "is" : "are"} hidden by the filters. Autopilot does not start ${st.hidden === 1 ? "it" : "them"}.</p>`
     : "";
   const next = st.noLane
-    ? `<section><div class="ap-lbl">Up next</div><p class="help" style="margin:0">Autopilot needs an Up next lane: a lane that no Jira status fills. Choose a From lane in Settings → Autopilot. One choice is a new Up next lane.</p></section>`
+    ? `<section><div class="ap-lbl">Up next</div><p class="help" style="margin:0">Autopilot needs an Up next lane. Choose one in Settings → Autopilot.</p></section>`
     : ap.pickUp
     ? `<section><div class="ap-lbl">${esc(laneName(ap.fromLane))}</div><div class="ap-q">${
         st.next.length || st.skipped.length
@@ -309,7 +309,7 @@ function showAutopilotPage(main, cfg, b, changed) {
     const agent = cfg.agents.implement;
     const agentText = esc(harnessLabel(agent) || "The default agent");
     main.innerHTML = `
-      <div><h3>Autopilot</h3><p class="d">Autopilot does steps that wait for you. Each step it does goes on the card's timeline and in the Autopilot log. The Autopilot button in the top bar pauses it.</p>
+      <div><h3>Autopilot</h3><p class="d">Autopilot does the steps that wait for you. Pause it from the top bar.</p>
         <div class="seg ap-presets" role="radiogroup" aria-label="Preset">${Object.entries(AP_PRESETS)
           .map(([k, p]) => `<button type="button" role="radio" data-preset="${k}" class="${ap.preset === k ? "on" : ""}" aria-checked="${ap.preset === k}"><b>${p.title}</b><span>${p.text}</span></button>`)
           .join("")}</div>
@@ -319,12 +319,12 @@ function showAutopilotPage(main, cfg, b, changed) {
       </div>
       <div class="ap-sec"><h3>Pick up tickets</h3>
         <div class="ap-rows">
-          ${row("Start tickets without me", "When an agent slot is free, Autopilot starts the next ticket. It skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work.", sw("pickUp", ap.pickUp, "Start tickets without me"))}
+          ${row("Start tickets without me", "When an agent slot is free, Autopilot starts the next ticket, with no start dialog.", sw("pickUp", ap.pickUp, "Start tickets without me"))}
           ${
             ap.pickUp
               ? `${row(
                   "From lane",
-                  "Cards get into this lane only when you drag them there: Jira never fills it. A lane with no Jira status, that is not the first, the agent's or the last lane.",
+                  "Only the cards that you drag there. Jira never fills it.",
                   `<select class="input" data-apk="fromLane" aria-label="From lane" style="width:170px">${optionsHtml(
                     [
                       ...(apLaneOk(b, ap.fromLane) ? [] : [["", "Choose a lane"]]),
@@ -347,7 +347,7 @@ function showAutopilotPage(main, cfg, b, changed) {
             "An agent asks a question",
             `${
               ap.questions === "standin"
-                ? `A stand-in agent reads the ticket, the code and the question, and answers only when it is sure. Else the question waits for you. It uses the QA agent of Settings → Agents, at most 3 times for a ticket. Each answer shows on the timeline.`
+                ? `A stand-in agent answers only when it is sure. Else the question waits for you.`
                 : "The question waits for you."
             }`,
             seg("questions", [["wait", "Wait for me"], ["standin", "Stand-in answers"]], ap.questions || "wait")
@@ -355,32 +355,32 @@ function showAutopilotPage(main, cfg, b, changed) {
           ${
             // Only a board with a QA step has QA rounds.
             b.lanes.some((l) => laneHas(l, "startQa"))
-              ? `${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "Autopilot moves the card with the open findings, and the run waits there for you." : "The run waits on its card for you."} The number of rounds is in the QA step on the Lanes page.`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
+              ? `${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "The card moves there and waits for you." : "The card waits for you."}`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
           ${ap.qaFail === "lane" ? row("Lane", b.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Lanes page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}`
               : ""
           }
-          ${row("A run fails", "When T3 Code or its CLI failed, for example T3 Code stopped. A failure of the agent's work is not tried again.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
+          ${row("A run fails", "Only when T3 Code failed, not the agent's work.", `<div class="ap-inl">Try again ${num("retries", ap.retries, 0, 5, "Tries")} times, wait ${num("retryWaitMin", ap.retryWaitMin, 1, 120, "Minutes to wait")} min</div>`)}
         </div>
       </div>
       <div class="ap-sec"><h3>Merge requests</h3>
-        ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}Autopilot reads the pipeline and the conflicts from GitLab. Connect GitLab in Settings → Connections → GitLab.</p>`}
-        <p class="help ap-note">${ic("gitMerge")}<span>To merge after approval, add the step <b>Merge when approved</b> to a lane in Settings → Lanes. The pause holds those merges too.</span></p>
+        ${snap.gitlab ? "" : `<p class="help ap-note">${ic("info")}These need GitLab. Connect it in Settings → Connections → GitLab.</p>`}
+        <p class="help ap-note">${ic("gitMerge")}<span>To merge after approval, add <b>Merge when approved</b> to a lane.</span></p>
         <div class="ap-rows">
           ${row(
             "Fix a failed pipeline",
-            "When the work is done and the pipeline of its merge request fails, Autopilot sends the failed jobs and the end of their logs to the developer agent. QA does not run again.",
+            "The developer agent gets the failed jobs and fixes them. QA does not run again.",
             `<div class="ap-inl">${ap.fixPipeline ? `Up to ${num("pipelineTries", ap.pipelineTries, 1, 5, "Pipeline fixes for one ticket")} times` : ""}${sw("fixPipeline", ap.fixPipeline, "Fix a failed pipeline")}</div>`
           )}
           ${row(
             "Fix merge conflicts",
-            "Autopilot asks the developer agent to rebase onto the target branch and fix the conflicts. At most 2 times for a ticket.",
+            "The developer agent rebases and fixes the conflicts, at most 2 times for a ticket.",
             sw("fixConflicts", ap.fixConflicts, "Fix merge conflicts")
           )}
         </div>
       </div>
       <div class="ap-sec"><h3>Limits</h3>
         <div class="ap-rows">
-          ${row("Agents at the same time", "Autopilot starts no ticket when this many agents work. Agents you start count too.", `<div class="ap-inl">${num("maxAgents", ap.maxAgents, 1, 20, "Agents at the same time")}</div>`)}
+          ${row("Agents at the same time", "Agents that you start count too.", `<div class="ap-inl">${num("maxAgents", ap.maxAgents, 1, 20, "Agents at the same time")}</div>`)}
           ${row(
             "Daily budget",
             `${st.spent != null ? `Today: ${fmtCost(st.spent)}, with the prices of the Stats page. ` : ""}When the budget is used, Autopilot starts nothing and tries nothing again. Agents that work continue. 0: no budget.`,
@@ -388,7 +388,7 @@ function showAutopilotPage(main, cfg, b, changed) {
           )}
           ${row(
             "Working hours",
-            "Outside these hours Autopilot starts nothing and tries nothing again. Agents that work continue.",
+            "Outside these hours Autopilot starts nothing.",
             `<div class="ap-inl">${
               ap.hours.on
                 ? `<select class="input" data-apk="hours.days" aria-label="Days" style="width:110px"><option value="weekdays" ${ap.hours.days !== "every" ? "selected" : ""}>Mon–Fri</option><option value="every" ${ap.hours.days === "every" ? "selected" : ""}>Every day</option></select>${timeSel("hours.start", ap.hours.start, "Start")}–${timeSel("hours.end", ap.hours.end, "End")}`
