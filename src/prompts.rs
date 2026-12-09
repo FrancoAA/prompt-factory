@@ -522,13 +522,20 @@ pub struct QaContext<'a> {
     pub last_reviewed: &'a str,
     /// Main checkout of the repository. Set when the QA agent must make its own worktree.
     pub own_worktree_from: &'a str,
+    /// The message goes to the QA thread of the last round.
+    pub same_thread: bool,
 }
 
 /// Where the QA agent finds the change: the `{{implementation}}` value.
 fn implementation_block(c: &QaContext) -> String {
     let (branch, base) = (c.impl_branch, c.base_branch);
     let mut s = String::new();
-    if c.own_worktree_from.is_empty() {
+    if c.own_worktree_from.is_empty() && c.same_thread {
+        s.push_str(&format!(
+            "- Branch: `{branch}`, made from `{base}`. The developer added commits to it after your last round. \
+First bring your worktree to its newest commit: `git reset --hard {branch}`. You do not change the code, so this loses nothing.\n"
+        ));
+    } else if c.own_worktree_from.is_empty() {
         s.push_str(&format!(
             "- Branch: `{branch}`, made from `{base}`. Your worktree is a new branch made from it, so you have all of its commits.\n"
         ));
@@ -1032,6 +1039,7 @@ mod tests {
             previous_findings: &findings,
             last_reviewed: "abc123",
             own_worktree_from: "",
+            same_thread: false,
         };
         let d = qa_prompt(&ctx, "");
         assert!(d.contains("`git diff abc123..HEAD`") && d.contains("Developer: won't fix: the ticket asks for 5"));
@@ -1045,6 +1053,9 @@ mod tests {
         // Round 1: {{previous_findings}} is empty and leaves no gap.
         let r1 = qa_prompt(&QaContext { round: 1, ..ctx }, "");
         assert!(!r1.contains("QA round") && !r1.contains("\n\n\n"));
+        // The QA thread of the last round: it updates its worktree first.
+        let same = qa_prompt(&QaContext { same_thread: true, ..ctx }, "");
+        assert!(same.contains("`git reset --hard handoff/pay-7`") && !same.contains("Your worktree is a new branch"));
     }
 
     #[test]

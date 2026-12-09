@@ -5350,6 +5350,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       fields: [],
       outcomes: [{ name: "done", when: "You finished the task.", lane: "", wait: true }],
       effects: [],
+      newThread: false,
     };
     (bd.stages ||= []).push(st);
     touched = true;
@@ -5475,6 +5476,12 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
               : st.workspace === "mergeRequest"
                 ? `<p class="help gap-top">The agent works in the T3 Code project whose <code>origin</code> is the merge request's repository. When no project has it, the agent clones the repository in its own folder.</p>`
                 : ""
+          }
+          ${
+            st.workspace === "branch" || st.workspace === "mergeRequest"
+              ? `<p class="help gap-top">Each run gets a new thread, because each run makes its own worktree.</p>`
+              : `<label class="check gap-top"><input type="checkbox" data-sf-check="newThread" ${st.newThread ? "checked" : ""}><span>Start a new thread each run</span></label>
+                 <p class="help check-help">Off: a new run on the same card goes to the thread of the last run, when that thread is free. The agent then knows its earlier work.</p>`
           }</div>
         <div class="field"><div class="field-h"><label for="stg-prompt">Prompt</label>${insertMenu()}</div>
           <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea>
@@ -5546,6 +5553,11 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       if (!st) return;
       if (t.matches("[data-stg-ins]")) return typePick(t, $("#stg-prompt", main));
       if (t.dataset.sf === "projectId") st.projectId = t.value;
+      if (t.dataset.sfCheck) {
+        st[t.dataset.sfCheck] = t.checked;
+        touched = true;
+        return;
+      }
       if (t.dataset.ef && (t.tagName === "SELECT" || t.type === "checkbox")) {
         const e = st.effects[Number(t.dataset.ei)];
         e[t.dataset.ef] = t.type === "checkbox" ? t.checked : t.value;
@@ -6355,6 +6367,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       prompt: "",
       postComment: false,
       readiness: false,
+      newThread: false,
       command: "",
       folder: "",
       timeoutMinutes: 10,
@@ -6404,7 +6417,9 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
             <p class="help">Prompt Factory adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project.</p></div>
           <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
           <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
-          <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>`;
+          <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>
+          <label class="check"><input type="checkbox" data-af="newThread" ${a.newThread ? "checked" : ""}><span>Start a new thread each run</span></label>
+          <p class="help check-help">Off: a new run on the same card goes to the thread of the last run, when that thread is free. The agent then knows its earlier work.</p>`;
       } else if (a.kind === "shell") {
         body = `<div class="field">${labelRow("Command", "shell", "Insert a variable…")}<textarea class="input mono" data-af="command" rows="3" spellcheck="false" placeholder="For example: notify-send &quot;$HANDOFF_KEY entered $HANDOFF_LANE&quot;">${esc(a.command)}</textarea>
             <p class="help">Runs with <code>sh</code> on this machine. The ticket's values are in environment variables, not placeholders, so text from Jira cannot run as a command. Exit code 0 means done; any other code means failed.</p></div>
@@ -6466,7 +6481,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       }
       const f = t.dataset.af;
       if (!f) return;
-      if (f === "postComment" || f === "readiness") a[f] = t.checked;
+      if (f === "postComment" || f === "readiness" || f === "newThread") a[f] = t.checked;
       else if (f === "timeoutMinutes") a.timeoutMinutes = Math.max(1, Math.min(240, parseInt(t.value, 10) || 10));
       else a[f] = t.value;
       if (f === "secretHeader") {

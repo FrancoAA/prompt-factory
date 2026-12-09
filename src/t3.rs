@@ -85,6 +85,10 @@ pub struct ThreadState {
     pub last_assistant: String,
     /// The pull and merge requests that T3 Code links to the thread.
     pub pull_requests: Vec<ThreadPr>,
+    pub archived: bool,
+    /// The provider instance and the model of the thread.
+    pub provider: String,
+    pub model: String,
 }
 
 /// A pull or merge request that T3 Code links to a thread.
@@ -107,6 +111,16 @@ impl ThreadState {
                 self.status.as_str(),
                 "running" | "starting" | "queued" | "pending"
             )
+    }
+    /// A new turn can go to the thread with this harness: no agent works in
+    /// it, it waits for nothing, it is not archived, and it has the same
+    /// provider and model (a changed setting gets a new thread).
+    pub fn can_take_turn(&self, h: &Harness) -> bool {
+        !self.is_busy()
+            && self.pending_requests == 0
+            && !self.archived
+            && (h.provider.is_empty() || h.provider == self.provider)
+            && (h.model.is_empty() || h.model == self.model)
     }
     pub fn is_failed(&self) -> bool {
         let s = self.status.to_ascii_lowercase();
@@ -524,7 +538,19 @@ impl T3 {
                 })
                 .filter(|p| p.number > 0 && !p.repository.is_empty())
                 .collect(),
+            archived: t["archived"].as_bool().unwrap_or(false),
+            provider: str_of(&t["providerInstanceId"]),
+            model: str_of(&t["model"]),
         })
+    }
+
+    /// The thread, when a new turn with this harness can go to it (see
+    /// `ThreadState::can_take_turn`). None for an empty id or a thread that is gone.
+    pub async fn reusable(&self, id: &str, h: &Harness) -> Option<ThreadState> {
+        if id.is_empty() {
+            return None;
+        }
+        self.thread_show(id).await.ok().filter(|s| s.can_take_turn(h))
     }
 
     /// Looks for a new thread by its title every 3 s, at most `tries` times,
@@ -831,6 +857,19 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_new_turn_goes_only_to_a_free_thread_with_the_same_model() {
+        let h = Harness { provider: "claudeAgent".into(), model: "m1".into(), options: vec![] };
+        let free = ThreadState { status: "completed".into(), provider: "claudeAgent".into(), model: "m1".into(), ..Default::default() };
+        assert!(free.can_take_turn(&h));
+        assert!(free.can_take_turn(&Harness::default()), "the default agent: any model");
+        assert!(!ThreadState { active_run_id: "r".into(), ..free.clone() }.can_take_turn(&h), "busy");
+        assert!(!ThreadState { pending_requests: 1, ..free.clone() }.can_take_turn(&h), "waits for an approval");
+        assert!(!ThreadState { archived: true, ..free.clone() }.can_take_turn(&h), "archived");
+        assert!(!ThreadState { model: "m2".into(), ..free.clone() }.can_take_turn(&h), "another model");
+        assert!(!ThreadState { provider: "codex".into(), ..free }.can_take_turn(&h), "another provider");
+    }
 
     #[test]
     fn harnesses_follow_the_provider_lists() {

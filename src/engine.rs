@@ -107,6 +107,8 @@ pub struct Run {
     pub auto_repo: bool,
     pub impl_thread: Option<ThreadRef>,
     pub qa_thread: Option<ThreadRef>,
+    /// The finding reviewer's thread. Each QA round's check goes to it.
+    pub review_thread: Option<ThreadRef>,
     pub phase: Phase,
     pub phase_since: String,
     /// Which agent the user must answer when phase is NeedsInput.
@@ -191,6 +193,7 @@ impl Default for Run {
             auto_repo: false,
             impl_thread: None,
             qa_thread: None,
+            review_thread: None,
             phase: Phase::Implementing,
             phase_since: now(),
             waiting_on: Agent::Implement,
@@ -2357,6 +2360,12 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
         run.base_branch.clone()
     };
     let previous = run_findings(&run);
+    // From round 2 the QA thread of the last round checks again: it knows its
+    // findings. A thread that is gone, busy or on another model gets a new one.
+    let reuse = match run.qa_thread.as_ref().filter(|_| run.round > 1) {
+        Some(t) => sh.t3.reusable(&t.id, &run.qa).await,
+        None => None,
+    };
     let ctx = prompts::QaContext {
         ticket: &ticket,
         comments: &comments,
@@ -2372,6 +2381,7 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
         } else {
             ""
         },
+        same_thread: reuse.is_some(),
     };
     let prompt = prompts::qa_prompt(&ctx, &sh.config().prompts.qa);
     let stamp = chrono::Utc::now().format("%H%M%S");
@@ -2379,25 +2389,35 @@ async fn start_qa_in(sh: &S, key: &str, lane: &str) -> Result<()> {
     let title = format!("{key} · QA round {} · {}", run.round, ticket.summary);
 
     let qa_label = sh.t3.harness_label(&run.qa);
+    let same = reuse.is_some();
     sh.update(key, |r| {
-        r.qa_thread = None;
+        if !same {
+            r.qa_thread = None;
+        }
         r.set_phase(Phase::Qa);
-        r.event(
+        let e = r.event(
             "qa",
             format!("QA agent started · {qa_label} · round {}", r.round),
         );
+        if same {
+            e.detail = "In the QA thread of the last round".into();
+        }
     });
-    let (worktree_base, branch) = if run.auto_repo {
-        (String::new(), String::new())
+    let target = if let Some(t) = reuse {
+        TurnTarget::Send { thread_id: t.id }
     } else {
-        (impl_branch, qa_branch)
-    };
-    let target = TurnTarget::Start {
-        project_id: run.project_id.clone(),
-        title,
-        harness: run.qa.clone(),
-        worktree_base,
-        branch,
+        let (worktree_base, branch) = if run.auto_repo {
+            (String::new(), String::new())
+        } else {
+            (impl_branch, qa_branch)
+        };
+        TurnTarget::Start {
+            project_id: run.project_id.clone(),
+            title,
+            harness: run.qa.clone(),
+            worktree_base,
+            branch,
+        }
     };
     spawn_turn(sh.clone(), key.to_string(), Agent::Qa, target, prompt);
     let from = arrive(sh, key, lane).await;
@@ -2580,7 +2600,15 @@ async fn review_findings(
     };
     let label = sh.t3.harness_label(&cfg.agents.reviewer);
     sh.event(key, "info", format!("The reviewer checks {} finding{} · {label}", blockers.len(), if blockers.len() == 1 { "" } else { "s" }));
-    let target = TurnTarget::scratch(project_id, format!("{key} · check QA findings · round {}", run.round), cfg.agents.reviewer.clone());
+    // One reviewer thread for the ticket: each round's check goes to it.
+    let reuse = match &run.review_thread {
+        Some(t) => sh.t3.reusable(&t.id, &cfg.agents.reviewer).await,
+        None => None,
+    };
+    let target = match reuse {
+        Some(t) => TurnTarget::Send { thread_id: t.id },
+        None => TurnTarget::scratch(project_id, format!("{key} · check QA findings"), cfg.agents.reviewer.clone()),
+    };
     let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
     sh.live.lock().unwrap().insert(key.to_string());
     let res = sh.t3.run_turn(&target, &msg, &prompts::review_schema()).await;
@@ -2589,6 +2617,11 @@ async fn review_findings(
         Ok(r) => r,
         Err(e) => return fail(e.to_string()),
     };
+    if !res.thread_id.is_empty() {
+        sh.update(key, |r| {
+            r.review_thread.get_or_insert_with(ThreadRef::default).id = res.thread_id.clone();
+        });
+    }
     let Some(out) = res.output else {
         return fail(res.why("no answer"));
     };

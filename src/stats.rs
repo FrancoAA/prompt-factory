@@ -351,9 +351,10 @@ pub fn collect(sh: &S) -> StatsData {
                 .unwrap_or_default();
             let link = crate::engine::thread_url("", &env_id, &t.id);
             for turn in &t.turns {
-                // The round counts the QA failures before the turn. A QA title can
-                // name an old round when QA starts again, so the events win.
-                let round = if k.kind == "implement" || (k.kind == "qa" && !fails.is_empty()) {
+                // The round counts the QA failures before the turn. A QA or reviewer
+                // thread takes the turns of several rounds, and a QA title can name
+                // an old round when QA starts again, so the events win.
+                let round = if k.kind == "implement" || ((k.kind == "qa" || k.kind == "review") && !fails.is_empty()) {
                     1 + fails.iter().filter(|f| f.as_str() < turn.started.as_str()).count() as u32
                 } else {
                     k.round
@@ -495,6 +496,9 @@ mod tests {
         assert_eq!((k.kind, k.round), ("qa", 3));
         let k = kind_of("AP-1 · check QA findings · round 2", "AP-1", &acts);
         assert_eq!((k.kind, k.round), ("review", 2));
+        // One reviewer thread for all rounds: its title has no round.
+        let k = kind_of("AP-1 · check QA findings", "AP-1", &acts);
+        assert_eq!((k.kind, k.round), ("review", 1));
         let k = kind_of("AP-1 · Generate Recording and Images", "AP-1", &acts);
         assert_eq!((k.kind, k.name.as_str()), ("action", "Generate Recording and Images"));
         let k = kind_of("AP-1 · Fix the refund rounding", "AP-1", &acts);
