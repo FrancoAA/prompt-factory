@@ -1,10 +1,12 @@
 # Themes
 
-Each file here is one Prompt Factory theme. Prompt Factory does not build themes into the app: it reads JSON files from three folders, and the first file with an id wins.
+Each file here is one Prompt Factory theme. Prompt Factory reads JSON files from three folders, and the first file with an id wins.
 
-1. Your themes: `~/.config/handoff/themes/` (Settings → Appearance → **Open themes folder**).
-2. Prompt Factory's themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files of this folder there.
+1. Your themes: `~/.config/handoff/themes/` (Settings → App → Appearance → **Open themes folder**).
+2. Prompt Factory's themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files of this folder there. The app also has a copy of the files of this folder in its binary, so an app from a `.dmg`, `.msi` or `.exe` installer has them too. A file in a folder wins over the copy.
 3. T3 Code's custom themes: `~/.t3/userdata/themes/`.
+
+To add a theme to Prompt Factory, add its file here and its line to `BUILT_IN` in `src/themes.rs`. A test fails if the two lists are not the same.
 
 The theme's id is the file name without `.json`: letters, digits, `-` and `_`. To change a theme of Prompt Factory, copy its file to your folder with the same name and change the copy. Settings → Appearance shows a new file when you open the page or click **Read the files again**. If a file is not a theme, the page says why.
 

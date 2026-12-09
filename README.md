@@ -379,10 +379,10 @@ Prompt Factory uses the T3 Code style: the same sidebar shell, controls, type an
 
 ### Themes are files
 
-A theme is a JSON file. Prompt Factory does not have themes in its binary. It reads these folders when it starts, when its window gets focus, and when you click *Read the files again*. If two files have the same id (the file name), the first folder wins:
+A theme is a JSON file. Prompt Factory reads these folders when it starts, when its window gets focus, and when you click *Read the files again*. If two files have the same id (the file name), the first folder wins:
 
 1. Your themes: `~/.config/handoff/themes/` (*Open themes folder* opens it).
-2. The stock themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files from `themes/` in this repository to it.
+2. The stock themes: `~/.local/share/handoff/themes/`. `scripts/install.sh` copies the files from `themes/` in this repository to it. The app also has a copy of these files in its binary, so the stock themes are there when you install from a `.dmg`, `.msi` or `.exe`. A file in a folder wins over the copy.
 3. Your T3 Code custom themes: `~/.t3/userdata/themes/`.
 
 To make a theme, copy a file from `themes/` to your folder, change its name and colours, and click *Read the files again*. `themes/README.md` gives the format and each colour role. A file with an error shows in a list with the reason, and the other themes still work.
