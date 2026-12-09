@@ -911,18 +911,44 @@ body.resizing .drawer { animation: none; }
 .qa-row .check input { margin: 0; }
 
 /* ---------- settings ---------- */
-/* A fixed height, so the footer does not move from tab to tab. */
-.settings { display: grid; grid-template-columns: 184px 1fr; grid-template-rows: minmax(0, 1fr); height: min(540px, calc(100vh - 5vh - 190px)); border-top: 1px solid var(--border); margin-top: 14px; min-height: 0; }
-.side { padding: 10px 8px; display: grid; gap: 2px; align-content: start; overflow-y: auto; min-height: 0; background: color-mix(in srgb, var(--muted) 70%, transparent); border-right: 1px solid var(--border); }
-.side button { display: flex; gap: 9px; align-items: center; text-align: left; height: 32px; padding: 0 10px; border-radius: var(--control-radius); color: var(--text-muted); background: none; border: 0; cursor: pointer; font-size: 13px; font-weight: 500; }
-.side button svg.i { width: 15px; height: 15px; }
-.side-h { padding: 10px 10px 4px; font-size: 11px; font-weight: 650; color: var(--text-muted); letter-spacing: 0.06em; text-transform: uppercase; }
-.side-h:first-child { padding-top: 2px; }
-.side .side-board { height: 30px; margin: 0 2px 4px; font-size: 13px; }
-/* The page: the tabs of its parts (when it has more than one) on top, then the part. */
-.spage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.spage > .smain { flex: 1 1 auto; }
-.tabs.s-parts { margin: 16px 24px 0; flex: none; }
+/* Settings is a page over the whole window: its menu takes the place of the
+   sidebar, the page takes the rest. Above the ticket panel, under dialogs. */
+.settings-page { position: fixed; inset: 0; z-index: 28; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); background: var(--canvas); animation: fade-in 0.14s ease-out; }
+.side { padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; overflow-x: hidden; min-height: 0; background: var(--sidebar); color: var(--sidebar-fg); border-right: 1px solid var(--sidebar-border); }
+.side button { display: flex; flex: none; gap: 9px; align-items: center; text-align: left; height: 32px; padding: 0 10px; border-radius: var(--control-radius); color: var(--sidebar-muted-fg); background: none; border: 0; cursor: pointer; font-size: 13px; font-weight: 500; }
+.side button svg.i { width: 15px; height: 15px; flex: none; }
+.side button .sp-go { display: none; margin-left: auto; }
+.side .sp-back { margin-bottom: 6px; color: var(--sidebar-muted-fg); }
+.side .sp-back span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .sp-back b { color: var(--sidebar-fg); font-weight: 600; }
+.side-h { padding: 14px 10px 6px; font-size: 11px; font-weight: 650; color: var(--sidebar-muted-fg); letter-spacing: 0.06em; text-transform: uppercase; }
+.side .side-board { width: auto; height: 30px; margin: 0 2px 6px; font-size: 13px; flex: none; }
+/* The page: a top bar with the path, the title and the tabs of its parts, then the part.
+   A part that is mostly text stays narrow; Lanes and Stages use the width. */
+.sp-main { --sp-w: 760px; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-page[data-page="board"] .sp-main, .settings-page[data-page="stages"] .sp-main { --sp-w: 1180px; }
+.sp-top { height: var(--topbar-height); flex: none; display: flex; align-items: center; gap: 8px; padding: 0 24px; border-bottom: 1px solid var(--toolbar-border); }
+.sp-crumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
+.sp-crumb > * + *::before { content: "/"; margin-right: 8px; opacity: 0.6; font-weight: 400; color: var(--text-muted); }
+.sp-crumb b { color: var(--text); font-weight: 600; }
+.sp-menu { display: none; }
+.sp-head, .settings-page .smain { padding-left: max(28px, calc((100% - var(--sp-w)) / 2)); padding-right: max(28px, calc((100% - var(--sp-w)) / 2)); }
+.sp-head { flex: none; padding-top: 26px; display: flex; flex-direction: column; align-items: flex-start; }
+.sp-head h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.3; outline: none; }
+.sp-instant { margin: 4px 0 0; color: var(--text-muted); font-size: 12.5px; }
+.tabs.s-parts { margin: 14px 0 0; flex: none; max-width: 100%; overflow-x: auto; }
+.settings-page .smain { flex: 1 1 auto; padding-top: 22px; padding-bottom: 48px; }
+.settings-page.has-bar .smain { padding-bottom: 120px; }
+/* The title and the tabs name the part: its own first heading would say it again. */
+.sp-dup { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Lanes: two lanes side by side when there is room. */
+.settings-page[data-page="board"] .lanes-ed { grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); align-items: start; }
+/* The save bar: only when there are changes that are not saved. */
+.sp-bar { position: absolute; left: 50%; bottom: 20px; translate: -50% 0; width: min(560px, calc(100% - 32px)); z-index: 2; display: grid; gap: 8px; animation: toast-in 0.18s var(--ease-drawer); }
+.sp-bar .alert { margin: 0; box-shadow: var(--shadow-pop); }
+.sp-bar-row { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; background: var(--surface-overlay); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 500; }
+.sp-bar-row .note { color: var(--text-muted); font-size: 12px; font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warning); }
 /* Stage results: in the panel's status card and in the action log. */
 .stage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 10px; font-size: 12px; color: var(--text-muted); }
 .stg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: 1px solid var(--border); border-radius: 999px; }
@@ -1068,8 +1094,9 @@ body.resizing .drawer { animation: none; }
 .icon-pick:hover { color: var(--text); background: var(--accent-surface); }
 .icon-pick.on { color: var(--tile, var(--accent)); background: color-mix(in srgb, var(--tile, var(--accent)) 16%, transparent); border-color: color-mix(in srgb, var(--tile, var(--accent)) 55%, var(--border)); }
 .icon-pick svg.i { width: 16px; height: 16px; }
-.side button:hover { color: var(--text); background: var(--accent-surface); }
-.side button.on { background: var(--surface-overlay); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 18%), inset 0 0 0 1px var(--border); font-weight: 600; }
+.side button:hover { color: var(--sidebar-fg); background: var(--row-hover); }
+.side button.on { background: var(--row-active); color: var(--sidebar-fg); font-weight: 600; }
+.side button.on svg.i { color: var(--accent); }
 .smain { padding: 20px 24px; display: grid; gap: 28px; align-content: start; overflow: auto; min-height: 0; }
 .smain h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
 .smain p.d { margin: 0 0 12px; color: var(--text-muted); line-height: 1.6; max-width: 72ch; }
@@ -1125,8 +1152,6 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .col { scroll-snap-align: start; }
   .drawer-resize, .sb-toggle { display: none; }
   .modal .row2, .modal .row3 { grid-template-columns: minmax(0, 1fr); }
-  .settings { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .side { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .tb-info { overflow: hidden; }
   /* Phones and narrow windows: dialogs and the ticket panel fill the screen, and their
      content stacks in one column, so nothing scrolls sideways. A confirmation stays a small card. */
@@ -1145,14 +1170,20 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .modal .mf .nt-start { flex-basis: 100%; }
   .modal .mf .note { flex: 1 1 100%; }
   .modal .mf-alert { margin: 0 12px 10px 16px; }
-  /* Settings: the tab row on top, the page below it takes the rest of the screen. */
-  .settings { flex: 1 1 auto; height: auto; grid-template-rows: auto minmax(0, 1fr); margin-top: 10px; }
-  .side { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; overflow: visible; }
-  .side button { height: 30px; padding: 0 9px; gap: 7px; white-space: nowrap; }
-  .side-h { display: block; flex-basis: 100%; padding: 4px 2px 0; }
-  .side .side-board { margin: 0; width: auto; }
-  .smain { padding: 16px; gap: 24px; }
-  .tabs.s-parts { margin: 12px 16px 0; max-width: calc(100% - 32px); overflow-x: auto; }
+  /* Settings: the list of pages, or one page with Back to the list at its top. */
+  .settings-page { grid-template-columns: minmax(0, 1fr); }
+  .settings-page.at-menu .sp-main, .settings-page:not(.at-menu) .side { display: none; }
+  .settings-page .side { border-right: 0; padding: max(12px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)); }
+  .settings-page .side button[data-tab] { height: 46px; border-radius: 0; border-bottom: 1px solid var(--sidebar-border); font-size: 14px; color: var(--sidebar-fg); }
+  .settings-page .side button.on { background: none; font-weight: 500; }
+  .side button .sp-go { display: block; color: var(--sidebar-muted-fg); }
+  .sp-top { padding: max(6px, env(safe-area-inset-top)) 8px 0; }
+  .sp-menu { display: inline-flex; font-size: 15px; font-weight: 650; color: var(--text); }
+  .sp-crumb, .sp-head h1 { display: none; }
+  .sp-head, .settings-page .smain { padding-left: 16px; padding-right: 16px; }
+  .sp-head { padding-top: 4px; }
+  .settings-page .smain { padding-top: 16px; gap: 24px; }
+  .sp-bar { left: 10px; right: 10px; width: auto; translate: none; bottom: max(10px, env(safe-area-inset-bottom)); }
   .smain > *, .lanes-ed > *, .lane-ed > *, .steps > *, .step > * { min-width: 0; }
   .lane-ed { padding: 12px; }
   .lane-ed-h { flex-wrap: wrap; }
@@ -1230,7 +1261,6 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .modal .mh.sep { padding-bottom: 10px; }
 :where(.compact) .modal .mb { padding: 10px 14px 14px; gap: 12px; }
 :where(.compact) .modal .mf { padding: 8px 10px max(8px, env(safe-area-inset-bottom)) 14px; }
-:where(.compact) .settings { margin-top: 6px; }
 :where(.compact) .side { padding: 6px 10px; }
 :where(.compact) .side button { height: 28px; padding: 0 8px; gap: 6px; }
 :where(.compact) .smain { padding: 12px 14px; gap: 18px; }

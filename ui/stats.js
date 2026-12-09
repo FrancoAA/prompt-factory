@@ -472,6 +472,6 @@ document.addEventListener("pointermove", (e) => {
   tip.style.left = `${Math.max(tip.offsetWidth / 2, Math.min(plot.width - tip.offsetWidth / 2, x))}px`;
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || ui.view !== "stats" || ui.modalOpen || e.defaultPrevented) return;
+  if (e.key !== "Escape" || ui.view !== "stats" || ui.modalOpen || ui.settingsOpen || e.defaultPrevented) return;
   closeStats();
 });
