@@ -586,17 +586,13 @@ commands! {
 
     sync fn debug_info() -> DebugInfo {
         let on = debug::on();
-        let c = if on { debug::credentials() } else { Default::default() };
         let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
         Ok(DebugInfo {
             on,
             log_file: if on { s(debug::log_file()) } else { String::new() },
             log_dir: if on { s(debug::log_dir()) } else { String::new() },
-            credentials_file: if on { s(debug::credentials_path()) } else { String::new() },
             config_dir: s(config::app_config_dir()),
             data_dir: s(config::app_data_dir()),
-            jira_login: !c.jira.token.trim().is_empty(),
-            gitlab_login: !c.gitlab.token.trim().is_empty(),
         })
     }
 
@@ -924,12 +920,8 @@ struct DebugInfo {
     on: bool,
     log_file: String,
     log_dir: String,
-    credentials_file: String,
     config_dir: String,
     data_dir: String,
-    /// Which logins have a token in credentials.json.
-    jira_login: bool,
-    gitlab_login: bool,
 }
 
 #[derive(serde::Deserialize)]
