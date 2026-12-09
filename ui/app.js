@@ -3094,7 +3094,7 @@ function menuItems(t, r) {
   // A ticket with agent work has T3 threads: settle them when you finish with the ticket.
   if (snap.t3Online && (r || (snap.actionRuns || []).some((x) => x.key === t.key && x.link))) {
     items.push({ head: "Agent threads" });
-    items.push({ act: "settle", icon: "inbox", label: "Settle agent threads", hint: "Settle the ticket's threads in T3 Code. A thread where an agent works stays." });
+    items.push({ act: "settle", icon: "inbox", label: "Settle agent threads", compact: true });
   }
   if (t.local && !isMrCard(t)) {
     items.push({ head: "Task" });
