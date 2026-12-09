@@ -1742,22 +1742,18 @@ document.addEventListener("keydown", (e) => {
 
 /*
  * The ticket panel's width: drag its left edge, or use the arrow keys on it.
- * It docks beside the board when the board keeps four usable columns, else it
- * overlays the board. The width stays for the next start.
+ * The panel floats over the board and the filter bar. The width stays for the
+ * next start.
  */
 const DRAWER_DEFAULT = 520;
 const DRAWER_MIN = 380;
-// The board keeps 150px per lane, 10px gaps and its padding beside a docked
-// panel (the add-lane button hides then). Four lanes: 654px.
-const dockBoardMin = () => lanes().length * 160 - 10 + 24;
 let drawerWidth = Number(store.get("drawerWidth")) || DRAWER_DEFAULT;
-const workWidth = () => $(".work").clientWidth || window.innerWidth;
+const workWidth = () => $(".main").clientWidth || window.innerWidth;
 const drawerMax = () => Math.max(DRAWER_MIN, Math.min(1100, workWidth() - 240));
 const clampDrawer = (w) => Math.round(Math.max(DRAWER_MIN, Math.min(drawerMax(), w)));
 function syncDock() {
   const w = clampDrawer(drawerWidth);
   document.documentElement.style.setProperty("--drawer-w", `${w}px`);
-  document.body.classList.toggle("drawer-docked", workWidth() - w >= dockBoardMin());
   const h = $("#drawer-resize");
   h.setAttribute("aria-valuenow", String(w));
   h.setAttribute("aria-valuemin", String(DRAWER_MIN));
@@ -2609,7 +2605,6 @@ function renderDrawer() {
   const drawer = $("#drawer");
   const t = ui.drawerKey && ticket(ui.drawerKey);
   syncDock();
-  document.body.classList.toggle("has-drawer", !!t);
   if (!t) {
     drawer.classList.add("hidden");
     return;

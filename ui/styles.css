@@ -540,25 +540,13 @@ body.sb-hidden .tb-tools { display: flex; }
 
 /* ---------- drawer (T3 Code's sheet) ---------- */
 .drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: var(--drawer-w, 520px); max-width: 100%; z-index: 20;
+  /* It floats over the filter bar and the board, under the top bar (in .main). */
+  position: absolute; top: var(--topbar-height); right: 0; bottom: 0; width: var(--drawer-w, 520px); max-width: 100%; z-index: 20;
   background: var(--surface); border-left: 1px solid var(--border); box-shadow: -24px 0 48px -24px rgb(0 0 0 / 55%);
   display: flex; flex-direction: column; animation: drawer-in var(--panel-ms) var(--ease-drawer);
 }
 :root[data-theme="light"] .drawer { box-shadow: -24px 0 48px -28px rgb(0 0 0 / 22%); }
 @keyframes drawer-in { from { translate: 24px 0; opacity: 0; } }
-/* When the board keeps four usable columns beside it (app.js syncDock), the panel docks,
-   so the board and the selected card stay in view. Else it overlays the board. */
-body.drawer-docked .drawer { position: relative; flex: none; box-shadow: none; z-index: auto; }
-body.drawer-docked.has-drawer .lane-add { display: none; }
-body.drawer-docked.has-drawer .board { --lane-gap: 10px; grid-template-columns: repeat(var(--lanes, 4), minmax(150px, 1fr)); padding-left: 7px; padding-right: 7px; }
-body.drawer-docked.has-drawer .card { padding: 10px 11px 11px; }
-body.drawer-docked.has-drawer .card .title { font-size: 13.5px; }
-/* Narrow lanes: the hidden lane button must not take the lane name's space. It floats over the head's end and gets a background when it shows. */
-body.drawer-docked.has-drawer .col-h { font-size: 13px; position: relative; }
-body.drawer-docked.has-drawer .col-tools { position: absolute; right: 0; top: 4px; }
-body.drawer-docked.has-drawer .col-h .lane-btn { background-color: var(--canvas); }
-body.drawer-docked.has-drawer .col-h .lane-btn:hover, body.drawer-docked.has-drawer .col-h .lane-btn[aria-expanded="true"] { background: linear-gradient(var(--accent-surface), var(--accent-surface)) var(--canvas); }
-/* The left edge resizes the panel. */
 .drawer-resize { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; z-index: 3; cursor: col-resize; touch-action: none; }
 .drawer-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background 0.15s; }
 .drawer-resize:hover::after, .drawer-resize:focus-visible::after, body.resizing .drawer-resize::after { background: var(--focus); }
@@ -1179,7 +1167,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .tb-info { overflow: hidden; }
   /* Phones and narrow windows: dialogs and the ticket panel fill the screen, and their
      content stacks in one column, so nothing scrolls sideways. A confirmation stays a small card. */
-  .drawer, body.drawer-docked .drawer {
+  .drawer {
     position: fixed; inset: 0; width: 100%; max-width: none; z-index: 25;
     border: 0; box-shadow: none; animation-name: sheet-in;
   }
@@ -1480,7 +1468,7 @@ select.input.ins-sel { min-width: 0; width: 190px; }
 /* ---------- Stats (ui/stats.js) ---------- */
 .stats-view { display: none; flex: 1; min-height: 0; overflow: auto; outline: none; }
 body.view-stats .stats-view { display: block; }
-body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work { display: none; }
+body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work, body.view-stats .drawer { display: none; }
 .sb-views { flex: none; display: grid; gap: 1px; padding: 6px 8px 0; }
 .sb-views .sb-label { padding-top: 6px; }
 .sb-views-gap { height: 6px; }
