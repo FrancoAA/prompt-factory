@@ -380,6 +380,22 @@ impl GitLab {
         }))
     }
 
+    /// The merge requests from `branch`, in all projects that the token can
+    /// see, the newest first. A run knows its branch, and the search by the
+    /// key misses an MR whose title and description do not name the key.
+    pub async fn find_mrs_for_branch(&self, branch: &str) -> Result<Vec<MergeRequest>> {
+        let v = self
+            .send(self.http.get(self.api("merge_requests")).query(&[
+                ("scope", "all"),
+                ("state", "all"),
+                ("source_branch", branch),
+                ("order_by", "updated_at"),
+                ("per_page", "20"),
+            ]))
+            .await?;
+        Ok(list_mrs(&v, |m| m["source_branch"].as_str() == Some(branch)))
+    }
+
     /// The open merge requests of a board source, the oldest first.
     /// It reads all pages, up to `MAX_PAGES`; more is an error, so that the
     /// cards that are not on the first pages do not leave the board.
