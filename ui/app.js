@@ -2407,9 +2407,11 @@ async function onDrop(key, from, to) {
   const target = lane(to);
   const source = lane(from);
   // QA findings that wait go back to the agent (the backend does it); a card
-  // that comes back from a QA lane only moves.
+  // that comes back from a QA lane with earlier agent work only moves. A card
+  // with no agent work yet opens the start dialog from any lane.
   const findingsWait = r?.phase === "needsYou" && r.findings?.length;
-  if (hasStep(target, "startAgent", from) && !isBusy(r) && !findingsWait && !hasStep(source, "startQa")) {
+  const backFromQa = hasStep(source, "startQa") && !!r?.implThread?.id;
+  if (hasStep(target, "startAgent", from) && !isBusy(r) && !findingsWait && !backFromQa) {
     renderBoard();
     return openDispatch(key, { lane: to });
   }
