@@ -1975,19 +1975,50 @@ const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st
 function cardHtml(t) {
   const r = run(t.key);
   const needs = needsYou(r) || (!r && stageNeeds(stageNow(t)));
-  const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}`;
+  const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}${apWhy(t) ? `. Autopilot does not start it now: ${apWhy(t)}` : ""}`;
   return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
       isMrCard(t)
         ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
         : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
-      !r && apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
+      apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
     }${isMrCard(t) ? "" : prioIcon(t.priority)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
-    ${holdLineHtml(t)}
+    ${holdLineHtml(t)}${apLineHtml(t)}
   </article>`;
+}
+
+/**
+ * Why Autopilot does not start a card of its lane now ("" when it does, or
+ * the card is not in the lane): the board filters hide it, it had a run, a
+ * start failed, Autopilot is paused, outside the working hours, the budget
+ * is used, the agent limit.
+ */
+function apWhy(t) {
+  const b = boardById(t.board) || curBoard();
+  const st = snap.autopilot?.[b.id];
+  if (!b.autopilot?.pickUp || !st || st.state === "off" || isBusy(run(t.key))) return "";
+  if (st.why?.[t.key]) return st.why[t.key];
+  if (!st.places?.[t.key]) return "";
+  return (
+    {
+      paused: "Autopilot is paused",
+      hours: `Outside the working hours${st.hoursNote ? ` · ${st.hoursNote.toLowerCase()}` : ""}`,
+      t3: "Waits for T3 Code",
+      budget: "The daily budget is used",
+      agents: `At the agent limit · ${st.working} of ${st.maxAgents} at work`,
+    }[st.state] || ""
+  );
+}
+/** One quiet line on the card with `apWhy`. */
+function apLineHtml(t) {
+  const why = apWhy(t);
+  if (!why) return "";
+  // A reason of the card itself (not of Autopilot's state): the alert icon.
+  const card = !!snap.autopilot?.[(boardById(t.board) || curBoard()).id]?.why?.[t.key];
+  return `<div class="card-jira" title="${esc(`Autopilot does not start it now: ${why}.`)}">${ic(card ? "alert" : "pilot")}<span>${esc(why)}</span></div>`;
 }
 
 /**

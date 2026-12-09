@@ -166,6 +166,9 @@ pub struct Run {
     pub standin_question: String,
     /// The head commit that Autopilot tried to merge.
     pub auto_merge_sha: String,
+    /// The user put the card in Autopilot's lane after this run ended:
+    /// Autopilot may start a new run for it.
+    pub again: bool,
     /// Set in memory only: a CLI process waits for this run's current turn.
     #[serde(skip_deserializing)]
     pub live: bool,
@@ -222,6 +225,7 @@ impl Default for Run {
             standin_answers: 0,
             standin_question: String::new(),
             auto_merge_sha: String::new(),
+            again: false,
             live: false,
         }
     }
@@ -826,7 +830,7 @@ impl Shared {
         }
     }
 
-    fn is_live(&self, key: &str) -> bool {
+    pub(crate) fn is_live(&self, key: &str) -> bool {
         self.live.lock().unwrap().contains(key)
     }
 
