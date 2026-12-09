@@ -47,7 +47,7 @@ fn object_schema(fields: &[ResultField], mut props: Map<String, Value>, mut requ
 pub fn schema(st: &Stage) -> Value {
     let names: Vec<&str> = st.outcomes.iter().map(|o| o.name.as_str()).collect();
     let mut props = Map::new();
-    props.insert("summary".into(), json!({ "type": "string", "description": "What you did and the result, in 1 to 6 short sentences." }));
+    props.insert("summary".into(), json!({ "type": "string", "description": crate::prompts::summary_text("What you did and the result.") }));
     props.insert("outcome".into(), json!({ "type": "string", "enum": names, "description": "How the stage ended. See the outcomes in the message." }));
     object_schema(&st.fields, props, vec!["summary".into(), "outcome".into()])
 }
@@ -138,7 +138,8 @@ pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, Str
     if !earlier.is_empty() {
         s.push_str("\n## Earlier stages on this card\n");
         for (name, outcome, summary, fields) in earlier {
-            s.push_str(&format!("- {name}{}: {}\n", if outcome.is_empty() { String::new() } else { format!(" ({outcome})") }, summary.trim()));
+            // A summary of several lines (bullets) stays inside its item.
+            s.push_str(&format!("- {name}{}: {}\n", if outcome.is_empty() { String::new() } else { format!(" ({outcome})") }, summary.trim().replace('\n', "\n  ")));
             if fields.as_object().is_some_and(|o| !o.is_empty()) {
                 s.push_str(&format!("  Fields: {}\n", crate::stats::head_chars(&fields.to_string(), 3000)));
             }

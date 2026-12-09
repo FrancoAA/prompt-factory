@@ -357,9 +357,10 @@ impl Jira {
             }
             json!({ "body": doc })
         } else {
+            let text = wiki_from_text(text);
             let text = match mention.filter(|m| !m.id.is_empty()) {
                 Some(m) => format!("[~{}] {text}", m.id),
-                None => text.to_string(),
+                None => text,
             };
             json!({ "body": text })
         }
@@ -543,7 +544,7 @@ impl Jira {
         fields.insert("summary".into(), json!(new.summary.trim()));
         if has("description") && !new.description.trim().is_empty() {
             let d = new.description.trim();
-            fields.insert("description".into(), if self.cloud { adf_from_text(d) } else { json!(d) });
+            fields.insert("description".into(), if self.cloud { adf_from_text(d) } else { json!(wiki_from_text(d)) });
         }
         if has("priority") && !new.priority.is_empty() {
             fields.insert("priority".into(), json!({ "name": new.priority }));
@@ -1063,24 +1064,145 @@ fn field_value(f: &CreateField, v: &Value) -> Result<Option<Value>> {
     }))
 }
 
+/// Text as an ADF document, with the light Markdown that agents write:
+/// paragraphs (a blank line between them), lines in a paragraph, `- ` or
+/// `* ` bullets, `1.` numbered items, `code` and **bold**.
 fn adf_from_text(text: &str) -> Value {
-    let content: Vec<Value> = text
-        .split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| {
+    let mut content: Vec<Value> = Vec::new();
+    for block in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
+        // Lines of a block: a run of list items becomes one list.
+        let mut lines: Vec<&str> = Vec::new();
+        let mut items: Vec<Value> = Vec::new();
+        let mut ordered = false;
+        let flush_lines = |lines: &mut Vec<&str>, content: &mut Vec<Value>| {
+            if lines.is_empty() {
+                return;
+            }
             let mut inline = Vec::new();
-            for (i, line) in p.lines().enumerate() {
+            for (i, line) in lines.iter().enumerate() {
                 if i > 0 {
                     inline.push(json!({ "type": "hardBreak" }));
                 }
-                if !line.is_empty() {
-                    inline.push(json!({ "type": "text", "text": line }));
+                inline.extend(adf_inline(line));
+            }
+            content.push(json!({ "type": "paragraph", "content": inline }));
+            lines.clear();
+        };
+        let flush_items = |items: &mut Vec<Value>, ordered: bool, content: &mut Vec<Value>| {
+            if !items.is_empty() {
+                content.push(json!({ "type": if ordered { "orderedList" } else { "bulletList" }, "content": std::mem::take(items) }));
+            }
+        };
+        for line in block.lines() {
+            match list_item(line) {
+                Some((num, rest)) => {
+                    flush_lines(&mut lines, &mut content);
+                    if !items.is_empty() && num != ordered {
+                        flush_items(&mut items, ordered, &mut content);
+                    }
+                    ordered = num;
+                    items.push(json!({ "type": "listItem", "content": [{ "type": "paragraph", "content": adf_inline(rest) }] }));
+                }
+                None => {
+                    flush_items(&mut items, ordered, &mut content);
+                    lines.push(line);
                 }
             }
-            json!({ "type": "paragraph", "content": inline })
-        })
-        .collect();
+        }
+        flush_lines(&mut lines, &mut content);
+        flush_items(&mut items, ordered, &mut content);
+    }
     json!({ "type": "doc", "version": 1, "content": content })
+}
+
+/// A Markdown list line: (numbered, the text after the marker).
+fn list_item(line: &str) -> Option<(bool, &str)> {
+    let t = line.trim_start();
+    if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+        return Some((false, rest));
+    }
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && digits < 4 {
+        let rest = &t[digits..];
+        if let Some(r) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some((true, r));
+        }
+    }
+    None
+}
+
+/// The text nodes of one line: `code` and **bold** get their marks.
+fn adf_inline(line: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut push = |text: &str, mark: Option<&str>| {
+        if text.is_empty() {
+            return;
+        }
+        match mark {
+            Some(m) => out.push(json!({ "type": "text", "text": text, "marks": [{ "type": m }] })),
+            None => out.push(json!({ "type": "text", "text": text })),
+        }
+    };
+    let mut rest = line;
+    while !rest.is_empty() {
+        let code = rest.find('`');
+        let bold = rest.find("**");
+        // The first marker that has its end on the line.
+        let next = match (code, bold) {
+            (Some(c), Some(b)) if b < c => Some((b, "**", "strong")),
+            (Some(c), _) => Some((c, "`", "code")),
+            (None, Some(b)) => Some((b, "**", "strong")),
+            (None, None) => None,
+        };
+        let Some((at, marker, mark)) = next else { break };
+        let after = &rest[at + marker.len()..];
+        match after.find(marker).filter(|&end| end > 0) {
+            Some(end) => {
+                push(&rest[..at], None);
+                push(&after[..end], Some(mark));
+                rest = &after[end + marker.len()..];
+            }
+            None => {
+                // No end: the marker is ordinary text.
+                push(&rest[..at + marker.len()], None);
+                rest = after;
+            }
+        }
+    }
+    push(rest, None);
+    // Next to each other, plain texts make one node (fewer nodes, same text).
+    let mut merged: Vec<Value> = Vec::new();
+    for v in out {
+        match (merged.last_mut(), v.get("marks").is_none()) {
+            (Some(last), true) if last.get("marks").is_none() => {
+                let joined = format!("{}{}", last["text"].as_str().unwrap_or_default(), v["text"].as_str().unwrap_or_default());
+                last["text"] = json!(joined);
+            }
+            _ => merged.push(v),
+        }
+    }
+    merged
+}
+
+/// The same light Markdown as Jira Data Center wiki markup: `code` becomes
+/// {{code}} and **bold** becomes *bold*. Bullets and numbers stay: "- " and
+/// "1. " lines read as lists there too.
+fn wiki_from_text(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let mut out = String::new();
+            for v in adf_inline(line) {
+                let t = v["text"].as_str().unwrap_or_default();
+                match v["marks"][0]["type"].as_str() {
+                    Some("code") => out.push_str(&format!("{{{{{t}}}}}")),
+                    Some("strong") => out.push_str(&format!("*{t}*")),
+                    _ => out.push_str(t),
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -1198,6 +1320,23 @@ mod tests {
         assert_eq!(b["body"]["content"][0]["content"][2]["text"], "Done.");
         let dc = Jira::new("https://jira.corp.com", "", "t").unwrap();
         assert_eq!(dc.comment_body("Done.", Some(&Mention { id: "slee".into(), name: "Sam".into() }))["body"], "[~slee] Done.");
+    }
+
+    #[test]
+    fn agent_markdown_becomes_adf_lists_and_marks() {
+        let v = adf_from_text("Done: `abc123` is **live**.\n- one `a/b`\n- two\n1. first\n\nlast `open");
+        let c = &v["content"];
+        assert_eq!(c[0]["type"], "paragraph");
+        assert_eq!(c[0]["content"][1], json!({ "type": "text", "text": "abc123", "marks": [{ "type": "code" }] }));
+        assert_eq!(c[0]["content"][3], json!({ "type": "text", "text": "live", "marks": [{ "type": "strong" }] }));
+        assert_eq!(c[1]["type"], "bulletList");
+        assert_eq!(c[1]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(c[1]["content"][0]["content"][0]["content"][1]["marks"][0]["type"], "code");
+        assert_eq!(c[2]["type"], "orderedList");
+        // A backtick with no end stays text.
+        assert_eq!(c[3]["content"], json!([{ "type": "text", "text": "last `open" }]));
+        assert_eq!(rich_text(&v).lines().next(), Some("Done: abc123 is live."));
+        assert_eq!(wiki_from_text("`a` and **b**\n- c"), "{{a}} and *b*\n- c");
     }
 
     #[test]

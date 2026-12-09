@@ -3053,7 +3053,7 @@ function evHtml(e, quiet) {
     body = `<div class="ev-path"><span class="mono" title="${esc(e.detail)}">${esc(e.detail.trim().split("/").slice(-2).join("/"))}</span><button class="btn ghost-muted xs" data-copy="${esc(e.detail.trim())}" data-copy-what="Path copied" aria-label="Copy path">${ic("copy")}</button></div>`;
   } else if (!quiet && (e.detail || e.items.length)) {
     const long = e.detail.length > 420 || e.detail.split("\n").length > 6 || e.items.length > 4;
-    body = `<div class="quote ${long ? "clamp" : ""}">${esc(e.detail)}${e.items.length ? `<ul>${e.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>${
+    body = `<div class="quote md ${long ? "clamp" : ""}">${mdHtml(e.detail)}${e.items.length ? `<ul>${e.items.map((x) => `<li>${mdInline(x)}</li>`).join("")}</ul>` : ""}</div>${
       long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""
     }`;
   }
@@ -3297,7 +3297,11 @@ function actionRunsHtml(t) {
     const why = [x.lane ? `Entered ${x.lane}` : "Run by hand", x.outcome ? `Outcome: ${x.outcome}` : ""].filter(Boolean).join(" · ");
     const long = x.detail.length > 420 || x.detail.split("\n").length > 6;
     const detail = x.detail
-      ? `<div class="quote ${x.kind === "shell" || x.kind === "webhook" ? "mono" : ""} ${long ? "clamp" : ""}">${esc(x.detail)}</div>${long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""}`
+      ? `${
+          x.kind === "shell" || x.kind === "webhook"
+            ? `<div class="quote mono ${long ? "clamp" : ""}">${esc(x.detail)}</div>`
+            : `<div class="quote md ${long ? "clamp" : ""}">${mdHtml(x.detail)}</div>`
+        }${long ? `<button class="more-btn" data-more aria-expanded="false">Show more</button>` : ""}`
       : "";
     const link = x.link ? `<div><button class="btn ghost xs" data-url="${esc(x.link)}">${ic("thread")}Open the agent thread${ic("external")}</button></div>` : "";
     return `<div class="ev"><div class="ic ${cls}">${ic(icon, x.state === "running" ? "spin" : "")}</div><div class="ev-body"><div class="what"><span>${esc(x.name)}</span><span class="when">${clock(x.started)}</span></div>
@@ -3433,6 +3437,94 @@ function findAtt(m, atts) {
 function linkify(text) {
   return esc(text).replace(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (u) => `<a href="#" class="link" data-url="${u}">${u}</a>`);
 }
+/**
+ * An agent's text as HTML, with the light Markdown that agents write:
+ * paragraphs, `- ` and `1.` lists, ``` code blocks, `code`, **bold** and
+ * links. File paths and commit SHAs in plain text show as code. All text is
+ * escaped: no HTML from the agent gets through.
+ */
+function mdHtml(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let para = [];
+  let list = null; // { tag, items }
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.map(mdInline).join("<br>")}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (list) out.push(`<${list.tag}>${list.items.map((x) => `<li>${mdInline(x)}</li>`).join("")}</${list.tag}>`);
+    list = null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      flushPara();
+      flushList();
+      const code = [];
+      while (++i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i]);
+      out.push(`<pre class="md-pre"><code>${esc(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+    const num = line.match(/^\s*\d{1,3}[.)]\s+(.*)$/);
+    if (bullet || num) {
+      flushPara();
+      const tag = bullet ? "ul" : "ol";
+      if (list && list.tag !== tag) flushList();
+      if (!list) list = { tag, items: [] };
+      list.items.push((bullet || num)[1]);
+      continue;
+    }
+    if (!line.trim()) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    // A line under a list item that is indented belongs to the item.
+    if (list && /^\s{2,}\S/.test(line)) {
+      list.items[list.items.length - 1] += ` ${line.trim()}`;
+      continue;
+    }
+    flushList();
+    const head = line.match(/^#{1,6}\s+(.*)$/);
+    if (head) {
+      flushPara();
+      out.push(`<p class="md-h">${mdInline(head[1])}</p>`);
+      continue;
+    }
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return out.join("");
+}
+/** One line of agent Markdown: `code`, links, then **bold**, paths and SHAs. */
+function mdInline(s) {
+  const re = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]])/g;
+  let out = "";
+  let last = 0;
+  for (const m of s.matchAll(re)) {
+    out += mdText(s.slice(last, m.index));
+    if (m[1] != null) out += `<code>${esc(m[1])}</code>`;
+    else if (m[2] != null) out += `<a href="#" class="link" data-url="${esc(m[3])}">${esc(m[2])}</a>`;
+    else out += `<a href="#" class="link" data-url="${esc(m[4])}">${esc(m[4])}</a>`;
+    last = m.index + m[0].length;
+  }
+  return out + mdText(s.slice(last));
+}
+/** Plain agent text: escaped, with **bold**, and paths and commit SHAs as code. */
+function mdText(s) {
+  return esc(s)
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])((?:~|\.{1,2})?\/[\w.@+-]+(?:\/[\w.@+-]+)+\/?)|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, (m, pre, path) => {
+      if (!path) return `<code>${m}</code>`;
+      // A full stop or comma at the end is the sentence's, not the path's.
+      const end = path.match(/[.,]+$/)?.[0] || "";
+      return `${pre}<code class="md-path">${path.slice(0, path.length - end.length)}</code>${end}`;
+    });
+}
+
 /** Jira text as HTML: escaped, with clickable links, and the images in their place. */
 function richHtml(text, atts = []) {
   text = String(text);
