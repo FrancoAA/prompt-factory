@@ -813,6 +813,41 @@ function isBusy(r) {
   return !!r && (r.live || ACTIVE.has(r.phase));
 }
 
+/**
+ * The ticket's agent threads in T3 Code, one for each link: the run's
+ * implementation, QA and finding reviewer threads, then the threads of its
+ * stages and agent actions, newest first. Each is { link, label, hint, state }:
+ * state "input" (waits for the user), "running", or "". The thread that waits
+ * for the user comes first, then one at work. The first one is the one to open.
+ */
+function agentThreads(key) {
+  const r = runAny(key);
+  const seen = new Map();
+  const add = (link, label, hint, state) => link && !seen.has(link) && seen.set(link, { link, label, hint, state });
+  if (r) {
+    const asks = r.phase === "needsInput" || r.pendingRequests > 0;
+    const on = (agent, phase) => (asks && (r.waitingOn || "implement") === agent ? "input" : r.phase === phase ? "running" : "");
+    add(r.implThread?.link, r.qaThread ? "Implementation agent" : "Agent", harnessLabel(r.implement), on("implement", "implementing"));
+    add(r.qaThread?.link, "QA agent", harnessLabel(r.qa), on("qa", "qa"));
+    add(r.reviewThread?.link, "Finding reviewer", "Checks the QA findings", "");
+  }
+  const runs = (snap?.actionRuns || []).filter((x) => x.key === key && x.link);
+  for (const x of runs.reverse())
+    add(x.link, x.name, x.state === "running" ? "" : `Last run ${ago(x.finished || x.started)} ago`, x.state === "running" || x.state === "input" ? x.state : "");
+  const rank = (th) => (th.state === "input" ? 0 : th.state === "running" ? 1 : 2);
+  return [...seen.values()].sort((a, b) => rank(a) - rank(b)).slice(0, 12);
+}
+/** What a thread does now, for a tooltip or a menu line. */
+const threadState = (th) => (th.state === "input" ? "Waits for you" : th.state === "running" ? "Works now" : th.hint);
+/** A thread's icon: it waits for you, it works, or it is idle. */
+const threadIcon = (th) => (th.state === "input" ? `<span class="tone-wait">${ic("help")}</span>` : th.state === "running" ? spinner() : ic("thread"));
+/** Opens the ticket's first agent thread in T3 Code (the `T` key). False when it has none. */
+function openAgentThread(key) {
+  const th = key && agentThreads(key)[0];
+  if (th) openUrl(th.link);
+  return !!th;
+}
+
 document.addEventListener("click", (e) => {
   const a = e.target.closest("[data-url]");
   if (a) {
@@ -1694,6 +1729,13 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   searchBox().focus();
 });
+// T opens the agent thread of the ticket in the panel (a focused card has its own T).
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "t" || e.altKey || e.ctrlKey || e.metaKey || ui.modalOpen || ui.settingsOpen || !ui.drawerKey) return;
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable) return;
+  if (e.target.closest?.("#board .card") || $("#board-view").classList.contains("hidden")) return;
+  if (openAgentThread(ui.drawerKey)) e.preventDefault();
+});
 /** Loads the tickets from Jira again (the button at the end of the filter bar). */
 async function syncNow() {
   if (snap.syncing) return;
@@ -1979,11 +2021,48 @@ function cardHtml(t) {
         : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
       apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
-    }${isMrCard(t) ? "" : prioIcon(t.priority)}</div>
+    }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}${apLineHtml(t)}
   </article>`;
+}
+
+/**
+ * The panel's way into the agent threads: "Agent thread" opens the first one
+ * (see agentThreads). With more threads, the arrow next to it lists them all.
+ */
+function threadLinksHtml(t) {
+  const list = agentThreads(t.key);
+  if (!list.length) return "";
+  const [first] = list;
+  const many = list.length > 1;
+  const tip = `Open it in T3 Code to read or steer the agent (T): ${[first.label, threadState(first)].filter(Boolean).join(" · ")}`;
+  const main = `<button class="btn ghost xs th-open ${first.state ? `th-${first.state}` : ""}" data-url="${esc(first.link)}" title="${esc(tip)}">${threadIcon(first)}Agent thread${
+    many ? `<span class="th-which">${esc(first.label)}</span>` : ""
+  }${ic("external")}</button>`;
+  if (!many) return main;
+  const open = ui.menuOpen === "threads";
+  const items = list
+    .map(
+      (th) =>
+        `<button role="menuitem" data-act="thread-open" data-thread="${esc(th.link)}" class="compact">${threadIcon(th)}<div><b>${esc(th.label)}</b><span>${esc(threadState(th) || "Open it in T3 Code")}</span></div></button>`
+    )
+    .join("");
+  return `<span class="th-split">${main}<span class="menu-wrap"><button class="btn ghost xs th-more" data-act="threads-menu" title="All ${list.length} agent threads of this ticket" aria-label="All ${list.length} agent threads of this ticket" aria-haspopup="menu" aria-expanded="${open}">${list.length}${ic("chevronDown")}</button>
+    <div class="menu th-menu ${open ? "" : "hidden"}" role="menu" aria-label="Agent threads"><div class="menu-head">Agent threads in T3 Code</div>${items}</div></span></span>`;
+}
+
+/**
+ * The card's button to its agent thread in T3 Code, so the user can steer the
+ * agent from the board. It always shows while an agent works or waits; for an
+ * idle thread it shows when the pointer or the focus is on the card.
+ */
+function cardThreadHtml(t) {
+  const th = agentThreads(t.key)[0];
+  if (!th) return "";
+  const tip = `Open the agent thread in T3 Code (T): ${[th.label, threadState(th)].filter(Boolean).join(" · ")}`;
+  return `<button class="card-thread ${th.state ? `live th-${th.state}` : ""}" data-url="${esc(th.link)}" title="${esc(tip)}" aria-label="${esc(tip)}">${ic("thread")}</button>`;
 }
 
 /**
@@ -2392,9 +2471,16 @@ $("#board").addEventListener("keydown", (e) => {
   const card = e.target.closest(".card");
   if (!card || e.altKey || e.ctrlKey || e.metaKey) return;
   const key = card.dataset.key;
+  // The card's thread button takes Enter and Space itself.
+  if (e.target.closest("button") && (e.key === "Enter" || e.key === " ")) return;
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
     return openDrawer(key);
+  }
+  if (e.key === "t") {
+    e.preventDefault();
+    if (!openAgentThread(key)) toast(`${key} has no agent thread`, "A thread link shows on the card when an agent starts on it.");
+    return;
   }
   if (e.key === "s") {
     e.preventDefault();
@@ -2626,8 +2712,7 @@ function renderDrawer() {
     : t.local
       ? [`<span class="tag-local" title="Only Prompt Factory has this task">Local task</span>`, ...(snap.connected ? [`<button class="btn ghost xs" data-act="to-jira">${ic("upload")}Create in Jira</button>`] : [])]
       : [link(t.url, "ticket", "Jira")];
-  if (r?.implThread?.link) links.push(link(r.implThread.link, "thread", r.qaThread ? "Implementation thread" : "Agent thread"));
-  if (r?.qaThread?.link) links.push(link(r.qaThread.link, "shield", "QA thread"));
+  links.push(threadLinksHtml(t));
 
   const busyBtn = (act) => ui.busy.has(`${t.key}:${act}`);
   const actionBtn = (a, i) => {
@@ -3954,8 +4039,13 @@ $("#drawer-head").addEventListener("click", async (e) => {
     ui.stateOpen.set(b.dataset.ck, b.getAttribute("aria-expanded") !== "true");
     return renderDrawer();
   }
-  if (what === "menu" || what === "status-menu") {
-    const name = what === "menu" ? "more" : "status";
+  if (what === "thread-open") {
+    openUrl(b.dataset.thread);
+    ui.menuOpen = false;
+    return renderDrawer();
+  }
+  if (what === "menu" || what === "status-menu" || what === "threads-menu") {
+    const name = { menu: "more", "status-menu": "status", "threads-menu": "threads" }[what];
     ui.menuOpen = ui.menuOpen === name ? false : name;
     renderDrawer();
     if (ui.menuOpen) $("#drawer-head .menu:not(.hidden) [role=menuitem]")?.focus();
