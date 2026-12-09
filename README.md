@@ -446,21 +446,9 @@ Prompt Factory adds the rules that the workflow needs after the template: for th
 
 ## Debug mode
 
-Start Prompt Factory with `prompt-factory --debug` (or set `HANDOFF_DEBUG=1`) to find problems quickly. Debug mode changes four things:
+Start Prompt Factory with `prompt-factory --debug` (or set `HANDOFF_DEBUG=1`) to find problems quickly. Debug mode is the same app, with your normal settings, logins (the system keyring), boards and runs, so it shows the problems of your real work. Quit the normal Prompt Factory first: both use the same files. Debug mode adds two things:
 
-- **Its own profile.** Settings, runs and the cache go to `~/.config/handoff-debug`, `~/.local/share/handoff-debug` and `~/.cache/handoff-debug`. Your daily Prompt Factory does not change, and both can run at the same time. The first start copies your daily settings, but not the tokens, and it turns web access off, so the two instances do not want the same port.
-- **Logins in a file.** Tokens go to `~/.config/handoff-debug/credentials.json` (mode 600), not to the system keyring. Prompt Factory makes the file at the first start, with your Jira site and email. Put the tokens in it, or sign in once. At each start, a complete Jira or GitLab login in the file wins over the settings, so you can edit the file and restart. The tokens in the file are plain text: keep it private.
-
-  ```json
-  {
-    "jira": { "site": "https://example.atlassian.net", "email": "you@example.com", "token": "…" },
-    "gitlab": { "url": "https://gitlab.com", "token": "…" },
-    "webToken": "",
-    "actionSecrets": { "<action id>": "…" }
-  }
-  ```
-
-- **A log.** `~/.local/share/handoff-debug/logs/handoff.log` (the log of the previous start is `handoff.1.log`). It also goes to stderr. It records:
+- **A log.** `~/.local/share/handoff/logs/handoff.log` (the log of the previous start is `handoff.1.log`). It also goes to stderr. It records:
   - Jira and GitLab requests: method, path, status, time and size, with the start of the body when a request fails
   - each T3 CLI call: arguments, exit code, time, and stderr on failure
   - run changes (phase and timeline events), lane actions and their results, and Jira syncs
@@ -516,7 +504,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/config.rs` | Settings file and token storage |
 | `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → App → Appearance |
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
-| `src/debug.rs` | Debug mode: its profile, the log and `credentials.json` |
+| `src/debug.rs` | Debug mode: the log and its secret masking |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
 | `themes/` | The stock theme files (JSON) and their format |
 

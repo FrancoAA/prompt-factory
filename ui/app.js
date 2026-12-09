@@ -65,7 +65,7 @@ for (const [name, level] of [["error", "error"], ["warn", "info"]]) {
   };
 }
 /** Where Prompt Factory keeps tokens: the keyring, or the file of debug mode. */
-const secretHome = () => (DEBUG?.on ? "credentials.json (debug mode)" : "the system keyring");
+const secretHome = () => "the system keyring";
 
 /**
  * The browser's stand-in for Tauri: commands go to `/api/invoke/<command>`,
@@ -5055,9 +5055,8 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     const info = await invoke("debug_info").catch(() => DEBUG);
     if (tab !== "debug" || !info?.on) return;
     const fileRow = (label, file, dir) => pathRow(label, file, WEB ? null : dir);
-    const has = (on) => (on ? "a token" : "no token");
     main.innerHTML = `
-      <div><h3>Debug mode</h3><p class="d">Prompt Factory started with <code>--debug</code>, in its own profile: your daily settings and runs do not change. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
+      <div><h3>Debug mode</h3><p class="d">Prompt Factory started with <code>--debug</code>. It uses your normal settings, logins and runs. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
         <div class="dbg-acts"><button class="btn outline sm" id="d-report" title="Versions, connections, runs, settings and the last 300 log lines, for a bug report or a chat">${ic("copy")}Copy report</button>${
           WEB ? "" : `<button class="btn outline sm" id="d-inspect" title="The WebKit inspector of this window">${ic("terminal")}Open the inspector</button>`
         }</div></div>
@@ -5068,9 +5067,9 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       <div class="dbg-files"><h3>Files</h3>
         <dl class="kv about">
           ${fileRow("Log", info.logFile, info.logDir)}
-          ${fileRow("Logins", info.credentialsFile, info.configDir)}
-        </dl>
-        <p class="help">The logins file has ${has(info.jiraLogin)} for Jira and ${has(info.gitlabLogin)} for GitLab. Edit it and restart Prompt Factory to sign in with other values. Only your user can read the file, but the tokens in it are plain text.</p></div>`;
+          ${fileRow("Settings", info.configDir, info.configDir)}
+          ${fileRow("Data", info.dataDir, info.dataDir)}
+        </dl></div>`;
     pathButtons(String);
     $("#d-report", main).onclick = async () => {
       try {
@@ -6327,7 +6326,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
             <p class="help">Prompt Factory sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
           <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
-              typed === "" ? "Deleted on Save" : saved ? `Saved in ${DEBUG?.on ? "credentials.json" : "the keyring"}. Type to change.` : "Not saved"
+              typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
             }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>`;
       }
       return `<section class="lane-ed act-ed ${focusAction === a.id ? "focus" : ""}" data-act-id="${esc(a.id)}" aria-label="${esc(a.name)} action">

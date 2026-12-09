@@ -1018,7 +1018,6 @@ pub async fn connect(sh: &S, site: &str, email: &str, token: &str) -> Result<()>
     let jira = Jira::new(&site_norm, email, &token)?;
     let me = jira.myself().await?;
     crate::config::store_secret(Vault::Jira, &site_norm, &token)?;
-    crate::debug::remember_jira_email(email);
     {
         let mut cfg = sh.config.lock().unwrap();
         cfg.jira.site = site_norm;
@@ -3640,14 +3639,6 @@ fn apply_thread_state(sh: &S, run: &Run, agent: Agent, s: &ThreadState) {
 
 /// Starts the background loops: thread watcher and Jira sync.
 pub fn start_loops(sh: S) {
-    {
-        let mut cfg = sh.config.lock().unwrap();
-        if crate::debug::apply_logins(&mut cfg)
-            && let Err(e) = cfg.save()
-        {
-            crate::debug::error("app", &format!("Cannot save the settings: {e}"));
-        }
-    }
     let sh1 = sh.clone();
     tauri::async_runtime::spawn(async move {
         restore(&sh1).await;
