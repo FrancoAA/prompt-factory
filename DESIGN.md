@@ -257,6 +257,8 @@ One name per state, in every place: card, sidebar, panel title, toasts, desktop 
 - Do read colours from the theme roles; never hard-code a hex in a component, except the Jira type tiles and emerald success.
 - Do keep amber for "your turn" only, and use the same state name everywhere.
 - Do keep one primary action per state card.
+- Do keep UI text short: one sentence that says what happens, not how it works. A tooltip is a few words. Keep a warning only where a step cannot be undone or gives access, and keep it short too. The details go in the README.
+- Don't explain what the label already says, and don't add tutorial lines ("You can also…").
 - Don't add a second family or a display face.
 - Don't put borders on timeline detail blocks; the user's theme borders are strong.
 - Do keep *Same as T3 Code* as the default theme; a Prompt Factory theme is a choice the user makes.

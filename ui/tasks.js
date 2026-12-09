@@ -43,7 +43,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
   const lead = edit
     ? "A local task. Only Prompt Factory has it."
     : toJira
-      ? "Jira gets the title, the description and the comments. The agent run, its threads and its branch stay with the task."
+      ? "Jira gets the title, the description and the comments. The agent run stays."
       : "Add a task to the board.";
   const modal = openModal(
     `${modalHead(esc(title), esc(lead), 'data-nt="close"')}
@@ -87,7 +87,7 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
           ]
             .map(([v, l]) => `<button type="button" role="radio" data-where="${v}" class="${st.where === v ? "on" : ""}" aria-checked="${st.where === v}">${l}</button>`)
             .join("")}</div>${
-            jira ? "" : `<p class="help">A local task works like a Jira ticket: agents, QA and merge requests. You can create it in Jira later.</p>`
+            jira ? "" : `<p class="help">You can create it in Jira later.</p>`
           }</div>`
         : "";
     let jiraTop = "";

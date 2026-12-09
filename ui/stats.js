@@ -231,8 +231,8 @@ function renderStats() {
     <section class="sx-about">
       <h3>${ic("info")}Where the numbers come from</h3>
       <ul>
-        <li><b>Tasks</b>: the runs, the runs that you forgot or started again (Prompt Factory keeps a copy), and the lane actions. Done: QA passed, you marked it done, or the agent finished on a board with no QA step.</li>
-        <li><b>Tokens</b>: each agent turn of each T3 Code thread whose title starts with the ticket key. T3 Code adds up the tokens of all the requests of a turn; they are the same numbers as the agent's own log.</li>
+        <li><b>Tasks</b>: agent runs and lane actions. Done: QA passed, or you marked it done.</li>
+        <li><b>Tokens</b>: each turn of the ticket's T3 Code threads.</li>
         <li><b>Estimated cost</b> uses T3 Code's price list. A subscription plan does not pay these prices.</li>
         <li><b>Not counted</b>: agent work outside Prompt Factory.</li>
       </ul>

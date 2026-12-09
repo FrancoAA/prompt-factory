@@ -1177,8 +1177,8 @@ function mrBoxHtml(t, r, mr) {
   const acts = [];
   if (basic)
     why = snap.gitlab
-      ? "Prompt Factory cannot read this merge request in GitLab. Check that GitLab can be reached (VPN) and that your token can see the project."
-      : "Connect GitLab to see the pipeline and the approvals, and to merge, rebase or use the merge train here.";
+      ? "Cannot read this merge request. Check the VPN and your GitLab token."
+      : "Connect GitLab to see the pipeline and merge from here.";
   else if (open) {
     // The developer agent can fix the branch when its work is complete.
     const canFix = !!r?.implThread?.id && !isBusy(r) && ["passed", "implDone", "needsYou"].includes(r.phase);
@@ -1354,7 +1354,7 @@ function renderShell() {
       ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The filter bar still shows Sync failed.")}</div>`
       : !snap.t3Online && store.get("hiddenT3", "") !== t3State()
         ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
-            snap.t3Installed ? "Agents cannot start. Runs that already started continue when T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
+            snap.t3Installed ? "Agents cannot start until T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
           }<div class="alert-acts">${
             snap.t3Installed && !WEB ? `<button class="btn outline sm" data-t3-start>${ic("play")}Start T3 Code</button>` : ""
           }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div>${closeX("data-hide-t3", snap.t3Installed ? "Hide until T3 Code runs and stops again" : "Hide until T3 Code is installed")}</div>`
@@ -1458,10 +1458,10 @@ const MR_KINDS = [
   ["open", "Open", "An open merge request that is ready for review"],
   ["draft", "Draft", "An open draft merge request"],
   ["merged", "Merged", "The merge request is merged"],
-  ["mergedNotDone", "Merged, not Done in Jira", "The merge request is merged, but the ticket is not in a Done status in Jira. Move it to Done.", "Merged, not Done"],
+  ["mergedNotDone", "Merged, not Done in Jira", "Merged, but the Jira ticket is not Done.", "Merged, not Done"],
   ["closed", "Closed", "The merge request was closed without a merge"],
-  ["none", "No merge request", "No agent thread and no GitLab search found a merge request for the ticket"],
-  ["unknown", "Not checked yet", "Prompt Factory did not search GitLab for this ticket yet, or GitLab is not connected"],
+  ["none", "No merge request", "No merge request found"],
+  ["unknown", "Not checked yet", "Not searched yet, or GitLab is not connected"],
 ];
 const MR_KIND_LABEL = Object.fromEntries(MR_KINDS.map(([v, l]) => [v, l]));
 let mrUnknownSet = { from: null, set: new Set() };
@@ -1919,7 +1919,7 @@ function doneLane() {
   return list.find((l) => l.id === doneLaneOf(curBoard())) || list[list.length - 1];
 }
 /** What happens to the cards of a deleted lane. */
-const LANE_DEL_TEXT = "Its Jira tickets go to the lane of their Jira status, and its other cards go to the lane before it. Jira does not change.";
+const LANE_DEL_TEXT = "Its cards go to the other lanes. Jira does not change.";
 function needsLine(v) {
   const n = v.missing.length;
   const answered = n - openQuestions(v).length;
@@ -2082,7 +2082,7 @@ function statusBadgeHtml(t) {
   items.push(
     h?.unsynced
       ? item("sync-on", "link", "Sync the status again", "Jira gets the card's lane when it can.")
-      : item("sync-off", "unlink", "Stop syncing the status", "The card stays where you put it, also when the status changes in Jira.")
+      : item("sync-off", "unlink", "Stop syncing the status", "The card stays where you put it.")
   );
   const open = ui.menuOpen === "status";
   const tip = apart ? (h.unsynced ? "Status sync is off" : "Jira and the board do not agree") : "Jira status";
@@ -2790,7 +2790,7 @@ function stateCard(t, r) {
         icon: spin,
         title: `${v.name} checks the ticket`,
         meta: ago(v.started),
-        tip: "It says if an agent can implement the ticket now, or what information is missing.",
+        tip: "Can an agent implement the ticket now?",
         actions: [{ act: "dispatch", label: "Start agent now", icon: "play", kind: "outline" }, ...thread],
       };
     if (v?.verdict === "alreadyDone") {
@@ -2799,7 +2799,7 @@ function stateCard(t, r) {
         tone: "wait",
         icon: st("checkCircle"),
         title: "Already done in the code",
-        tip: `${v.name} found that the code already does what the ticket asks, so no agent is needed. Check its evidence, then move the ticket to ${done.name}.`,
+        tip: `The code already does this. Check the evidence, then move the ticket to ${done.name}.`,
         html: v.detail ? `<div class="state-q">${esc(v.detail)}</div>` : "",
         sum: clip(v.detail || "", 90),
         actions: [
@@ -2814,7 +2814,7 @@ function stateCard(t, r) {
         tone: "wait",
         icon: st("help"),
         title: "The ticket needs more information",
-        tip: `${v.name} found questions to answer before an agent can implement it. Answer the ones you know here. Ask the reporter the rest.`,
+        tip: `Answer what you know. Ask the reporter the rest.`,
         html: questionsHtml(v),
         sum: openQuestions(v).length ? plural(openQuestions(v).length, "open question") : "All questions answered",
         actions: [
@@ -2871,7 +2871,7 @@ function stateCard(t, r) {
           title: runLine(r),
           html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
           sum: clip(r.question || "", 90),
-          tip: "The agent committed nothing, so Prompt Factory did not start QA or open a merge request. Mark the ticket done, or reply below to ask for a change.",
+          tip: "The agent changed nothing. Mark the ticket done, or reply to ask for a change.",
           actions: [{ act: "done", label: "Mark as done", icon: "checkCircle" }],
         };
       if (r.pendingRequests > 0)
@@ -2880,7 +2880,7 @@ function stateCard(t, r) {
           icon: st("alert"),
           title: runLine(r),
           meta: "Answer it in T3 Code",
-          tip: "The agent asks for an approval. You can answer approvals only in T3 Code.",
+          tip: "Answer the approval in T3 Code.",
           actions: thread?.link ? [{ url: thread.link, label: "T3 Code", icon: "external", tip: "Open the agent's thread in T3 Code" }] : [],
         };
       return {
@@ -3197,9 +3197,9 @@ function effectsHtml(t, x) {
       const where =
         e.kind === "jiraIssues"
           ? fxNoProject(t, e)
-            ? `This card is not a Jira ticket, so it has no Jira project. Set the project of the effect in Settings → Stages.`
+            ? `Not a Jira ticket. Set the project of the effect in Settings → Stages.`
             : `Each item becomes a Jira ${esc(e.issueType || "Bug")} in ${e.project ? `project <b>${esc(e.project)}</b>` : `the ${esc(t.projectKey || "card's")} project`}${t.local || isMrCard(t) ? "" : `, linked to ${esc(t.key)}`}.`
-          : `Each item becomes a comment on ${esc(fxMrRef(t))}, on its file and line when it has them. The comments go out with your GitLab token, as you.`;
+          : `Each item becomes a comment on ${esc(fxMrRef(t))}, posted as you.`;
       const rows = items
         .map((it, i) => {
           const s = sentAt(i);
@@ -3848,22 +3848,22 @@ async function mrAct(key, action) {
     auto: { title: `Merge !${mr.iid} when its pipeline passes?`, text: `GitLab merges it into ${mr.targetBranch} without asking again.${qaNote}`, ok: "Set auto-merge" },
     train: {
       title: `Add !${mr.iid} to the merge train?`,
-      text: `GitLab tests it together with the merge requests ahead of it, then merges it into ${mr.targetBranch}.${PIPE_RUNNING.includes(mr.pipelineStatus) ? " It goes on the train when its pipeline passes." : ""}${qaNote}`,
+      text: `GitLab tests it with the merge requests ahead, then merges it into ${mr.targetBranch}.${PIPE_RUNNING.includes(mr.pipelineStatus) ? " It goes on the train when its pipeline passes." : ""}${qaNote}`,
       ok: "Add to merge train",
     },
     rebase: {
       title: `Rebase !${mr.iid} onto ${mr.targetBranch}?`,
-      text: `GitLab rewrites ${mr.sourceBranch} on top of ${mr.targetBranch}. A new pipeline starts. A local copy of the branch must pull before its next push.`,
+      text: `${mr.sourceBranch} goes on top of ${mr.targetBranch}, and a new pipeline starts.`,
       ok: "Rebase",
     },
     "fix-pipeline": {
       title: `Ask the agent to fix the pipeline of !${mr.iid}?`,
-      text: "Prompt Factory gives the developer agent the failed jobs and the end of their logs. The agent fixes the cause and pushes. This uses one agent turn. QA does not run again.",
+      text: "The developer agent gets the failed job logs, fixes the cause and pushes. QA does not run again.",
       ok: "Fix the pipeline",
     },
     "fix-conflicts": {
       title: `Ask the agent to fix the conflicts of !${mr.iid}?`,
-      text: `The developer agent rebases ${mr.sourceBranch} onto ${mr.targetBranch}, resolves the conflicts, runs the tests and pushes. This uses one agent turn. QA does not run again.`,
+      text: `The developer agent rebases onto ${mr.targetBranch}, fixes the conflicts and pushes. QA does not run again.`,
       ok: "Fix the conflicts",
     },
   }[action];
@@ -4002,8 +4002,8 @@ $("#drawer-head").addEventListener("click", async (e) => {
     const yes = await confirmDialog({
       title: `Ask the questions in ${key}?`,
       text: ticket(key)?.local
-        ? `Prompt Factory adds a comment to the task with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here.`
-        : `Prompt Factory adds a Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
+        ? `A comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here.`
+        : `A Jira comment with the ${openQuestions(v).length} question${openQuestions(v).length === 1 ? "" : "s"} that have no answer here. Everyone on the ticket can see it.`,
       ok: "Add the comment",
     });
     if (!yes) return;
@@ -4047,8 +4047,8 @@ $("#drawer-head").addEventListener("click", async (e) => {
     const yes = await confirmDialog({
       title: `Mark ${key} as done?`,
       text: r?.noChange
-        ? `Prompt Factory moves the ticket to ${to}. It opens no merge request, because the agent changed nothing.`
-        : `Prompt Factory stops the QA rounds and moves the ticket to ${to}. Open findings stay on the run as notes.`,
+        ? `The ticket moves to ${to}. No merge request opens.`
+        : `QA stops and the ticket moves to ${to}. Open findings become notes.`,
       ok: "Mark as done",
     });
     if (yes) act(() => invoke("mark_done", { key }), { ok: `${key}: Marked done`, err: `Could not mark ${key} as done` });
@@ -4058,7 +4058,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what === "sendback" && r && r.round >= maxRounds) {
     const yes = await confirmDialog({
       title: `Start round ${r.round + 1}?`,
-      text: `QA ran ${r.round} round${r.round === 1 ? "" : "s"}, and the limit in Settings → Pipeline is ${maxRounds}. Each round costs a developer turn and a QA turn.`,
+      text: `QA ran ${r.round} round${r.round === 1 ? "" : "s"}, and the limit is ${maxRounds}.`,
       ok: "Send findings back",
     });
     if (!yes) return;
@@ -4081,7 +4081,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
       { err: `Could not settle the agent threads of ${key}` }
     );
   if (what === "forget") {
-    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Prompt Factory stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
+    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
     if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
     return;
   }
@@ -4455,7 +4455,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
   const verdict = readiness(key);
   const already =
     verdict?.verdict === "alreadyDone"
-      ? `<div class="alert warning">${ic("checkCircle")}<div class="alert-body"><b>${esc(verdict.name)} says the code already does what the ticket asks</b>The agent checks this first. If it is true, it commits nothing and the ticket waits for you. Prompt Factory opens no merge request.</div></div>`
+      ? `<div class="alert warning">${ic("checkCircle")}<div class="alert-body"><b>${esc(verdict.name)} says the code already does what the ticket asks</b>If it is true, the agent commits nothing.</div></div>`
       : "";
   const open = verdict?.verdict === "notReady" ? openQuestions(verdict) : [];
   const answered = verdict?.verdict === "notReady" ? verdict.missing.length - open.length : 0;
@@ -4486,12 +4486,12 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
       <button type="button" class="btn ghost-muted xs" id="d-qa-change" aria-expanded="false" aria-controls="d-qa-picker">Change</button></div>
     <div id="d-qa-picker" class="qa-picker hidden"></div>
     <div class="qa-row"><label class="check"><input type="checkbox" id="d-mr" ${cfg.lastMrEarly ? "checked" : ""}><span>${hasQa ? "Open a draft merge request before QA" : "Open a merge request when the agent finishes"}</span></label></div>
-    ${hasQa ? `<p class="help mr-help">Off: the merge request opens after QA passes. On: it opens as a draft when the agent finishes, gets each fix, and becomes ready when QA passes.</p>` : ""}
-    ${note ? `<p class="help with-icon">${ic("message")}<span>The instructions include the comment from ${esc(note.author)}. Open "Instructions and branch" to read them.</span></p>` : ""}
+    ${hasQa ? `<p class="help mr-help">On: a draft opens when the agent finishes, and becomes ready when QA passes.</p>` : ""}
+    ${note ? `<p class="help with-icon">${ic("message")}<span>The instructions include the comment from ${esc(note.author)}.</span></p>` : ""}
     <details class="more" id="d-more" ${ui.moreOpen ? "open" : ""}><summary>${ic("chevronDown", "chev")}Instructions and branch</summary>
       <div class="stack">
         <div class="field"><label>New branch</label><input class="input mono" id="d-branch" value="${esc(draft.branch)}" spellcheck="false"></div>
-        <div class="field"><label>Instructions for the agent <span class="hint">You can edit them here for this ticket. The template is in Settings → Agents → Prompts.</span></label>
+        <div class="field"><label>Instructions for the agent <span class="hint">For this ticket only</span></label>
           <textarea class="input" id="d-prompt" rows="6" spellcheck="false">${esc(draft.prompt)}</textarea></div>
       </div>
     </details>`;
@@ -4540,7 +4540,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     const auto = !sel.value;
     $("#d-base-field", modal).classList.toggle("hidden", auto);
     $("#d-repo-hint", modal).textContent = auto
-      ? "The agent picks the repository from your T3 Code projects. If it is not sure, it asks you."
+      ? "The agent picks it from your T3 Code projects, or asks you."
       : "T3 Code makes a new worktree from the branch you choose.";
     if (auto) return;
     const root = gitProjects.find((p) => p.id === sel.value)?.root;
@@ -4667,7 +4667,7 @@ function openNewBoard() {
     file: { icon: "upload", name: "From a file", text: "A board that someone exported from Prompt Factory." },
   };
   const modal = openModal(
-    `${modalHead("New board", "A board has its own sources, lanes, stages and Autopilot. Start from one of these and change it in Settings.")}
+    `${modalHead("New board", "Start from one of these. You can change it later.")}
     <div class="mb nb">
       <div class="field"><label for="nb-name">Name</label><input class="input" id="nb-name" maxlength="60" placeholder="Development" style="max-width:360px"></div>
       <div class="field"><label>Start from</label><div class="nb-tpl" role="radiogroup" aria-label="Start from">${Object.entries(TPL)
@@ -4869,14 +4869,14 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   /** The test row of a webhook: a ticket, Preview (sends nothing) and Send a test. */
   const whTestHtml = (a) => {
     const list = [...new Map((snap.tickets || []).map((t) => [t.key, t])).values()];
-    if (!list.length) return `<div class="wh-test"><p class="help">To test the webhook, add a ticket to a board. The test uses a real ticket.</p></div>`;
+    if (!list.length) return `<div class="wh-test"><p class="help">Add a ticket to a board to test the webhook.</p></div>`;
     if (!list.some((t) => t.key === whKey[a.id])) whKey[a.id] = (list.find((t) => t.key === ui.drawerKey) || list.find((t) => snap.runs?.[t.key]) || list[0]).key;
     return `<div class="wh-test">
         <div class="wh-test-h"><label for="wh-key-${esc(a.id)}">Test with</label>
           <select class="input" id="wh-key-${esc(a.id)}" data-wh-key>${optionsHtml(list.map((t) => [t.key, `${esc(t.key)} · ${esc(clip(t.summary, 60))}`]), whKey[a.id])}</select>
           <button type="button" class="btn ghost sm" data-wh="preview">${ic("eye")}Preview</button>
           <button type="button" class="btn sm" data-wh="send">${ic("send")}Send a test</button></div>
-        <p class="help">Preview shows the request for this ticket, as a lane sends it now, and sends nothing. Send a test posts it now, with the header <code>X-Prompt-Factory-Test: true</code>. The action log does not keep tests.</p>
+        <p class="help">Preview sends nothing. Send a test adds the header <code>X-Prompt-Factory-Test: true</code>.</p>
         <div class="wh-out" data-wh-out aria-live="polite">${whOut[a.id] || ""}</div>
       </div>`;
   };
@@ -5093,12 +5093,12 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       </div>`;
     };
     main.innerHTML = `
-      <div><h3>Prompt templates</h3><p class="d">The messages Prompt Factory sends to the agents. Placeholders such as <code>{{ticket}}</code> take the ticket's data. Hold the pointer on a placeholder to read what it gives.</p>
+      <div><h3>Prompt templates</h3><p class="d">What the agents get. Placeholders such as <code>{{ticket}}</code> take the ticket's data.</p>
         <div class="field inline"><label for="s-tpl-key">Preview with</label><select class="input" id="s-tpl-key" ${first ? "" : "disabled"}>${
           keys.map((k) => `<option ${k === first ? "selected" : ""}>${esc(k)}</option>`).join("") || "<option>No tickets</option>"
         }</select></div></div>
-      ${section("implement", "Implementation agent", "Its first message. The start dialog shows the result, and you can still change it there for one ticket.")}
-      ${section("qa", "QA agent", "Its message. QA starts by itself, so this is exactly what the QA agent gets. In the preview, the branch, the summary and the findings are examples.")}`;
+      ${section("implement", "Implementation agent", "Its first message. You can change it for one ticket in the start dialog.")}
+      ${section("qa", "QA agent", "Its message. The preview uses example values.")}`;
 
     const timers = {};
     const warnings = (kind, text) => {
@@ -5123,7 +5123,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
         const p = await invoke("preview_prompt", { kind, template: cfg.prompts[kind], key });
         if (!box.isConnected) return;
         box.innerHTML = `<div class="pv-label">${ic("eye")}The message for ${esc(key)}</div><pre class="pv-body">${esc(p.body)}</pre>
-          <div class="pv-label">${ic("info")}Prompt Factory adds this after it. You cannot change it, because the workflow needs it.</div><pre class="pv-fixed">${esc(p.fixed)}</pre>`;
+          <div class="pv-label">${ic("info")}Added after it. The workflow needs it, so you cannot change it.</div><pre class="pv-fixed">${esc(p.fixed)}</pre>`;
       } catch (err) {
         if (box.isConnected) box.innerHTML = errorHtml(err, "No preview");
       }
@@ -5185,7 +5185,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     if (tab !== "debug" || !info?.on) return;
     const fileRow = (label, file, dir) => pathRow(label, file, WEB ? null : dir);
     main.innerHTML = `
-      <div><h3>Debug mode</h3><p class="d">Prompt Factory started with <code>--debug</code>. It uses your normal settings, logins and runs. The log shows Jira and GitLab requests, T3 Code CLI calls, run changes, actions, web requests, and UI commands and errors, without known secrets.</p>
+      <div><h3>Debug mode</h3><p class="d">Prompt Factory started with <code>--debug</code>. The log shows requests, CLI calls, run changes and errors, with no secrets.</p>
         <div class="dbg-acts"><button class="btn outline sm" id="d-report" title="Versions, connections, runs, settings and the last 300 log lines, for a bug report or a chat">${ic("copy")}Copy report</button>${
           WEB ? "" : `<button class="btn outline sm" id="d-inspect" title="The WebKit inspector of this window">${ic("terminal")}Open the inspector</button>`
         }</div></div>
@@ -5332,7 +5332,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   /** Settings → Connections → Jira: the connection and the key of local tasks. */
   function showJira() {
     cfg.tasks ||= { keyPrefix: "PF", withoutJira: false };
-    const local = `<div><h3>Local tasks</h3><p class="d">Tasks that only Prompt Factory has. Agents, QA and merge requests work on them the same as on Jira tickets.</p>
+    const local = `<div><h3>Local tasks</h3><p class="d">Tasks that only Prompt Factory has. They work like Jira tickets.</p>
         <div class="field"><label for="s-prefix">Key of new tasks</label><input class="input mono" id="s-prefix" value="${esc(cfg.tasks.keyPrefix || "PF")}" maxlength="10" spellcheck="false" style="max-width:140px">
         <p class="help">New tasks get this key and a number: ${esc((cfg.tasks.keyPrefix || "PF").toUpperCase())}-1, ${esc((cfg.tasks.keyPrefix || "PF").toUpperCase())}-2. Agents use the key in branch names. Letters and digits only.</p></div></div>`;
     if (snap.connected) {
@@ -5341,14 +5341,14 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
         <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button>
         <p class="help">Each board has its own Jira query. Change it in Settings → Board → Sources.</p></div>${local}`;
       $("#s-disconnect", main).onclick = async () => {
-        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "Prompt Factory deletes the saved token. Agent runs, their threads and your local tasks stay.", ok: "Disconnect", danger: true }))) return;
+        if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "The saved token is deleted. Runs and local tasks stay.", ok: "Disconnect", danger: true }))) return;
         closeSettings(true);
         connectFilled = false;
         applySnapshot(await invoke("disconnect_jira"));
       };
     } else {
       main.innerHTML = `
-      <div><h3>Connection</h3><p class="d">Jira is not connected. The board shows your local tasks. Connect Jira to see the tickets assigned to you and to create tasks in Jira.</p></div>
+      <div><h3>Connection</h3><p class="d">Jira is not connected. The board shows your local tasks.</p></div>
       <div class="field"><label for="s-site">Jira site</label><input class="input" id="s-site" placeholder="https://your-team.atlassian.net" value="${esc(cfg.jira.site || "")}" spellcheck="false"></div>
       <div class="field"><label for="s-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label><input class="input" id="s-email" placeholder="you@company.com" value="${esc(cfg.jira.email || "")}" spellcheck="false"></div>
       <div class="field"><label for="s-token">API token</label><input class="input" id="s-token" type="password" placeholder="Paste the token" spellcheck="false"></div>
@@ -5370,9 +5370,9 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   function showAgents() {
     main.innerHTML = `<div><h3>Implementation agent</h3><p class="d">The default in the start dialog.</p><div id="s-impl"></div></div>
       <div><h3>QA agent</h3><p class="d">Checks the work against the ticket. A different model often finds more.</p><div id="s-qa"></div></div>
-      <div><h3>Finding reviewer</h3><p class="d">Reads each QA blocker with the ticket and its evidence before it goes back. Findings the ticket does not need become notes, so the developer does not get them. It gets no repository, so a small model is enough.</p>
+      <div><h3>Finding reviewer</h3><p class="d">Checks each QA blocker before it goes back. Blockers the ticket does not need become notes. A small model is enough.</p>
         <div id="s-reviewer"></div><p class="help">Each board turns the reviewer on or off in Settings → Lanes.</p></div>
-      <p class="help">The lists show the harnesses in this machine's T3 Code. Turn harnesses on or off in T3 Code's settings.</p>`;
+      <p class="help">Turn harnesses on or off in T3 Code's settings.</p>`;
     for (const [role, box] of Object.entries(ROLE_BOX)) pickers[role] = harnessPicker($(box, main), harnesses, cfg.agents[role]);
   }
   /** A new stage on the edited board, with one outcome that waits for the user. */
@@ -5485,7 +5485,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     };
     const effectsField = (st) => {
       const lists = listFields(st);
-      return `<div class="field"><label>Effects</label><p class="help">What Prompt Factory does with the items of a list field when the stage ends. With "Ask me first", the card waits in Needs you, and you choose the items to send.</p>
+      return `<div class="field"><label>Effects</label><p class="help">What happens to the items of a list field when the stage ends.</p>
           <div class="stg-es">${(st.effects || []).map((e, i) => effectRow(st, e, i)).join("")}</div>
           <div><button type="button" class="btn ghost xs" data-e-add ${lists.length ? "" : "disabled"}>${ic("plus")}Add an effect</button>${
             lists.length ? "" : `<p class="help">Add a List result field first, for example findings. An effect sends its items.</p>`
@@ -5511,22 +5511,21 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
                   st.projectId
                 )}</select></div>`
               : st.workspace === "mergeRequest"
-                ? `<p class="help gap-top">The agent works in the T3 Code project whose <code>origin</code> is the merge request's repository. When no project has it, the agent clones the repository in its own folder.</p>`
+                ? `<p class="help gap-top">The agent works in the T3 Code project of the merge request's repository, or clones it.</p>`
                 : ""
           }
           ${
             st.workspace === "branch" || st.workspace === "mergeRequest"
               ? `<p class="help gap-top">Each run gets a new thread, because each run makes its own worktree.</p>`
               : `<label class="check gap-top"><input type="checkbox" data-sf-check="newThread" ${st.newThread ? "checked" : ""}><span>Start a new thread each run</span></label>
-                 <p class="help check-help">Off: a new run on the same card goes to the thread of the last run, when that thread is free. The agent then knows its earlier work.</p>`
+                 <p class="help check-help">Off: a new run goes to the thread of the last run, so the agent knows its earlier work.</p>`
           }</div>
         <div class="field"><div class="field-h"><label for="stg-prompt">Prompt</label>${insertMenu()}</div>
-          <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea>
-          <p class="help">Prompt Factory adds where the agent works, the results of earlier stages on the card, and the outcomes and fields to give back.</p></div>
-        <div class="field"><label>Outcomes</label><p class="help">The agent chooses one. Then the card moves, or waits for you in Needs you.</p>
+          <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea></div>
+        <div class="field"><label>Outcomes</label><p class="help">The agent chooses one.</p>
           <div class="stg-os">${st.outcomes.map(outcomeRow).join("")}</div>
           <div><button type="button" class="btn ghost xs" data-o-add>${ic("plus")}Add an outcome</button></div></div>
-        <div class="field"><label>Result fields</label><p class="help">What the agent must give back, besides its summary. The card shows them, and the next stages get them.</p>
+        <div class="field"><label>Result fields</label><p class="help">What the agent gives back. Later stages get them.</p>
           <div class="stg-fs">${st.fields.map((f, i) => fieldRow(f, String(i))).join("")}</div>
           <div><button type="button" class="btn ghost xs" data-f-add="">${ic("plus")}Add a field</button></div></div>
         ${effectsField(st)}
@@ -5543,12 +5542,12 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       const st = stage();
       const item = (x, i) =>
         `<button type="button" class="stg-item ${x.id === cur ? "on" : ""}" data-stg="${esc(x.id)}"><span class="num">${i + 1}</span><span class="tx"><b>${esc(x.name)}</b><span>${esc(outcomesLine(x, bd))}</span></span></button>`;
-      main.innerHTML = `<div><h3>Stages</h3><p class="d">The agent steps of this board. A lane step starts a stage when a card enters the lane, and the ticket panel can run one. The outcome that the agent chooses moves the card, or makes it wait for you.</p></div>
+      main.innerHTML = `<div><h3>Stages</h3><p class="d">Agent steps for the lanes of this board. The outcome that the agent chooses moves the card.</p></div>
         <div class="stg">
           <div class="stg-list">${bd.stages.map(item).join("")}
-            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Add them as steps of a lane on the Lanes page; each step says where the card goes next.</span></span></button>
+            <button type="button" class="stg-item builtin" data-goto="board"><span class="num">${ic("play")}</span><span class="tx"><b>Implement and QA</b><span>Built in. Add them to a lane on the Lanes page.</span></span></button>
             <button type="button" class="btn ghost sm stg-add" data-stg-add>${ic("plus")}Add a stage</button></div>
-          ${st ? editor(st) : `<div class="stg-ed stg-none"><p class="help">No stage yet. A stage can review a merge request, plan the tests for a ticket, explore a web page for bugs, or anything that you can write as a prompt.</p><div><button type="button" class="btn primary sm" data-stg-add>${ic("plus")}Add a stage</button></div></div>`}
+          ${st ? editor(st) : `<div class="stg-ed stg-none"><p class="help">No stage yet. A stage can review a merge request, plan tests, or do anything that you can write as a prompt.</p><div><button type="button" class="btn primary sm" data-stg-add>${ic("plus")}Add a stage</button></div></div>`}
         </div>`;
       main.scrollTop = keepY;
       if (actSel) main.querySelector(actSel)?.focus({ preventScroll: true });
@@ -5782,7 +5781,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       (k) => `<button type="button" class="icon-pick ${bd.icon === k ? "on" : ""}" data-icon-pick="${k}" aria-pressed="${bd.icon === k}" aria-label="${k}" style="--tile:${tileColor(bd.id)}">${ic(k)}</button>`
     ).join("");
     main.innerHTML = `
-      <div><h3>Board</h3><p class="d">A board has its own sources, lanes, stages and Autopilot. The settings in "All boards" are the same for each board.</p>
+      <div><h3>Board</h3><p class="d">Each board has its own sources, lanes, stages and Autopilot.</p>
         <div class="field"><label for="s-bname">Name</label><input class="input" id="s-bname" value="${esc(bd.name)}" maxlength="60" style="max-width:320px"></div>
         <div class="field"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
       ${
@@ -5860,17 +5859,17 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           <label class="field"><span class="field-l">New cards go to</span><select class="input" data-sf="lane">${laneOpts(src.lane || lanes[0]?.id)}</select></label>
           <label class="field"><span class="field-l">Merged or closed go to</span><select class="input" data-sf="doneLane">${laneOpts(src.doneLane || doneLaneOf(bd))}</select></label>
         </div>
-        <label class="check"><input type="checkbox" data-sf="runSteps" ${src.runSteps ? "checked" : ""}><span>Run the steps of that lane when a card arrives<span class="help">For example, a review stage starts for each new merge request. It does not start the implementation agent.</span></span></label>
+        <label class="check"><input type="checkbox" data-sf="runSteps" ${src.runSteps ? "checked" : ""}><span>Run the steps of that lane when a card arrives<span class="help">For example, a review of each new merge request.</span></span></label>
       </div>`;
     };
     main.innerHTML = `
-      <div><h3>Sources</h3><p class="d">Where the cards of this board come from. Prompt Factory reads them again every minute. A card that leaves every source leaves the board, unless an agent or a stage works on it. Local tasks that you make on this board also show here.</p></div>
+      <div><h3>Sources</h3><p class="d">Where the cards of this board come from. They load again every minute.</p></div>
       ${
         showJira
           ? `<div class="src-row">
         <div class="src-h">${ic("ticket")}<b>Jira query</b><span class="spacer"></span><span class="badge outline">${snap.connected ? `${jiraNow} now` : "Jira is not connected"}</span><button type="button" class="btn ghost-muted icon-sm" id="s-jql-del" aria-label="Remove the Jira query" title="Remove the Jira query">${ic("trash")}</button></div>
         <label class="field"><span class="field-l">JQL</span><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="assignee = currentUser() AND statusCategory != Done">${esc(bd.jql)}</textarea></label>
-        <p class="help"><code>currentUser()</code> is the owner of the token. A ticket goes to the lane of its Jira status.</p>
+        <p class="help"><code>currentUser()</code> is the owner of the token.</p>
         <label class="field"><span class="field-l">When a card moves to another lane</span><select class="input" id="s-jmoves" style="max-width:420px">${optionsHtml(
           [
             ["ask", "Move it on the board only, and offer the Jira move"],
@@ -5878,7 +5877,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           ],
           bd.jiraMoves || "ask"
         )}</select></label>
-        <p class="help">When the board's Autopilot is on, the ticket always moves in Jira too: nobody is there to answer the offer. A later status change in Jira moves the card again.</p></div>`
+        <p class="help">With Autopilot on, the ticket always moves in Jira too.</p></div>`
           : ""
       }
       ${bd.sources.map(gitlabRow).join("")}
@@ -6049,7 +6048,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
         <div class="st-map-h"><h3>Jira statuses</h3>${need ? `<span class="badge warn">${need} need${need === 1 ? "s" : ""} a lane</span>` : ""}<span class="spacer"></span>${
           need ? `<button type="button" class="btn outline sm" id="s-st-propose" title="To do → ${esc(nameOf(bd.lanes[0]?.id))}, Done → ${esc(nameOf(doneLaneOf(bd)))} (shows only), In progress → ${esc(nameOf(workLaneOf(bd)))}">${ic("check")}Use the proposals (${need})</button>` : ""
         }</div>
-        <p class="d">The statuses of this board's Jira projects. Choose the lane of each one. A move to a lane sets one of its statuses (its drop status first), but never a status that only shows there or that is in no lane. Prompt Factory guesses nothing from status names. The proposals use only Jira's category.</p>
+        <p class="d">Choose the lane of each Jira status.</p>
         <div class="st-table" role="table" aria-label="Jira statuses and their lanes">${list.map(statusRow).join("")}</div></section>`;
     };
     const stepHelp = (s) => {
@@ -6068,14 +6067,14 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       }
       return (
         {
-          startAgent: "Opens the start dialog. If QA findings wait, they go back to the agent. A card that an agent step sends here only moves: the agent does not start again.",
+          startAgent: "Opens the start dialog. QA findings that wait go back to the agent.",
           startQa: "Starts the QA agent on the agent's branch.",
           openMr: snap.gitlab
-            ? "The agent pushes its branch. Then Prompt Factory opens the merge request and adds its link to the Jira ticket."
-            : "The agent pushes its branch and opens the merge request. Connect GitLab so Prompt Factory opens it and shows its pipeline.",
+            ? "The agent pushes, then the merge request opens and Jira gets its link."
+            : "The agent pushes and opens the merge request.",
           comment: "",
           merge: snap.gitlab
-            ? "The card waits here. When a reviewer approved the merge request (and every approval that GitLab requires), its pipeline passed and GitLab can merge, Prompt Factory merges it, or adds it to the merge train. If QA ran, only the commit that QA checked. Nothing here approves. The board's Autopilot pause holds merges. A merge cannot be undone."
+            ? "When the merge request is approved and its pipeline passed, Prompt Factory merges it. A merge cannot be undone."
             : "Connect GitLab in Settings → Connections → GitLab: this step needs it.",
         }[s.action] || ""
       );
@@ -6121,7 +6120,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           <p class="help">A pass also adds a Jira comment with the QA summary. Stay in its lane keeps the ticket in its QA status for your QA team. ${failNote}</p>
           <div class="field inline"><label>Rounds before Prompt Factory asks you</label><input type="number" class="input rounds" min="1" max="9" data-pipe-rounds value="${A().maxRounds}"></div>
           <label class="check"><input type="checkbox" data-pipe-review ${A().reviewFindings !== false ? "checked" : ""}><span>Check blockers before they go back</span></label>
-          <p class="help">The finding reviewer (Settings → Agents) reads each blocker first. Blockers the ticket does not need become notes.</p></div>`;
+          <p class="help">The finding reviewer checks each blocker first.</p></div>`;
       }
       const stg = s.action.startsWith("stage:") && (bd.stages || []).find((x) => `stage:${x.id}` === s.action);
       if (stg) {
@@ -6196,7 +6195,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           }</select></div>
           <div class="field"><label title="Tickets with this label show in this lane, also when Jira has no status for it">Label <span class="hint">optional</span></label><input class="input mono" data-f="label" value="${esc(l.label || "")}" placeholder="none" spellcheck="false" autocomplete="off"></div>
         </div>
-        ${l.label ? `<p class="help">Tickets with the label <code>${esc(l.label)}</code> show here. Prompt Factory adds it when Jira has no status for this lane, and removes it when the card leaves.</p>` : ""}
+        ${l.label ? `<p class="help">Tickets with the label <code>${esc(l.label)}</code> show here.</p>` : ""}
         <div class="field"><label>When a card enters, in order</label>
           ${l.actions.length ? `<ol class="steps">${l.actions.map((st, j) => stepHtml(l, st, j)).join("")}</ol>` : `<p class="help steps-none">Nothing runs. Prompt Factory only changes the Jira status.</p>`}
           <div>${stepAdd(l)}</div></div>
@@ -6222,7 +6221,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       const act = document.activeElement;
       const actLane = act?.closest?.("[data-lane]")?.dataset.lane;
       const actSel = act?.id ? `#${CSS.escape(act.id)}` : act?.dataset?.f ? `[data-f="${act.dataset.f}"]` : act?.matches?.("[data-st-add]") ? "[data-st-add]" : null;
-      main.innerHTML = `<div><h3>Lanes</h3><p class="d">Each lane shows the tickets in its Jira statuses. When you drop a card on a lane, Prompt Factory sets one of the lane's statuses and runs the lane's steps, one after the other. Status changes made in Jira run nothing.</p>
+      main.innerHTML = `<div><h3>Lanes</h3><p class="d">A drop on a lane sets its Jira status and runs its steps. Changes made in Jira run nothing.</p>
           ${err ? errorHtml(err, "Could not read the statuses from Jira") : ""}</div>
         ${statusTable()}
         ${flowHtml()}
@@ -6310,7 +6309,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           t.value = "";
           confirmDialog({
             title: "Merge when approved?",
-            text: `Prompt Factory merges the merge request of a card in ${lane.name} without asking you when a reviewer approved it and its pipeline passed. A merge cannot be undone. Save the settings to turn it on.`,
+            text: `Approved merge requests in ${lane.name} merge with no question when the pipeline passes. A merge cannot be undone.`,
             ok: "Add the step",
           }).then((yes) => {
             if (!yes) return;
@@ -6450,24 +6449,23 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       let body = "";
       if (a.kind === "agent") {
         body = `<div data-harness></div>
-          <div class="field">${labelRow("Prompt", "agent", "Insert a placeholder…")}<textarea class="input mono" data-af="prompt" rows="7" spellcheck="false" placeholder="For example: Write release notes for {{key}} from the changes on {{branch}}. Keep them short.">${esc(a.prompt)}</textarea>
-            <p class="help">Prompt Factory adds where the ticket's work is (branch, repository, worktree) and asks for a short summary. The agent starts in T3 Code without a project.</p></div>
+          <div class="field">${labelRow("Prompt", "agent", "Insert a placeholder…")}<textarea class="input mono" data-af="prompt" rows="7" spellcheck="false" placeholder="For example: Write release notes for {{key}} from the changes on {{branch}}. Keep them short.">${esc(a.prompt)}</textarea></div>
           <label class="check"><input type="checkbox" data-af="postComment" ${a.postComment ? "checked" : ""}><span>Add the agent's summary to the Jira ticket as a comment</span></label>
-          <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: the agent also says if the ticket has enough information to implement</span></label>
-          <p class="help check-help">The card shows "Ready to implement", "Needs information" with the questions for the reporter, or "Already done in the code" when no change is needed. The start dialog warns when the ticket is not ready. The result of each agent in a lane before In Progress goes into the developer agent's instructions.</p>
+          <label class="check"><input type="checkbox" data-af="readiness" ${a.readiness ? "checked" : ""}><span>Readiness check: is the ticket ready to implement?</span></label>
+          <p class="help check-help">The card shows "Ready to implement", "Needs information" or "Already done in the code".</p>
           <label class="check"><input type="checkbox" data-af="newThread" ${a.newThread ? "checked" : ""}><span>Start a new thread each run</span></label>
-          <p class="help check-help">Off: a new run on the same card goes to the thread of the last run, when that thread is free. The agent then knows its earlier work.</p>`;
+          <p class="help check-help">Off: a new run goes to the thread of the last run, so the agent knows its earlier work.</p>`;
       } else if (a.kind === "shell") {
         body = `<div class="field">${labelRow("Command", "shell", "Insert a variable…")}<textarea class="input mono" data-af="command" rows="3" spellcheck="false" placeholder="For example: notify-send &quot;$HANDOFF_KEY entered $HANDOFF_LANE&quot;">${esc(a.command)}</textarea>
-            <p class="help">Runs with <code>sh</code> on this machine. The ticket's values are in environment variables, not placeholders, so text from Jira cannot run as a command. Exit code 0 means done; any other code means failed.</p></div>
+            <p class="help">Runs with <code>sh</code> on this machine. Ticket values are in environment variables. Exit code 0 means done.</p></div>
           <div class="row2"><div class="field"><label>Folder <span class="hint">optional</span></label><input class="input mono" data-af="folder" value="${esc(a.folder)}" placeholder="The agent's worktree, else your home folder" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Time limit (minutes)</label><input type="number" class="input rounds" data-af="timeoutMinutes" min="1" max="240" value="${a.timeoutMinutes || 10}"></div></div>`;
       } else {
         const saved = info.secrets.includes(a.id);
         const typed = secrets[a.id];
         body = `<div class="field"><label>Address</label><input class="input mono" data-af="url" value="${esc(a.url)}" placeholder="https://hooks.example.com/prompt-factory" spellcheck="false" autocomplete="off"></div>
-          <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: Prompt Factory sends its own JSON (event, ticket, lane, fromLane, agent). For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
-            <p class="help">Prompt Factory sends a POST with this JSON. Placeholders go in as JSON text, so quotes in a ticket title do not break the body. Any answer other than 2xx means failed.</p></div>
+          <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: the default JSON. For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
+            <p class="help">Sent as a POST. Any answer other than 2xx means failed.</p></div>
           <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
             <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
               typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
@@ -6485,11 +6483,11 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       collect();
       pickers.actions = {};
       const keepY = main.scrollTop;
-      main.innerHTML = `<div><h3>Actions</h3><p class="d">Your own steps for lanes: an agent with your prompt, a shell command, or a webhook. Add them to a lane in Settings → Board, and they run when a card enters it. The ⋯ menu of a ticket can also run one now.</p></div>
+      main.innerHTML = `<div><h3>Actions</h3><p class="d">Your own lane steps: an agent with your prompt, a shell command, or a webhook.</p></div>
         ${
           cfg.actions.length
             ? `<div class="lanes-ed">${cfg.actions.map(actHtml).join("")}</div>`
-            : `<div class="acts-empty">${ic("zap")}<b>No actions yet</b><span>For example: an agent that writes release notes when a card enters Done, a script that deploys a preview, or a Slack webhook.</span></div>`
+            : `<div class="acts-empty">${ic("zap")}<b>No actions yet</b><span>For example: release notes, a preview deploy, or a Slack message.</span></div>`
         }
         <div><button type="button" class="btn outline sm" id="s-act-add">${ic("plus")}Add action</button></div>`;
       main.scrollTop = keepY;
@@ -6613,8 +6611,8 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
         state = errorHtml(st.error, "The web server did not start");
       } else state = "";
       main.innerHTML = `
-        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or on a phone. The browser talks to this window, so the Prompt Factory window must stay open.</p>
-          <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here: start agents, run your shell actions, comment in Jira and merge in GitLab. The connection is plain HTTP. Use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS proxy.</div></div></div>
+        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone. This window must stay open.</p>
+          <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here. The connection is plain HTTP: use it only on a network that you trust, or through a VPN.</div></div></div>
         <div class="stack">
           <label class="check"><input type="checkbox" id="w-on" ${st.enabled ? "checked" : ""}><span>Serve the board to browsers</span></label>
           <div class="row2">
@@ -6700,20 +6698,20 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     const fontHint = (theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
 
     main.innerHTML = `
-      <div><h3>Theme</h3><p class="d">Themes are JSON files. Add one, and it shows here: no update of Prompt Factory is necessary.</p>
+      <div><h3>Theme</h3>
         <div class="ap-group">T3 Code</div>
         <div class="th-grid">${card("", "Same as T3 Code", t3Name, t3Pal)}</div>
         ${group("handoff", "Prompt Factory")}${group("user", "Your themes")}${group("t3", "From T3 Code")}
         ${bad.length ? `<ul class="th-bad">${bad.map((t) => `<li><b>${esc(t.id)}.json</b>: ${esc(t.error)}</li>`).join("")}</ul>` : ""}
         <div class="th-acts">${WEB ? "" : `<button type="button" class="btn outline sm" id="ap-folder">${ic("folder")}Open themes folder</button>`}<button type="button" class="btn ghost-muted sm" id="ap-reload">${ic("rotate")}Read the files again</button></div>
-        <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. Its name is the theme's id. Copy a file from <code>themes/</code> in the Prompt Factory repository to start. A T3 Code theme file also works.</p></div>
+        <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. T3 Code theme files also work.</p></div>
       <div class="ap-rows">
         ${row("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
         ${row("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
       </div>
       <div><h3>Layout</h3>
         <div class="ap-rows">
-        ${row("Compact view", "The tighter layout of the phone view: smaller text and controls, and one row of filters. More of the board fits. Phones always use it.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
+        ${row("Compact view", "Smaller text and controls, so more of the board fits.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
         ${row("Panel animation", "How long the ticket panel and dialogs take to open. 0 turns it off.", range("panelAnimationMs", 0, 400, 20, " ms"))}
         </div></div>
       <div><h3>Text</h3>
@@ -6800,7 +6798,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       } on <span class="mono">${esc(g.url)}</span>.</p>
         ${g.error ? errorHtml(g.error, "GitLab does not answer") : ""}
         <button class="btn outline sm" id="s-gl-off">Disconnect and delete the token</button></div>
-        <div><h3>What Prompt Factory does with it</h3><p class="d">When QA passes, the agent pushes its branch, and Prompt Factory opens a merge request and adds its link to the Jira ticket. Cards and the ticket panel show the pipeline and the approvals. Turn it on with the "Open a merge request" action of a lane, in Board.</p></div>`;
+        <div><h3>What Prompt Factory does with it</h3><p class="d">The lane step "Open a merge request" opens one when QA passes. Cards show its pipeline and approvals.</p></div>`;
       $("#s-gl-off", main).onclick = async () => {
         if (!(await confirmDialog({ title: "Disconnect GitLab?", text: "Prompt Factory deletes the saved token and stops reading merge requests.", ok: "Disconnect", danger: true }))) return;
         applySnapshot(await invoke("disconnect_gitlab"));
@@ -6808,7 +6806,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       };
       return;
     }
-    main.innerHTML = `<div><h3>GitLab</h3><p class="d">Connect GitLab so Prompt Factory can open a merge request when QA passes, and show its pipeline and approvals.</p>
+    main.innerHTML = `<div><h3>GitLab</h3><p class="d">Connect GitLab to open merge requests and see their pipelines.</p>
       <div class="stack">
         <div class="field"><label>GitLab URL</label><input class="input mono" id="s-gl-url" value="${esc(snap.config.gitlab?.url || "https://gitlab.com")}" spellcheck="false" autocomplete="off"></div>
         <div class="field"><label>Access token</label><input class="input mono" id="s-gl-token" type="password" spellcheck="false" autocomplete="off">

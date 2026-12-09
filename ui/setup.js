@@ -116,7 +116,7 @@ function suSteps(st, { settings = false } = {}) {
       status: "todo",
       title: "Install T3 Code",
       state: "Not found on this computer",
-      card: `<p>T3 Code runs the coding agents on this computer. Prompt Factory installs it with the official installer from t3.codes.${WEB ? ` ${SU_WINDOW_ONLY}` : ""}</p>
+      card: `<p>T3 Code runs the coding agents. Prompt Factory installs it with the official installer.${WEB ? ` ${SU_WINDOW_ONLY}` : ""}</p>
         <div class="step-acts">${WEB ? "" : suBtn("install", "Install T3 Code", { kind: "primary", icon: "download" })}<button type="button" class="btn ghost sm" data-url="${esc(
           st.downloadPage
         )}">Download page${ic("external")}</button></div>
@@ -132,7 +132,7 @@ function suSteps(st, { settings = false } = {}) {
         ? t3.service
           ? `<div class="step-acts">${suBtn("service-restart", "Restart", { icon: "refresh" })}${suBtn("service-uninstall", "Stop and remove the service", { kind: "ghost" })}</div>`
           : t3.serviceSupported
-            ? `<p>The background service starts T3 Code each time you log in, also when the T3 Code app is closed.</p><div class="step-acts">${suBtn("service-install", "Install the service", { icon: "play" })}</div>`
+            ? `<p>The service starts T3 Code each time you log in.</p><div class="step-acts">${suBtn("service-install", "Install the service", { icon: "play" })}</div>`
             : ""
         : "";
     steps.push({
@@ -149,7 +149,7 @@ function suSteps(st, { settings = false } = {}) {
       ? `<p>The T3 Code background service is installed, but T3 Code does not run. Restart the service, or open the T3 Code app.</p>
          <div class="step-acts">${WEB ? "" : suBtn("service-restart", "Restart T3 Code", { kind: "primary", icon: "refresh" })}</div>${suCmd("t3 service restart")}`
       : t3.serviceSupported
-        ? `<p>T3 Code must run so that agents can start. Prompt Factory installs T3 Code as a background service: it starts now and each time you log in.</p>
+        ? `<p>Agents need T3 Code to run. Install it as a service: it starts now and each time you log in.</p>
            <div class="step-acts">${WEB ? "" : suBtn("service-install", "Start T3 Code", { kind: "primary", icon: "play" })}</div>${suCmd("t3 service install")}`
         : `<p>Open the T3 Code app. This system has no T3 Code background service.</p>`;
     steps.push({
@@ -339,7 +339,7 @@ async function runService(action) {
   if (action === "uninstall") {
     const ok = await confirmDialog({
       title: "Stop and remove the T3 Code service?",
-      text: "T3 Code stops, and does not start when you log in. Agents cannot start until T3 Code runs again. You can open the T3 Code app, or install the service again here.",
+      text: "T3 Code stops and does not start when you log in. Agents cannot start until it runs again.",
       ok: "Stop and remove",
       danger: true,
     });
