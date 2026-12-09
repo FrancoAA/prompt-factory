@@ -6865,7 +6865,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     cfg.git ||= { branchPrefix: "factory/", attribution: false };
     const t = snap.tickets?.[0] || { key: "PAY-12", summary: "Fix refund retries" };
     main.innerHTML = `
-      <div><h3>Branch names</h3><p class="d">Each implementation agent works on a new branch. Its name is the prefix, the ticket key and the start of the summary. You can still change the name in the start dialog.</p>
+      <div><h3>Branch names</h3>
         <div class="field"><label for="s-prefix">Branch prefix</label><input class="input mono" id="s-prefix" value="${esc(cfg.git.branchPrefix)}" placeholder="No prefix" spellcheck="false" autocomplete="off">
           <p class="help">Next branch: <code id="s-prefix-ex"></code>. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a <code>/</code>. Branches that exist keep their names.</p></div></div>
       <div><h3>Attribution</h3><p class="d">Credit lines that say Prompt Factory or an agent made the work.</p>
