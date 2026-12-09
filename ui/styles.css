@@ -489,6 +489,18 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--text-muted); font-size: 11.5px; }
 .card-top .key { font-weight: 500; font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: 0.01em; }
 .card-top .prio { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
+/* The card's way into its agent thread. Always there while the agent works or
+   waits; for an idle thread only on hover or focus, so done cards stay calm. */
+.card-thread { margin: -4px -4px -4px auto; flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--icon-muted); cursor: pointer; opacity: 0; transition: opacity 0.12s, background-color 0.12s, color 0.12s; }
+.card-top .prio ~ .card-thread { margin-left: -2px; }
+.card-thread svg.i { width: 14px; height: 14px; }
+.card:hover .card-thread, .card:focus-within .card-thread, .card-thread.live, .card-thread:focus-visible { opacity: 1; }
+.card-thread.th-running { color: var(--text-muted); }
+.card-thread.th-input { color: var(--warning-fg); }
+.card-thread:hover { background: var(--accent-surface); color: var(--text); }
+.card-thread:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (hover: none) { .card-thread { opacity: 1; } }
+.card.drag-clone .card-thread { opacity: 0; }
 /* A local task: only Prompt Factory has it. Quiet, like the key. */
 .tag-local { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
 .dh-links .tag-local { align-self: center; margin: 0 6px 0 7px; }
@@ -570,6 +582,15 @@ body.resizing .drawer { animation: none; }
 .dh-links .btn { color: var(--text-muted); }
 .dh-links .btn:hover { color: var(--text); }
 .dh-links .btn svg.i { width: 13px; height: 13px; }
+/* "Agent thread" and, with more threads, the arrow that lists them */
+.th-split { display: inline-flex; align-items: center; }
+.dh-links .th-open .th-which { color: var(--icon-muted); font-weight: 400; margin-left: 2px; }
+.dh-links .th-open .th-which::before { content: "· "; }
+.dh-links .th-open.th-input { color: var(--warning-fg); }
+.dh-links .th-more { padding-left: 5px; padding-right: 5px; gap: 2px; font-variant-numeric: tabular-nums; }
+.menu.th-menu { right: 0; width: min(300px, calc(100vw - 40px)); }
+.th-menu button > span:first-child { display: inline-grid; place-items: center; color: inherit; margin-top: 0; }
+.th-menu button > .tone-wait svg.i { color: var(--warning-fg); }
 /* A card the board holds where Jira's status does not put it */
 .card-jira { display: flex; align-items: center; gap: 5px; margin-top: 8px; font-size: 12px; color: var(--text-muted); min-width: 0; }
 .card-jira span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -685,8 +706,6 @@ body.resizing .drawer { animation: none; }
 .menu-head { padding: 6px 9px 2px; color: var(--text-muted); font-size: 11.5px; font-weight: 500; }
 .menu button.compact { padding: 5px 9px; align-items: center; }
 .menu button.compact svg.i { margin-top: 0; }
-.menu-note { display: flex; gap: 10px; padding: 7px 9px; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
-.menu-note svg.i { width: 15px; height: 15px; margin-top: 1px; color: var(--icon-muted); }
 .menu button.danger b, .menu button.danger svg.i { color: var(--error-fg); }
 
 /* segmented tabs (T3 Code's ToggleGroup) */
