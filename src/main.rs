@@ -11,6 +11,7 @@ mod files;
 mod gitlab;
 mod jira;
 mod prompts;
+mod settle;
 mod setup;
 mod effects;
 mod sources;
@@ -517,6 +518,12 @@ commands! {
         snap(&sh, engine::mark_done(&sh, &key).await)
     }
 
+    /// Settles the ticket's agent threads in T3 Code (⋯ menu).
+    async fn settle_threads(&sh, key: String) -> Settled {
+        let text = settle::settle_ticket(&sh, &key).await.map_err(|e| err(format!("{e:#}")))?;
+        Ok(Settled { text, snapshot: sh.snapshot() })
+    }
+
     sync fn forget_run(&sh, key: String) -> Snapshot {
         sh.remove_run(&key);
         Ok(sh.snapshot())
@@ -773,6 +780,15 @@ struct ActionInfo {
     shell_vars: &'static [&'static str],
     /// Actions that have a secret header value saved.
     secrets: Vec<String>,
+}
+
+/// The result of **Settle agent threads**.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Settled {
+    /// What happened, for the toast.
+    text: String,
+    snapshot: Snapshot,
 }
 
 /// The key of the new local task.

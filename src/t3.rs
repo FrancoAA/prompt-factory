@@ -710,6 +710,149 @@ impl T3 {
     }
 }
 
+// ---------- MCP ----------
+
+/// A short session with T3 Code's MCP endpoint, for a tool that the CLI does
+/// not have (settle). The endpoint takes only MCP client sessions, so the CLI
+/// issues one (`t3 auth session issue --subject mcp-client`, 5 minutes, the
+/// orchestration scopes). The token stays in memory and is never logged;
+/// `close` revokes it.
+pub struct Mcp {
+    t3: T3,
+    http: reqwest::Client,
+    url: String,
+    token: String,
+    /// The auth session id, to revoke it.
+    auth_id: String,
+    /// The MCP session id that the server gave at `initialize`.
+    session: String,
+    next_id: u64,
+}
+
+impl T3 {
+    /// The address of the running server, from `userdata/server-runtime.json`.
+    fn origin(&self) -> Result<String> {
+        let text = std::fs::read_to_string(self.userdata().join("server-runtime.json")).context("T3 Code is not running")?;
+        let v: Value = serde_json::from_str(&text).context("T3 Code's server-runtime.json is not JSON")?;
+        let origin = str_of(&v["origin"]);
+        if origin.is_empty() {
+            bail!("T3 Code's server-runtime.json has no origin");
+        }
+        Ok(origin)
+    }
+
+    /// Opens an MCP session with the running server.
+    pub async fn mcp(&self) -> Result<Mcp> {
+        let url = format!("{}/mcp", self.origin()?.trim_end_matches('/'));
+        let out = self
+            .run(&[
+                "auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m",
+                "--label", "Prompt Factory", "--json",
+            ])
+            .await?;
+        let v: Value = serde_json::from_str(out.trim()).map_err(|_| anyhow!("t3 auth session issue did not return JSON"))?;
+        let (token, auth_id) = (str_of(&v["token"]), str_of(&v["sessionId"]));
+        if token.is_empty() || auth_id.is_empty() {
+            bail!("t3 auth session issue returned no session");
+        }
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build()?;
+        let mut m = Mcp { t3: self.clone(), http, url, token, auth_id, session: String::new(), next_id: 0 };
+        let init = serde_json::json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "prompt-factory", "version": env!("CARGO_PKG_VERSION") },
+        });
+        let started = match m.request("initialize", init).await {
+            Ok(_) => m.notify("notifications/initialized").await,
+            Err(e) => Err(e),
+        };
+        match started {
+            Ok(()) => Ok(m),
+            Err(e) => {
+                m.close().await;
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Mcp {
+    async fn post(&mut self, body: &Value) -> Result<String> {
+        let mut req = self.http.post(&self.url).bearer_auth(&self.token).header("Accept", "application/json, text/event-stream").json(body);
+        if !self.session.is_empty() {
+            req = req.header("Mcp-Session-Id", &self.session);
+        }
+        let res = req.send().await.context("Cannot reach T3 Code's MCP endpoint")?;
+        if let Some(id) = res.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            self.session = id.to_string();
+        }
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!("T3 Code's MCP endpoint answered {status}: {}", first_lines(&text, 3));
+        }
+        Ok(text)
+    }
+
+    async fn notify(&mut self, method: &str) -> Result<()> {
+        self.post(&serde_json::json!({ "jsonrpc": "2.0", "method": method })).await.map(|_| ())
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let text = self.post(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
+        let v = rpc_reply(&text, id).ok_or_else(|| anyhow!("T3 Code's MCP endpoint gave no answer to {method}"))?;
+        if let Some(e) = v.get("error") {
+            bail!("{}", e["message"].as_str().unwrap_or("The MCP request failed"));
+        }
+        Ok(v["result"].clone())
+    }
+
+    /// Settles the thread, like Settle in T3 Code's sidebar.
+    pub async fn settle(&mut self, thread_id: &str) -> Result<()> {
+        let r = self.request("tools/call", serde_json::json!({ "name": "t3_thread_organize", "arguments": { "threadId": thread_id, "action": "settle" } })).await?;
+        match tool_error(&r) {
+            Some(e) => bail!("{e}"),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the MCP session and revokes the token. Failures are only logged:
+    /// the token ends by itself after 5 minutes.
+    pub async fn close(self) {
+        if !self.session.is_empty() {
+            let _ = self.http.delete(&self.url).bearer_auth(&self.token).header("Mcp-Session-Id", &self.session).send().await;
+        }
+        if let Err(e) = self.t3.run(&["auth", "session", "revoke", &self.auth_id]).await {
+            crate::debug::error("t3", &format!("Could not revoke Prompt Factory's MCP session: {e}"));
+        }
+    }
+}
+
+/// The JSON-RPC answer with this id, from a JSON body or an event stream.
+fn rpc_reply(text: &str, id: u64) -> Option<Value> {
+    let is_it = |v: &Value| v["id"].as_u64() == Some(id);
+    if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
+        return is_it(&v).then_some(v);
+    }
+    text.lines()
+        .filter_map(|l| l.strip_prefix("data:"))
+        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+        .find(is_it)
+}
+
+/// The error text of a tool result with `isError`: the `message` of its JSON
+/// text, else the text.
+fn tool_error(r: &Value) -> Option<String> {
+    if r["isError"].as_bool() != Some(true) {
+        return None;
+    }
+    let text = json_list(&r["content"]).find_map(|c| c["text"].as_str()).unwrap_or("The tool failed").to_string();
+    let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_string));
+    Some(msg.unwrap_or(text))
+}
+
 /// The harnesses from T3 Code's files:
 /// - `caches/<provider>.json`: the models that the provider gives now (T3 Code
 ///   reads them from the provider and shows them in its model picker).
@@ -915,5 +1058,24 @@ mod tests {
         let h = Harness { provider: "codex".into(), model: "gpt-a".into(), options: vec![] };
         assert_eq!(harness_label_in(&list, &h), format!("{} · GPT A", x.name));
         assert_eq!(harness_label_in(&list, &Harness::default()), "Default harness");
+    }
+
+    #[test]
+    fn mcp_answers_come_from_json_or_an_event_stream() {
+        let json = r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#;
+        assert_eq!(rpc_reply(json, 2).unwrap()["result"]["ok"], true);
+        assert!(rpc_reply(json, 3).is_none(), "another request's answer");
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}\n\n";
+        assert!(rpc_reply(sse, 5).is_some());
+        assert!(rpc_reply("not json", 1).is_none());
+    }
+
+    #[test]
+    fn a_tool_error_gives_its_message() {
+        // The answer of T3 Code 0.1.15 for a thread that is not there.
+        let r = json!({ "content": [{ "type": "text", "text": "{\"_tag\":\"OrchestratorMcpFailure\",\"code\":\"thread_not_found\",\"message\":\"The thread was not found.\"}" }], "isError": true });
+        assert_eq!(tool_error(&r).as_deref(), Some("The thread was not found."));
+        assert_eq!(tool_error(&json!({ "content": [{ "type": "text", "text": "boom" }], "isError": true })).as_deref(), Some("boom"));
+        assert!(tool_error(&json!({ "content": [], "structuredContent": {} })).is_none());
     }
 }

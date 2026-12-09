@@ -3012,6 +3012,11 @@ function menuItems(t, r) {
     items.push({ head: "Run an action" });
     for (const a of own) items.push({ act: `run-action:${a.id}`, icon: KINDS[a.kind]?.icon || "zap", label: a.name, compact: true });
   }
+  // A ticket with agent work has T3 threads: settle them when you finish with the ticket.
+  if (snap.t3Online && (r || (snap.actionRuns || []).some((x) => x.key === t.key && x.link))) {
+    items.push({ head: "Agent threads" });
+    items.push({ act: "settle", icon: "inbox", label: "Settle agent threads", hint: "Settle the ticket's threads in T3 Code. A thread where an agent works stays." });
+  }
   if (t.local && !isMrCard(t)) {
     items.push({ head: "Task" });
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
@@ -4071,6 +4076,15 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what === "edit-task") return openTaskDialog({ edit: key });
   if (what === "to-jira") return openTaskDialog({ toJira: key });
   if (what === "delete-task") return deleteTask(key);
+  if (what === "settle")
+    return act(
+      async () => {
+        const res = await invoke("settle_threads", { key });
+        toast(res.text);
+        return res.snapshot;
+      },
+      { err: `Could not settle the agent threads of ${key}` }
+    );
   if (what === "forget") {
     const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "Prompt Factory stops tracking it. The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
     if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
