@@ -332,9 +332,11 @@ impl T3 {
     fn command(&self) -> Command {
         let mut c = Command::new(self.cli_path());
         c.current_dir(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
+        // A turn that the user stops ends its wait: the CLI process goes with it.
         c.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         c
     }
 
@@ -712,8 +714,8 @@ impl T3 {
 
 // ---------- MCP ----------
 
-/// A short session with T3 Code's MCP endpoint, for a tool that the CLI does
-/// not have (settle). The endpoint takes only MCP client sessions, so the CLI
+/// A short session with T3 Code's MCP endpoint, for the tools that the CLI
+/// does not have: settle, and read, steer or stop a thread (threads.rs). The endpoint takes only MCP client sessions, so the CLI
 /// issues one (`t3 auth session issue --subject mcp-client`, 5 minutes, the
 /// orchestration scopes). The token stays in memory and is never logged;
 /// `close` revokes it.
@@ -809,13 +811,22 @@ impl Mcp {
         Ok(v["result"].clone())
     }
 
+    /// Calls a T3 Code tool. Its data: the structured content, else the text as JSON.
+    pub async fn tool(&mut self, name: &str, args: Value) -> Result<Value> {
+        let r = self.request("tools/call", serde_json::json!({ "name": name, "arguments": args })).await?;
+        if let Some(e) = tool_error(&r) {
+            bail!("{e}");
+        }
+        if let Some(v) = r.get("structuredContent").filter(|v| !v.is_null()) {
+            return Ok(v.clone());
+        }
+        let text = json_list(&r["content"]).find_map(|c| c["text"].as_str()).unwrap_or_default();
+        Ok(serde_json::from_str(text).unwrap_or(Value::Null))
+    }
+
     /// Settles the thread, like Settle in T3 Code's sidebar.
     pub async fn settle(&mut self, thread_id: &str) -> Result<()> {
-        let r = self.request("tools/call", serde_json::json!({ "name": "t3_thread_organize", "arguments": { "threadId": thread_id, "action": "settle" } })).await?;
-        match tool_error(&r) {
-            Some(e) => bail!("{e}"),
-            None => Ok(()),
-        }
+        self.tool("t3_thread_organize", serde_json::json!({ "threadId": thread_id, "action": "settle" })).await.map(|_| ())
     }
 
     /// Ends the MCP session and revokes the token. Failures are only logged:

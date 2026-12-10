@@ -36,6 +36,9 @@ pub enum Phase {
     NeedsYou,
     /// An agent run or a CLI call failed.
     Failed,
+    /// The user stopped the agent (`waiting_on` names it). Its work stays on
+    /// the branch; nothing more happens until the user continues or starts over.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,7 +238,7 @@ impl Default for Run {
 }
 
 impl Run {
-    fn set_phase(&mut self, p: Phase) {
+    pub(crate) fn set_phase(&mut self, p: Phase) {
         if self.phase != p {
             self.phase = p;
             self.phase_since = now();
@@ -420,6 +423,8 @@ pub struct Shared {
     pub found_mrs: Mutex<BTreeMap<String, FoundMr>>,
     /// The last read of each board source, by `board|source`.
     pub source_status: Mutex<BTreeMap<String, crate::sources::SourceStatus>>,
+    /// The MCP session for the Thread tab (threads.rs), with its start time.
+    pub mcp: tokio::sync::Mutex<Option<(crate::t3::Mcp, std::time::Instant)>>,
 }
 
 /// The result of a GitLab search for a ticket's merge request.
@@ -562,6 +567,7 @@ impl Shared {
             snapshot_seq: std::sync::atomic::AtomicU64::new(0),
             found_mrs: Mutex::new(BTreeMap::new()),
             source_status: Mutex::new(BTreeMap::new()),
+            mcp: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -703,7 +709,7 @@ impl Shared {
     }
 
     /// The ticket's run. Else the error "No agent run for KEY."
-    fn run_of(&self, key: &str) -> Result<Run> {
+    pub(crate) fn run_of(&self, key: &str) -> Result<Run> {
         self.get_run(key).ok_or_else(|| anyhow!("No agent run for {key}."))
     }
 
@@ -1982,7 +1988,7 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
         Agent::Qa => prompts::qa_schema(),
     };
     tauri::async_runtime::spawn(async move {
-        let res = sh.t3.run_turn(&target, &message, &schema).await;
+        let res = crate::threads::stoppable(&crate::threads::run_handle(&key), sh.t3.run_turn(&target, &message, &schema)).await;
         sh.settling.lock().unwrap().insert(key.clone());
         sh.live.lock().unwrap().remove(&key);
         handle_result(&sh, &key, agent, res).await;
@@ -1991,6 +1997,18 @@ fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, message: Str
 }
 
 async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>) {
+    // The user stopped the agent: the turn's end changes nothing.
+    if sh.get_run(key).is_some_and(|r| r.phase == Phase::Stopped) {
+        let id = res.as_ref().map(|r| r.thread_id.clone()).unwrap_or_default();
+        sh.update(key, |r| {
+            r.pending = None;
+            let t = r.thread_mut(agent).get_or_insert_with(ThreadRef::default);
+            if t.id.is_empty() {
+                t.id = id;
+            }
+        });
+        return;
+    }
     let res = match res {
         Ok(r) => r,
         Err(e) => {
@@ -3416,7 +3434,8 @@ pub async fn mr_action_at(sh: &S, key: &str, action: &str, who: &str, head: &str
 }
 
 pub async fn answer(sh: &S, key: &str, text: &str) -> Result<()> {
-    send_answer(sh, key, text, "You answered", text).await
+    let asked = sh.get_run(key).is_some_and(|r| r.phase == Phase::NeedsInput);
+    send_answer(sh, key, text, if asked { "You answered" } else { "You sent a message to the agent" }, text).await
 }
 
 /// Sends an answer to the agent that waits. `what` and `detail` go on the
@@ -3430,7 +3449,7 @@ pub async fn send_answer(sh: &S, key: &str, text: &str, what: &str, detail: &str
         bail!("The agent is still at work. Wait until it stops, or answer in T3 Code.");
     }
     let run = sh.run_of(key)?;
-    let agent = if run.phase == Phase::NeedsInput {
+    let agent = if matches!(run.phase, Phase::NeedsInput | Phase::Stopped) {
         run.waiting_on
     } else {
         Agent::Implement

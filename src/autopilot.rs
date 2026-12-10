@@ -254,7 +254,7 @@ const HIDDEN: &str = "The board filters hide it";
 
 /// True when the run's agent is done: no agent works, and none waits for an answer.
 fn ended(r: &Run) -> bool {
-    !r.live && matches!(r.phase, Phase::ImplDone | Phase::Passed | Phase::NeedsYou | Phase::Failed)
+    !r.live && matches!(r.phase, Phase::ImplDone | Phase::Passed | Phase::NeedsYou | Phase::Failed | Phase::Stopped)
 }
 
 /// The user moved a card to `lane` on the board. A move into Autopilot's
@@ -1199,7 +1199,7 @@ mod tests {
     #[test]
     fn only_an_ended_run_can_start_again() {
         let r = |phase| Run { phase, ..Default::default() };
-        for p in [Phase::ImplDone, Phase::Passed, Phase::NeedsYou, Phase::Failed] {
+        for p in [Phase::ImplDone, Phase::Passed, Phase::NeedsYou, Phase::Failed, Phase::Stopped] {
             assert!(ended(&r(p)), "{p:?}");
         }
         for p in [Phase::Implementing, Phase::Qa, Phase::NeedsInput] {

@@ -106,7 +106,8 @@
         <div class="drawer-resize" id="drawer-resize" role="separator" aria-orientation="vertical" aria-label="Panel width. Left and right arrow keys change it." tabindex="0" title="Drag to resize. Double-click for the default width."></div>
         <div class="dh" id="drawer-head"></div>
         <div class="tabs" id="drawer-tabs" role="tablist" aria-label="Ticket panel">
-          <button data-tab="agent" class="on" role="tab" id="tab-agent" aria-controls="drawer-body" aria-selected="true">Agent</button>
+          <button data-tab="thread" role="tab" id="tab-thread" aria-controls="drawer-body" aria-selected="false" tabindex="-1" class="hidden">Thread</button>
+          <button data-tab="agent" class="on" role="tab" id="tab-agent" aria-controls="drawer-body" aria-selected="true">Activity</button>
           <button data-tab="ticket" role="tab" id="tab-ticket" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Ticket</button>
           <button data-tab="comments" role="tab" id="tab-comments" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Comments<span class="tab-count" id="tab-comments-count"></span></button>
           <button data-tab="mr" role="tab" id="tab-mr" aria-controls="drawer-body" aria-selected="false" tabindex="-1" class="hidden">Merge request<span class="tab-dot" id="tab-mr-dot"></span></button>
@@ -115,6 +116,7 @@
         <div class="composer-wrap hidden" id="composer">
           <button class="composer-quiet" id="composer-quiet"><span data-icon="message"></span>Message the agent…</button>
           <div class="composer">
+            <div class="chips hidden" id="composer-chips" role="group" aria-label="Answer with an option"></div>
             <textarea id="composer-text" rows="1" placeholder="Answer the agent…" aria-label="Answer the agent"></textarea>
             <div class="composer-bar">
               <span class="composer-hint" id="composer-hint"></span>

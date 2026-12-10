@@ -33,7 +33,7 @@ pub struct ActionRun {
     /// The lane name. Empty for a run by hand.
     pub lane: String,
     /// running | ok | failed | input (the agent waits for an answer in T3 Code)
-    /// | waits (a stage outcome that waits for the user)
+    /// | waits (a stage outcome that waits for the user) | stopped (by the user)
     pub state: String,
     pub started: String,
     pub finished: String,
@@ -259,9 +259,12 @@ pub(crate) fn finish(sh: &S, id: &str, state: &str, detail: String, link: String
         if state == "ok" || state == "waits" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
     }
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
-        r.state = state.into();
         r.finished = now();
-        r.detail = detail.trim().to_string();
+        // The user stopped it: the end of the turn does not change that.
+        if r.state != "stopped" {
+            r.state = state.into();
+            r.detail = detail.trim().to_string();
+        }
         if !link.is_empty() {
             r.link = link;
         }
@@ -823,7 +826,7 @@ pub(crate) async fn logged_turn(sh: &S, log_id: &str, target: &TurnTarget, proje
             }
         })
     });
-    let res = sh.t3.run_turn(target, message, schema).await;
+    let res = crate::threads::stoppable(&crate::threads::log_handle(log_id), sh.t3.run_turn(target, message, schema)).await;
     if let Some(f) = finder {
         f.abort();
     }
@@ -838,7 +841,7 @@ pub(crate) fn turn_state(res: TurnResult, out: &Value) -> (&'static str, String)
     let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
     match res.exit_code {
         0 => ("ok", summary),
-        2 => ("input", if summary.is_empty() { "The agent waits for your answer in T3 Code.".into() } else { summary }),
+        2 => ("input", if summary.is_empty() { "The agent waits for your answer.".into() } else { summary }),
         _ => ("failed", if res.error.is_empty() { summary } else { res.error }),
     }
 }

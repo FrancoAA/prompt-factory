@@ -281,7 +281,7 @@ fn phase_state(p: Phase) -> &'static str {
         Phase::Passed => "done",
         Phase::Qa => "qa",
         Phase::Implementing | Phase::ImplDone => "work",
-        Phase::NeedsInput | Phase::NeedsYou => "wait",
+        Phase::NeedsInput | Phase::NeedsYou | Phase::Stopped => "wait",
         Phase::Failed => "failed",
     }
 }

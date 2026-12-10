@@ -21,6 +21,7 @@ mod store;
 mod tasks;
 mod t3;
 mod themes;
+mod threads;
 mod web;
 
 use config::{BoardFilter, Config};
@@ -284,6 +285,21 @@ commands! {
 
     async fn answer_agent(&sh, key: String, text: String) -> Snapshot {
         snap(&sh, engine::answer(&sh, &key, &text).await)
+    }
+
+    /// The Thread tab: the thread's newest steps.
+    async fn thread_view(&sh, key: String, thread: String) -> threads::ThreadView {
+        threads::read(&sh, &key, &thread).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// The Thread tab's message box: answers, continues or steers the agent.
+    async fn thread_send(&sh, key: String, thread: String, text: String) -> Snapshot {
+        snap(&sh, threads::send(&sh, &key, &thread, &text).await.map_err(|e| format!("{e:#}")))
+    }
+
+    /// Stops the agent of the thread. Its work stays.
+    async fn thread_stop(&sh, key: String, thread: String) -> Snapshot {
+        snap(&sh, threads::stop(&sh, &key, &thread).await.map_err(|e| format!("{e:#}")))
     }
 
     async fn ticket_details(&sh, key: String) -> jira::Details {
