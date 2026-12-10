@@ -444,6 +444,10 @@ Prompt Factory reads the comments and attachments when you open a ticket, and ag
 - **Implementation agent**: its first message. The start dialog shows the result, and you can still change it there for one ticket.
 - **QA agent**: its message. QA starts by itself, so this is exactly what the QA agent gets.
 
+The default templates ask the agents to prove their work:
+- **Implementation agent:** make the smallest change for the case in the ticket. For a bug, reproduce it first and see the same reproduction pass after the fix. Add one focused test that fails without the change, run the checks that CI runs, and run the app for a UI or runtime change (tests with mocks are not proof). Its summary says how it proved the change. Before it says that the code already does what the ticket asks, it fetches and checks the remote base branch. A question to you is one line, then options with its recommendation first.
+- **QA agent:** check that the developer's proof covers every change in the diff, reproduce a bug on the base branch, and run a UI or runtime change.
+
 A template is plain text with placeholders, such as `{{ticket}}` (the whole ticket), `{{key}}`, `{{summary}}`, `{{description}}`, `{{comments}}` or `{{labels}}`. The QA template also has `{{implementation}}` (where the change is and how to see it), `{{previous_findings}}` (from round 2), `{{round}}`, `{{branch}}`, `{{base_branch}}` and `{{developer_summary}}`. Click a placeholder to insert it, and hold the pointer on it to read what it gives. An unknown placeholder stays as text.
 
 Prompt Factory adds the rules that the workflow needs after the template: for the implementation agent, the branch, worktree, commit and report rules; for QA, the report rules. You cannot change these. **Preview** shows the message for a real ticket, with the fixed part after it. If a template leaves out the ticket (no `{{ticket}}` or `{{description}}`), or the QA template leaves out `{{implementation}}` or `{{previous_findings}}`, Prompt Factory adds that part at the end, and the page tells you.

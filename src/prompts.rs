@@ -101,8 +101,8 @@ pub fn implement_schema() -> Value {
                 "description": "done: the ticket is implemented and committed. no_change: the code already does what the ticket asks, so you committed nothing. needs_input: you cannot continue without an answer from the user."
             }),
         ),
-        ("summary", text(&summary_text("What you changed and how you tested it."))),
-        ("question", text("When result is needs_input: one clear question for the user. Otherwise an empty string.")),
+        ("summary", text(&summary_text("What you changed, and how you proved that it works: the commands you ran and what they showed."))),
+        ("question", text("When result is needs_input: one question in one line. Then the options A, B and so on, your recommendation first, each with one sentence on what happens if the user picks it. Details last. Otherwise an empty string.")),
         ("repository", text("Absolute path of the main checkout of the repository you changed. Empty if you did not choose one yet.")),
         ("worktree", text("Absolute path of the git worktree where you made the change. Empty if none yet.")),
         ("branch", text("The branch that has your commits. Empty if none yet.")),
@@ -311,9 +311,12 @@ Implement this ticket.
 {{ticket}}
 
 ## How to work
-- Read the related code first. Then make the smallest complete change that does what the ticket asks.
-- Add or update tests for the change. Run the tests and linters that cover it.
-- If the ticket is not clear and you cannot make a safe choice, stop and ask one clear question.
+- Read the related code first. Then make the smallest change that does what the ticket asks. Fix the case that the ticket describes, not every case that could happen.
+- For a bug: reproduce it first. Fix it, then run the same reproduction again and see it pass.
+- Add one focused test that fails without your change, when the repository has tests and nothing tests this behavior yet.
+- Run the checks that CI runs for this code: lint, type check, tests.
+- For a UI or runtime change, run the app and use the change. Passing tests with mocks are not proof.
+- If the ticket is not clear and you cannot make a safe choice, stop and ask.
 - When you finish, a separate QA agent checks your branch against this ticket.
 ";
 
@@ -330,8 +333,10 @@ You are the QA reviewer for a ticket. Another agent implemented it.
 
 ## What to check
 1. Every requirement and acceptance criterion in the ticket is met.
-2. The tests pass. Run them. Add a quick check of your own where the tests do not cover the ticket.
-3. There are no bugs, regressions, missing tests, or uncommitted changes.
+2. The developer's proof covers every change in the diff. Run the tests and the checks that CI runs (lint, type check).
+3. For a bug: reproduce it on the base branch, then check that it does not happen on this branch.
+4. For a UI or runtime change: run it and use it. Passing tests with mocks are not proof.
+5. There are no bugs, regressions or uncommitted changes.
 ";
 
 /// A placeholder that a template can use. `qa_only`: only the QA template has a value for it.
@@ -462,7 +467,8 @@ fn commit_rule(key: &str, attribution: bool) -> String {
         "- Commit all your work on this branch. Start the commit message with \"{key}: \". Do not push. Do not open a pull request.\n\
 - Commit tests together with the code change that they test. Do not make a branch that has only tests, unless the ticket asks only for tests.\n\
 - If the code already does what the ticket asks (for example, another commit fixed it), commit nothing, not even a test that proves it. \
-Report `no_change`, and put the evidence in `summary`: the commit, or the file and line. The user decides what to do next.\n"
+Before you report `no_change`, run `git fetch` (when the repository has a remote) and check the remote base branch, for example `git log origin/main -- <path>`. \
+Report `no_change`, and put the evidence in `summary`: the command and its result, and the commit or the file and line. The user decides what to do next.\n"
     );
     if !attribution {
         s.push_str("- Do not add attribution to commit messages or pull request text: no `Co-Authored-By` trailers, no \"Generated with\" lines and no agent or tool names. This rule also applies to all later commits in this thread.\n");
@@ -604,7 +610,7 @@ A finding is a blocker only when one of these is true, and you can show the evid
 - A requirement or acceptance criterion of the ticket is not met.\n\
 - The change causes a bug or a regression.\n\
 - The tests fail.\n\
-Everything else is minor: style, naming, edge cases that the ticket does not ask for, problems that were there before the change, tests that would be nice to have, and work that needs something outside the repository (data, access, another team). Minor findings do not send the work back.\n\n\
+Everything else is minor: style, naming, edge cases that the ticket does not ask for, rare paths, extra guards, small performance changes, problems that were there before the change, tests that would be nice to have, and work that needs something outside the repository (data, access, another team). Minor findings do not send the work back.\n\n\
 Report `pass` when there is no blocker. Write each finding as one concrete sentence that the developer can act on, with its evidence. Set `reviewed_commit` to the SHA of the branch head that you reviewed.\n";
 
 /// The QA message: the template, then the fixed report rules. The parts the
@@ -658,7 +664,7 @@ pub fn findings_message(
         "\nFor each finding, do one of these:\n\
 - Fix it.\n\
 - If it is outside the ticket, not possible from the repository, or not true, do not change the code for it. Reply `wont_fix` with the reason. QA and the user read your reason.\n\n\
-Run the tests, then commit the fixes on branch `{branch}`.{push} Report `done` with one reply for each finding in `replies`, or `needs_input` with your question.\n",
+Prove each fix: run the check that showed the problem again, then the tests. Then commit the fixes on branch `{branch}`.{push} Report `done` with one reply for each finding in `replies`, or `needs_input` with your question.\n",
         push = if push { " Then push the branch: its merge request is open. If the remote branch has commits that you do not have (for example, a rebase in GitLab), run `git pull --rebase` first, then push." } else { "" }
     ));
     s
@@ -1089,6 +1095,34 @@ mod tests {
             assert!(rules.contains("Report `no_change`"));
             assert!(rules.contains("Do not make a branch that has only tests"));
         }
+    }
+
+    #[test]
+    fn the_agents_must_prove_their_work() {
+        let t = ticket();
+        let brief = implement_brief(&t, &[], "");
+        assert!(brief.contains("reproduce it first") && brief.contains("Passing tests with mocks are not proof"));
+        let s = implement_schema();
+        assert!(s["properties"]["summary"]["description"].as_str().unwrap().contains("how you proved that it works"));
+        assert!(s["properties"]["question"]["description"].as_str().unwrap().contains("your recommendation first"));
+        assert!(workflow_in_project("K-1", "b", false).contains("run `git fetch`"));
+        let ctx = QaContext {
+            ticket: &t,
+            comments: &[],
+            impl_branch: "b",
+            base_branch: "main",
+            impl_worktree: "",
+            impl_summary: "",
+            round: 1,
+            previous_findings: &[],
+            last_reviewed: "",
+            own_worktree_from: "",
+            same_thread: false,
+        };
+        let qa = qa_prompt(&ctx, "");
+        assert!(qa.contains("The developer's proof covers every change in the diff") && qa.contains("rare paths, extra guards"));
+        let back = findings_message("K-1", 1, "b", &[Finding { text: "x".into(), ..Default::default() }], "", false);
+        assert!(back.contains("Prove each fix: run the check that showed the problem again"));
     }
 
     #[test]
