@@ -222,6 +222,12 @@ impl Jira {
     }
 
     pub async fn search(&self, jql: &str) -> Result<Vec<Ticket>> {
+        self.search_max(jql, 500).await
+    }
+
+    /// `search`, with at most about `max` tickets (a page of up to 100 at a time).
+    pub async fn search_max(&self, jql: &str, max: usize) -> Result<Vec<Ticket>> {
+        let page = max.clamp(1, 100).to_string();
         let mut out = Vec::new();
         if self.cloud {
             let mut next: Option<String> = None;
@@ -229,7 +235,7 @@ impl Jira {
                 let mut q = vec![
                     ("jql", jql.to_string()),
                     ("fields", FIELDS.to_string()),
-                    ("maxResults", "100".to_string()),
+                    ("maxResults", page.clone()),
                 ];
                 if let Some(t) = &next {
                     q.push(("nextPageToken", t.clone()));
@@ -241,7 +247,7 @@ impl Jira {
                     out.push(self.ticket(i));
                 }
                 next = v["nextPageToken"].as_str().map(String::from);
-                if next.is_none() || v["isLast"].as_bool() == Some(true) || out.len() >= 500 {
+                if next.is_none() || v["isLast"].as_bool() == Some(true) || out.len() >= max {
                     break;
                 }
             }
@@ -251,7 +257,7 @@ impl Jira {
                 let q = [
                     ("jql", jql.to_string()),
                     ("fields", FIELDS.to_string()),
-                    ("maxResults", "100".to_string()),
+                    ("maxResults", page.clone()),
                     ("startAt", start.to_string()),
                 ];
                 let v = self
@@ -264,11 +270,12 @@ impl Jira {
                 }
                 start += n;
                 let total = v["total"].as_u64().unwrap_or(0) as usize;
-                if n == 0 || start >= total || out.len() >= 500 {
+                if n == 0 || start >= total || out.len() >= max {
                     break;
                 }
             }
         }
+        out.truncate(max);
         Ok(out)
     }
 

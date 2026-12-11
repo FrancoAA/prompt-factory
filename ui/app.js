@@ -1566,7 +1566,8 @@ function renderFilters() {
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
   const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
   const add = `<button class="btn primary xs fb-new" data-new-task title="New task (N)">${ic("plus")}<span class="fb-text">New task</span></button>`;
-  setHtml(bar, `${add}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
+  const addJira = snap.connected ? `<button class="btn outline xs fb-add" data-add-jira title="Add from Jira (A)">${ic("link")}<span class="fb-text">Add from Jira</span></button>` : "";
+  setHtml(bar, `${add}${addJira}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
   const menu = ui.filterOpen && bar.querySelector(".fmenu");
   placeFilterMenu(menu);
   if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
@@ -1670,6 +1671,7 @@ function clearAll() {
 $("#filterbar").addEventListener("click", (e) => {
   if (e.target.closest("#btn-sync")) return syncNow();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
+  if (e.target.closest("[data-add-jira]")) return openAddDialog();
   const f = boardFilter();
   if (e.target.closest("[data-filter-clear]")) return clearAll();
   const menu = e.target.closest(".fmenu");
@@ -1886,7 +1888,8 @@ function visibleTickets() {
   return boardTickets().filter((t) => {
     if (ui.project !== "all" && t.projectKey !== ui.project) return false;
     if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
-    return passesFilter(t, f) || ui.keep.has(t.key);
+    // A card that the user added shows even when the filters would hide it.
+    return passesFilter(t, f) || ui.keep.has(t.key) || t.added;
   });
 }
 
@@ -1943,7 +1946,7 @@ function renderBoard() {
     const item = (act, icon, label, danger = false) =>
       `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
     const menu = open
-      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}<div class="sep"></div>${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
@@ -2038,7 +2041,9 @@ function cardHtml(t) {
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
       isMrCard(t)
         ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
-        : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
+        : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${
+            t.added ? `<span class="card-added" title="Added by you. It stays on the board.">${ic("link")}</span>` : ""
+          }`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
       apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
     }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}</div>
@@ -2314,6 +2319,7 @@ async function laneAction(act, id) {
   if (i < 0) return;
   if (act === "edit") return openSettings("board", { lane: id });
   if (act === "new-task") return openTaskDialog({ lane: id });
+  if (act === "add-jira") return openAddDialog({ lane: id });
   if (act === "left" || act === "right") {
     const j = act === "left" ? i - 1 : i + 1;
     if (j < 0 || j >= list.length) return;
@@ -3153,6 +3159,7 @@ function menuItems(t, r) {
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
   }
+  if (t.added && r?.board !== t.board) items.push({ act: "remove-added", icon: "x", label: "Remove from the board", compact: true });
   if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
   if (t.local && !isMrCard(t) && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
   return items;
@@ -4359,6 +4366,10 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what === "edit-task") return openTaskDialog({ edit: key });
   if (what === "to-jira") return openTaskDialog({ toJira: key });
   if (what === "delete-task") return deleteTask(key);
+  if (what === "remove-added") {
+    if (ui.drawerKey === key) closeDrawer();
+    return act(() => invoke("remove_from_board", { board: ticket(key)?.board || curBoard().id, key }), { ok: `${key} removed from the board`, err: `Could not remove ${key}` });
+  }
   if (what === "settle")
     return act(
       async () => {

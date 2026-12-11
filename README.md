@@ -88,6 +88,8 @@ Autopilot does not merge. To merge after approval, add the lane step **Merge whe
 | `J` `K` or arrows | Next or previous card. `H` `L` or left and right: the next column |
 | `Enter` | Open the card |
 | `S` | Start an agent on the card |
+| `N` | New task |
+| `A` | Add from Jira |
 | `T` | Open the agent thread of the card, or of the ticket in the panel, in T3 Code |
 | `Esc` | Close the menu, the dialog or the panel |
 | `Ctrl+B` | Hide or show the sidebar |
@@ -154,6 +156,20 @@ The setup actions work only in the Prompt Factory window. In a browser (web acce
 The app reads who you are from the token (`/myself`). The query of the Development board defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. Each board has its own query: change it in Settings → Board → Sources.
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
+
+## Add a Jira ticket by hand
+
+When the board's query or filters do not show a ticket that you want, add it yourself. There are four ways:
+
+- **Add from Jira** (in the filter bar, the **A** key, or **Add from Jira…** in a lane's ⋯ menu) opens a dialog with one box:
+  - **Links or keys** (`AP-123`, `ap-123`, a Jira link, many of them): Prompt Factory reads each ticket from Jira and lists it, checked. A ticket that the board has says **On the board**. A key that Jira does not give says so.
+  - **Words**: a Jira text search of the title and the description in all of Jira (not only the board's query), newest first, at most 20 tickets. Check the ones you want.
+  - **Lane**: **Same as the Jira status** (the default), or a lane. A card that goes to a lane moves as with a drag: Jira follows by the board's setting, and no lane step starts.
+  - A ticket that the board has but that your filters hide has **Show**: it opens the card.
+- **Paste on the board**: Ctrl+V (⌘V) when no text box has the focus. The tickets of the links and keys in the copied text go on the board, in the lane of their Jira status.
+- **Drop a link on a lane**: drag a Jira link from the browser or an e-mail onto a lane. The ticket goes to that lane, as with a drag.
+
+A card that you added has a link mark. It shows even when the board's filters would hide it, and Autopilot sees it too. It stays on the board until you remove it (⋯ → **Remove from the board**), or until its ticket is done and has not changed for the board's **Updated** days (14 days when the filter has none). When the board's query returns the ticket later, the card is an ordinary card again. A card that you moved to a board that does not show it is an added card too.
 
 ## Without Jira: local tasks
 
@@ -333,7 +349,7 @@ The filter bar above the board narrows the tickets. Prompt Factory saves the fil
 
 The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or else it asks GitLab: first for the merge requests of the run's branch, then for the ticket key in the title and the description (at most every 3 minutes for a ticket with an agent run, else every 10 minutes). **Not checked yet** shows the tickets that Prompt Factory did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
-A ticket with an agent run always stays loaded, so **Needs you** still shows it. To change the base query, edit the JQL in Settings → Board → Sources.
+A ticket with an agent run always stays loaded, so **Needs you** still shows it. A card that you added by hand (see [Add a Jira ticket by hand](#add-a-jira-ticket-by-hand)) shows even when the filters would hide it. To change the base query, edit the JQL in Settings → Board → Sources.
 
 The end of the filter bar shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the filter bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
 

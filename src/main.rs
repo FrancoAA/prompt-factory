@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod adding;
 mod autopilot;
 mod boardfile;
 mod config;
@@ -285,6 +286,22 @@ commands! {
 
     async fn answer_agent(&sh, key: String, text: String) -> Snapshot {
         snap(&sh, engine::answer(&sh, &key, &text).await)
+    }
+
+    /// The Add from Jira dialog: the tickets of the keys and links in the
+    /// text, else a Jira search of its words.
+    async fn jira_lookup(&sh, board: String, text: String) -> adding::Lookup {
+        adding::lookup(&sh, &board, &text).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// Puts the Jira tickets of the keys and links in the text on the board,
+    /// in the lane (empty: the lane of the Jira status).
+    async fn add_jira_tickets(&sh, board: String, text: String, lane: String) -> adding::Added {
+        adding::add(&sh, &board, &text, &lane).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    sync fn remove_from_board(&sh, board: String, key: String) -> Snapshot {
+        snap(&sh, adding::remove(&sh, &board, &key))
     }
 
     /// The Thread tab: the thread's newest steps.

@@ -85,7 +85,7 @@ pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap
     let lane = from_lane(b);
     let hidden_keys: Vec<&str> = tickets
         .iter()
-        .filter(|t| !lane.is_empty() && t.board == b.id && t.column == lane && !shown(&t.ticket, &b.filter, mrs))
+        .filter(|t| !lane.is_empty() && t.board == b.id && t.column == lane && !(t.added || shown(&t.ticket, &b.filter, mrs)))
         .map(|t| t.ticket.key.as_str())
         .collect();
     let hidden = hidden_keys.len() as u32;
@@ -383,7 +383,7 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, m
         reason,
     };
     let filter = &b.filter;
-    for b in tickets.iter().filter(|t| !lane.is_empty() && t.board == board && t.column == lane && shown(&t.ticket, filter, mrs)) {
+    for b in tickets.iter().filter(|t| !lane.is_empty() && t.board == board && t.column == lane && (t.added || shown(&t.ticket, filter, mrs))) {
         let reason = if runs.get(&b.ticket.key).is_some_and(|r| !r.again) {
             Some(HAD_RUN.to_string())
         } else {
@@ -1073,6 +1073,7 @@ mod tests {
             board: crate::config::FIRST_BOARD.into(),
             column: "upNext".into(),
             hold: None,
+            added: false,
         }
     }
 
@@ -1158,6 +1159,10 @@ mod tests {
         let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &no_mrs());
         assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-1"]);
         assert!(skip.is_empty(), "a hidden ticket is not in the skipped list");
+        // A card that the user added shows, as on the board.
+        let mut added = tickets.clone();
+        added[1].added = true;
+        assert_eq!(queue(&c, &added, &BTreeMap::new(), &no_mrs()).0.len(), 2);
 
         // The merge request filter: a ticket with no merge request (searched) is "none".
         c.filter.types.clear();

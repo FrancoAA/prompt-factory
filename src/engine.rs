@@ -303,6 +303,10 @@ pub struct BoardTicket {
     /// it somewhere else, or when the status sync is off for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
+    /// The user put the Jira ticket on this board (Add from Jira, a move): the
+    /// board's query does not return it. The board's filters do not hide it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -500,7 +504,7 @@ fn added_card_is_old(t: &Ticket, b: &Board) -> bool {
     updated.is_ok_and(|d| chrono::Utc::now().signed_duration_since(d).num_days() >= i64::from(days))
 }
 
-fn save_added(added: &BTreeMap<String, Vec<String>>) {
+pub(crate) fn save_added(added: &BTreeMap<String, Vec<String>>) {
     save_json(&added_path(), added);
 }
 
@@ -599,6 +603,7 @@ impl Shared {
         };
         let jira_tickets = self.tickets.lock().unwrap().clone();
         let board_keys = self.board_keys.lock().unwrap().clone();
+        let added_keys = self.added_keys.lock().unwrap().clone();
         let mut tickets: Vec<BoardTicket> = Vec::new();
         for b in &cfg.boards {
             let keys = board_keys.get(&b.id).cloned().unwrap_or_default();
@@ -608,13 +613,14 @@ impl Shared {
                 let hold = holds.get(&hold_key(&b.id, &t.key));
                 // "No lane": the board leaves the ticket out, but not work on this board.
                 let worked = hold.is_some() || runs.get(&t.key).is_some_and(|r| r.board == b.id);
-                if !t.local && !worked && b.no_lane.contains(&t.status.to_lowercase()) {
+                let added = !t.local && added_keys.get(&b.id).is_some_and(|l| l.contains(&t.key));
+                if !t.local && !worked && !added && b.no_lane.contains(&t.status.to_lowercase()) {
                     continue;
                 }
                 let column = board_lane(t, hold, b);
                 // Shown only when it changes something, or the sync is off.
                 let hold = hold.filter(|h| !t.local && h.applies(t, b) && (h.unsynced || lane_for(t, b) != column)).cloned();
-                tickets.push(BoardTicket { column, hold, board: b.id.clone(), ticket: t.clone() });
+                tickets.push(BoardTicket { column, hold, added, board: b.id.clone(), ticket: t.clone() });
             }
         }
         for (k, r) in runs.iter_mut() {
