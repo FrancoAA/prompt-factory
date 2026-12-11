@@ -14,12 +14,14 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - When QA fails, the ticket goes back to **In Progress** and the findings go to the first agent. After the set number of rounds (default 2), the app stops and asks you.
 - **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. When the thread has no merge request (for example, the agent, a skill or you opened it in a way that T3 Code does not see), Prompt Factory asks GitLab for the merge requests of the run's branch, and then searches for the ticket key in merge request titles and descriptions. A merge request of the run's branch becomes the run's merge request. With GitLab connected (Settings → Connections → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
 - **The state card is one row**: what the agent does, short facts (time, model, repository, branch or the error) and the buttons. Put the pointer on the title or on a button to read more. **The state card folds.** When the card has a list (QA findings, triage questions, error details), a click on its row hides or shows the list. A folded card keeps its row, with a one-line summary and its buttons, so the tabs below keep their room. The card starts folded on a phone, in a low window, or when the open card would leave the tabs less than 240 px. Prompt Factory keeps your choice for the ticket until the state changes.
-- **Open the agent thread to steer it.** Each ticket with agent work has a direct link to its agent thread in T3 Code, where you can read the agent's work, add a message or stop it:
+- **Read, steer and stop the agent in the app.** The **Thread** tab of the ticket panel shows the agent thread of the card's lane: the agent's messages, and each step (a command, a file it read or changed) as one line. While the agent works, the tab reads the thread again every few seconds.
+  - **Message box**: while the agent works, your message steers it (it reads the message at its next step). When it waits for you, your message is the answer; the options of its question also show as buttons. When it stopped or finished, your message makes it continue on its branch.
+  - **Stop**: on the state card while the implementation or QA agent works, and in the Thread tab while a stage or an action works. Prompt Factory asks first. The agent stops in T3 Code, its work stays on the branch, and the card shows **Stopped** under **Needs you**. Nothing more happens (no QA, no move) until you click **Continue** (send a message) or **Start over**. Autopilot does not start a stopped card again by itself.
+  - **Which thread**: the thread that waits for you, works or was stopped; else the thread of the agent step of the card's lane (the implementation agent in its lane, QA in the QA lane, a stage or an action that ran in the lane); else the implementation agent. The threads of earlier lanes are in the Activity tab (**Open the agent thread**).
+- **Open the agent thread in T3 Code.** The same thread has a direct link to T3 Code:
   - **On the board**: the thread button at the top right of the card. It always shows while an agent works or waits for you (amber). For a thread with no agent at work, it shows when the pointer or the focus is on the card.
-  - **In the ticket panel**: **Agent thread** under the title. When the ticket has more than one thread (implementation, QA, finding reviewer, stages, agent actions), the arrow next to it lists them all.
+  - **In the ticket panel**: **Agent thread** under the title, and **Open in T3 Code** in the Thread tab.
   - **Keyboard**: `T` on a card, or with the ticket panel open.
-
-  The link goes to the thread that waits for you first, then to a thread where an agent works, then to the implementation thread.
 - **Settle agent threads** (in the **⋯** menu of a ticket with agent work, while T3 Code runs) settles the ticket's agent threads in T3 Code, as **Settle** does in T3 Code's sidebar: the implementation, QA, reviewer, stage and action threads (the threads whose title starts with the ticket key). A thread that is settled or archived, and a thread where an agent works or that waits for an approval, stays as it is. A toast and the run's timeline say how many threads settled, and why a thread could not.
 - **Mark as done** (on the state card when QA fails, or in the **⋯** menu) ends the QA rounds when you decide that the work is enough. The ticket goes to **Done**, and the open findings stay on the run as notes.
 - In the start dialog, **Open a draft merge request before QA** opens the merge request as a draft when the agent finishes. The fixes go to it, and it becomes ready when QA passes or you mark the ticket done. When it is off, the merge request opens after QA passes. On a board with no QA step, the option is **Open a merge request when the agent finishes**, and the merge request opens ready, not as a draft. Without it, open the merge request from the ticket panel.
@@ -40,7 +42,7 @@ QA rounds cost a developer turn and a QA turn each, so Prompt Factory keeps them
 
 ## When a ticket waits for you
 
-A ticket waits for you when its agent asks a question or an approval, when QA failed after the last round, when a run failed, or when the agent finished, the board has a QA step, and automatic QA is off for the run. On a board with no QA step, a finished agent does not wait for you: the card shows "Agent finished". Then:
+A ticket waits for you when its agent asks a question or an approval, when QA failed after the last round, when a run failed, or when the agent finished, the board has a QA step, and automatic QA is off for the run. On a board with no QA step, a finished agent does not wait for you: the card shows "Finished". A stopped agent also waits for you. Then:
 
 - The card is amber and moves to the top of its column. It shows how long it waits.
 - The top bar shows **N need you**. A click opens the ticket that waits longest.
@@ -304,7 +306,7 @@ To stop agents from starting on tickets that do not have enough information, add
 
 The lane does not start the developer agent: drag the card to In Progress when you agree. After a move, a toast says which agent steps started. If the board filter hides the ticket's new status, the card stays on the board until you change the filter, and the toast can add the status to the filter.
 
-The ticket panel's Agent tab lists the last runs under **Lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
+The ticket panel's Activity tab lists the last runs under **Stages and lane actions**: state, the lane that started it (or "Run by hand"), the result, and a link to the agent thread. A failed step shows a toast. The log is kept in `~/.local/share/handoff/action-runs.json` (the last 200 runs).
 
 **Then** (Settings → Lanes, in each agent step) says where the card goes when the step ends. No board needs a QA lane: QA is a step that you add to a lane, or not.
 
@@ -410,22 +412,24 @@ The top of the panel shows one card with the current state and the next step:
 | State | Card | Action |
 |---|---|---|
 | Not started | — | Start agent |
-| Agent or QA works | Harness and repository | Open in T3 Code |
-| Question from the agent | The full question | Answer in the box at the bottom |
+| Agent or QA works | Harness and repository | Stop |
+| Question from the agent | The full question | Answer in the box at the bottom of the Thread tab |
 | Approval needed | — | Open in T3 Code |
 | No code change needed | The agent's evidence (for example, the commit that already fixed it) | Mark as done, or answer to ask for a change |
 | Implementation done, QA off | — | Start QA |
 | QA passed | Branch, or the merge request | Open merge request (with GitLab) |
 | QA failed and Prompt Factory stopped | Why it stopped, the findings with their evidence (each with Dismiss), the notes | Send findings back, Mark as done, Copy branch, Open worktree. When you dismiss all findings: Mark as done, Run QA again |
 | Error | One sentence; the raw error under **Details** | Ask for the result again, Start over |
+| Stopped | When you stopped it | Continue, Start over (QA: Run QA again) |
 
 The links to Jira and to the agent threads in T3 Code are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Settle agent threads, Forget this run) are in the **⋯** menu.
 
-The message box at the bottom shows in full only when the agent waits for your answer. In the other states, click **Message the agent…** to send it more work.
+The message box is in the Thread tab. It shows in full while the agent works, waits for your answer or stopped. In the other states, click **Message the agent…** to send it more work.
 
-The panel has three tabs:
+The panel has these tabs:
 
-- **Agent**: the steps of the agent run.
+- **Thread**: the agent thread of the card's lane (see above). It shows when the card has an agent thread, and the panel opens on it while an agent works, waits for you or stopped.
+- **Activity**: the steps of the agent run, and the stages and lane actions that ran.
 - **Ticket**: the Jira fields (with the reporter and the date the ticket was created; these also show under the title), the description with its images, and the attachments. Click an image to see it large (left and right arrow keys move between images). Other files open in their own app. Files that can run code (for example `.sh`, `.desktop`, `.exe`) are not opened: Prompt Factory opens their folder.
 - **Comments**: all Jira comments, oldest first, with their images. For each comment:
   - **Reply**: the box at the bottom answers that comment and mentions its author, so Jira tells them.
@@ -527,9 +531,10 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 
 ## Limits
 
-- The app cannot stop an agent. The T3 CLI has no interrupt command. Stop it in T3 Code.
+- The Thread tab, the message box and Stop use T3 Code's MCP endpoint, so T3 Code must run. The tab shows the thread's newest steps; earlier steps are in T3 Code.
+- Prompt Factory cannot stop a short step of its own (the push for a merge request, the finding review). Try again when it ends.
 - An effect that sends to GitLab or Jira and loses the answer (the comment or issue was made, but the network failed) shows as failed. A send again can make that item twice. Check the merge request or the Jira project first.
-- An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waits for approval in T3 Code".
+- An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waiting for approval".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.
 - In *Agent finds it* mode, the agent's worktree stays in its scratch folder after the work. Remove it with `git worktree remove` when you merged or dropped the branch.
 - GitLab: Prompt Factory opens merge requests only for repositories whose `origin` is on the connected GitLab. For other remotes, the panel shows an error and the branch stays pushed.

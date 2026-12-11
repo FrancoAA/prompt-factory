@@ -331,6 +331,10 @@ const ui = {
   filterOpen: null, // name of the open filter menu
   filterLoading: false, // Jira reloads after an Updated, Created or Open sprints change
   composerOpen: null, // ticket key whose quiet "Message the agent" row is open
+  /** The Thread tab's reads, by thread id: { data, at, error, loading, seen }. */
+  threadData: {},
+  /** The long messages that the user opened in the Thread tab, by item id. */
+  threadOpen: new Set(),
   moreOpen: false, // start dialog: the "More" section
   lastAttention: -1,
   busy: new Set(), // "KEY:act" while a panel action runs
@@ -582,7 +586,7 @@ function tileColor(key) {
   for (const ch of String(key)) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return `oklch(0.72 0.12 ${h})`;
 }
-const NEEDS_YOU = new Set(["needsInput", "needsYou", "failed", "implDone"]);
+const NEEDS_YOU = new Set(["needsInput", "needsYou", "failed", "implDone", "stopped"]);
 function harnessLabel(h) {
   if (!h || !h.provider) return "";
   const prov = providerName(h.provider);
@@ -814,38 +818,50 @@ function isBusy(r) {
 }
 
 /**
- * The ticket's agent threads in T3 Code, one for each link: the run's
- * implementation, QA and finding reviewer threads, then the threads of its
- * stages and agent actions, newest first. Each is { link, label, hint, state }:
- * state "input" (waits for the user), "running", or "". The thread that waits
- * for the user comes first, then one at work. The first one is the one to open.
+ * The agent thread that the panel shows for the card (the Thread tab, the
+ * card's thread button, the T key): { id, link, label, kind, state, logId }.
+ * kind: impl | qa | step (a stage or an action). state: input (waits for
+ * the user), running, stopped, or "". In order: the thread that waits for the
+ * user, works or was stopped; else the thread of the agent step of the
+ * card's lane; else the agent that the user can message (the implementation
+ * agent), else the newest step thread.
  */
-function agentThreads(key) {
-  const r = runAny(key);
-  const seen = new Map();
-  const add = (link, label, hint, state) => link && !seen.has(link) && seen.set(link, { link, label, hint, state });
-  if (r) {
-    const asks = r.phase === "needsInput" || r.pendingRequests > 0;
-    const on = (agent, phase) => (asks && (r.waitingOn || "implement") === agent ? "input" : r.phase === phase ? "running" : "");
-    add(r.implThread?.link, r.qaThread ? "Implementation agent" : "Agent", harnessLabel(r.implement), on("implement", "implementing"));
-    add(r.qaThread?.link, "QA agent", harnessLabel(r.qa), on("qa", "qa"));
-    add(r.reviewThread?.link, "Finding reviewer", "Checks the QA findings", "");
+function laneThread(t) {
+  if (!t) return null;
+  const r = run(t.key);
+  const agentTh = (qa) => {
+    const th = qa ? r?.qaThread : r?.implThread;
+    if (!th?.id) return null;
+    const mine = (r.waitingOn || "implement") === (qa ? "qa" : "implement");
+    const state =
+      r.phase === "needsInput" && mine ? "input" : r.phase === "stopped" && mine ? "stopped" : r.phase === (qa ? "qa" : "implementing") ? "running" : "";
+    const b = boardById(r.board) || curBoard();
+    const where = (b.lanes || []).find((l) => l.id === (qa ? qaLaneOf(b) : agentLaneOf(b)))?.name || "";
+    return { id: th.id, link: th.link, kind: qa ? "qa" : "impl", label: qa ? "QA agent" : r.qaThread ? "Implementation agent" : "Agent", state, where };
+  };
+  const steps = (snap?.actionRuns || []).filter((x) => x.key === t.key && x.thread && (!x.board || x.board === t.board)).reverse();
+  const stepTh = (x) => ({ id: x.thread, link: x.link, kind: "step", logId: x.id, label: x.name, where: x.lane || "", state: ["running", "input", "stopped"].includes(x.state) && !x.cleared ? x.state : "" });
+  const impl = agentTh(false);
+  const qa = agentTh(true);
+  const all = [impl, qa, ...steps.map(stepTh)].filter(Boolean);
+  const live = ["input", "running", "stopped"].map((s) => all.find((th) => th.state === s)).find(Boolean);
+  if (live) return live;
+  const l = lane(t.column);
+  if (l) {
+    if (qa && hasStep(l, "startQa")) return qa;
+    if (impl && hasStep(l, "startAgent")) return impl;
+    const x = steps.find((y) => y.lane === l.name);
+    if (x) return stepTh(x);
   }
-  const runs = (snap?.actionRuns || []).filter((x) => x.key === key && x.link);
-  for (const x of runs.reverse())
-    add(x.link, x.name, x.state === "running" ? "" : `Last run ${ago(x.finished || x.started)} ago`, x.state === "running" || x.state === "input" ? x.state : "");
-  const rank = (th) => (th.state === "input" ? 0 : th.state === "running" ? 1 : 2);
-  return [...seen.values()].sort((a, b) => rank(a) - rank(b)).slice(0, 12);
+  return impl || all[0] || null;
 }
-/** What a thread does now, for a tooltip or a menu line. */
-const threadState = (th) => (th.state === "input" ? "Waits for you" : th.state === "running" ? "Works now" : th.hint);
-/** A thread's icon: it waits for you, it works, or it is idle. */
-const threadIcon = (th) => (th.state === "input" ? `<span class="tone-wait">${ic("help")}</span>` : th.state === "running" ? spinner() : ic("thread"));
-/** Opens the ticket's first agent thread in T3 Code (the `T` key). False when it has none. */
+/** What a thread does now, for a tooltip. */
+const threadState = (th) => ({ input: "Waiting for you", running: "Working", stopped: "Stopped" })[th.state] || "";
+/** Opens the card's agent thread in T3 Code (the `T` key). False when it has none. */
 function openAgentThread(key) {
-  const th = key && agentThreads(key)[0];
-  if (th) openUrl(th.link);
-  return !!th;
+  const th = key && laneThread(ticket(key));
+  if (th?.link) openUrl(th.link);
+  return !!th?.link;
 }
 
 document.addEventListener("click", (e) => {
@@ -896,7 +912,7 @@ function notifyChanges(prev, next) {
       if (x.kind === "agent" || x.kind === "stage" || !x.lane) say(x.key, x.kind === "stage" ? `${keyLabel(x.key)}: ${named}` : `${keyLabel(x.key)}: ${x.name} finished`, clip(x.detail, 140), "good");
     }
     else if (x.state === "waits") say(x.key, `${keyLabel(x.key)}: ${named}`, clip(x.detail, 140), "warn", true);
-    else if (x.state === "input") say(x.key, `${keyLabel(x.key)}: ${x.name} waits for your answer`, "Answer it in T3 Code.", "warn", true);
+    else if (x.state === "input") say(x.key, `${keyLabel(x.key)}: ${x.name} waits for your answer`, "Answer it in the Thread tab.", "warn", true);
     else say(x.key, `${keyLabel(x.key)}: ${x.name} failed`, clip(x.detail, 160), "error");
   }
   for (const [key, r] of Object.entries(next.runs || {})) {
@@ -1033,6 +1049,8 @@ function runLook(r) {
       return { tone: "wait", iconTone: "fail", icon: st("xCircle") };
     case "failed":
       return { tone: "wait", iconTone: "fail", icon: st("alert") };
+    case "stopped":
+      return { tone: "wait", iconTone: "wait", icon: st("stop") };
   }
   return { tone: "idle", iconTone: "idle", icon: st("circle") };
 }
@@ -1089,20 +1107,22 @@ function runLine(r) {
   switch (r.phase) {
     case "implementing":
       if (r.fixing) return r.fixing === "conflicts" ? "Fixing merge conflicts" : "Fixing the pipeline";
-      return r.round > 1 ? `Fixing QA findings · round ${r.round}` : "Implementing";
+      return r.round > 1 ? `Fixing QA findings · round ${r.round}` : "Working";
     case "qa":
       return `QA checking${r.round > 1 ? ` · round ${r.round}` : ""}`;
     case "needsInput":
       if (r.noChange) return "No code change needed";
-      return r.pendingRequests > 0 ? "Waits for approval in T3 Code" : r.waitingOn === "qa" ? "QA agent waits for your answer" : "Waits for your answer";
+      return r.pendingRequests > 0 ? "Waiting for approval" : r.waitingOn === "qa" ? "QA waiting for you" : "Waiting for you";
     case "implDone":
-      return boardHasQa(r) ? "Ready for QA" : "Agent finished";
+      return boardHasQa(r) ? "Ready for QA" : "Finished";
     case "passed":
       return doneByYou(r) ? "Marked done" : "QA passed";
     case "needsYou":
       return `QA failed · ${r.findings.length} finding${r.findings.length === 1 ? "" : "s"}`;
     case "failed":
-      return "Agent run failed";
+      return "Failed";
+    case "stopped":
+      return r.waitingOn === "qa" ? "QA stopped" : "Stopped";
   }
   return r.phase;
 }
@@ -2028,29 +2048,16 @@ function cardHtml(t) {
   </article>`;
 }
 
-/**
- * The panel's way into the agent threads: "Agent thread" opens the first one
- * (see agentThreads). With more threads, the arrow next to it lists them all.
- */
+/** A thread's icon: it waits for you, works, stopped, or is idle. */
+const threadIcon = (th) =>
+  th.state === "input" ? `<span class="tone-wait">${ic("help")}</span>` : th.state === "running" ? spinner() : th.state === "stopped" ? `<span class="tone-wait">${ic("stop")}</span>` : ic("thread");
+
+/** The panel's link to the card's agent thread in T3 Code (see laneThread). */
 function threadLinksHtml(t) {
-  const list = agentThreads(t.key);
-  if (!list.length) return "";
-  const [first] = list;
-  const many = list.length > 1;
-  const tip = `Open it in T3 Code to read or steer the agent (T): ${[first.label, threadState(first)].filter(Boolean).join(" · ")}`;
-  const main = `<button class="btn ghost xs th-open ${first.state ? `th-${first.state}` : ""}" data-url="${esc(first.link)}" title="${esc(tip)}">${threadIcon(first)}Agent thread${
-    many ? `<span class="th-which">${esc(first.label)}</span>` : ""
-  }${ic("external")}</button>`;
-  if (!many) return main;
-  const open = ui.menuOpen === "threads";
-  const items = list
-    .map(
-      (th) =>
-        `<button role="menuitem" data-act="thread-open" data-thread="${esc(th.link)}" class="compact">${threadIcon(th)}<div><b>${esc(th.label)}</b><span>${esc(threadState(th) || "Open it in T3 Code")}</span></div></button>`
-    )
-    .join("");
-  return `<span class="th-split">${main}<span class="menu-wrap"><button class="btn ghost xs th-more" data-act="threads-menu" title="All ${list.length} agent threads of this ticket" aria-label="All ${list.length} agent threads of this ticket" aria-haspopup="menu" aria-expanded="${open}">${list.length}${ic("chevronDown")}</button>
-    <div class="menu th-menu ${open ? "" : "hidden"}" role="menu" aria-label="Agent threads"><div class="menu-head">Agent threads in T3 Code</div>${items}</div></span></span>`;
+  const th = laneThread(t);
+  if (!th?.link) return "";
+  const tip = `Open it in T3 Code (T): ${[th.label, threadState(th)].filter(Boolean).join(" · ")}`;
+  return `<button class="btn ghost xs th-open ${th.state ? `th-${th.state}` : ""}" data-url="${esc(th.link)}" title="${esc(tip)}">${threadIcon(th)}Agent thread${ic("external")}</button>`;
 }
 
 /**
@@ -2059,8 +2066,8 @@ function threadLinksHtml(t) {
  * idle thread it shows when the pointer or the focus is on the card.
  */
 function cardThreadHtml(t) {
-  const th = agentThreads(t.key)[0];
-  if (!th) return "";
+  const th = laneThread(t);
+  if (!th?.link) return "";
   const tip = `Open the agent thread in T3 Code (T): ${[th.label, threadState(th)].filter(Boolean).join(" · ")}`;
   return `<button class="card-thread ${th.state ? `live th-${th.state}` : ""}" data-url="${esc(th.link)}" title="${esc(tip)}" aria-label="${esc(tip)}">${ic("thread")}</button>`;
 }
@@ -2651,7 +2658,8 @@ function openDrawer(key) {
   }
   ui.drawerKey = key;
   ui.drawerReturn = key;
-  ui.drawerTab = run(key) ? "agent" : "ticket";
+  // A thread that works, waits for the user or stopped: the Thread tab first.
+  ui.drawerTab = laneThread(ticket(key))?.state ? "thread" : run(key) ? "agent" : "ticket";
   loadDetails(key, { maxAge: 60_000 });
   render();
   // The focus goes into the panel, so the keyboard continues there.
@@ -2667,8 +2675,8 @@ function closeDrawer() {
   focusCard(back);
 }
 
-/** The panel tabs. "Merge request" shows only when the ticket has one. */
-const tabs = () => ["agent", "ticket", "comments", ...(ticketMr(ui.drawerKey) ? ["mr"] : [])];
+/** The panel tabs. "Thread" shows when the card has an agent thread, "Merge request" when it has one. */
+const tabs = () => [...(laneThread(ticket(ui.drawerKey)) ? ["thread"] : []), "agent", "ticket", "comments", ...(ticketMr(ui.drawerKey) ? ["mr"] : [])];
 function showTab(tab) {
   ui.drawerTab = tab;
   // Comments and attachments: read again when the copy is older than a minute.
@@ -2776,6 +2784,9 @@ function renderDrawer() {
 
   const mr = ticketMr(t.key);
   if (!mr && ui.drawerTab === "mr") ui.drawerTab = r ? "agent" : "ticket";
+  const th = laneThread(t);
+  if (!th && ui.drawerTab === "thread") ui.drawerTab = r ? "agent" : "ticket";
+  $("#tab-thread").classList.toggle("hidden", !th);
   $("#tab-mr").classList.toggle("hidden", !mr);
   $("#tab-mr-dot").className = mr ? `tab-dot tone-${mrTone(mr)}` : "tab-dot";
   $("#tab-mr").title = mr ? mrLine(mr) : "";
@@ -2788,57 +2799,80 @@ function renderDrawer() {
   const details = ui.details[t.key];
   const nComments = details?.data?.comments.length;
   $("#tab-comments-count").textContent = nComments ? String(nComments) : "";
-  const tabHtml = { agent: agentTab, ticket: ticketTab, comments: commentsTab, mr: (t, r) => mrBoxHtml(t, r, mr) }[ui.drawerTab] || agentTab;
-  setHtml($("#drawer-body"), tabHtml(t, r));
+  const tabHtml = { thread: threadTab, agent: agentTab, ticket: ticketTab, comments: commentsTab, mr: (t, r) => mrBoxHtml(t, r, mr) }[ui.drawerTab] || agentTab;
+  const bodyEl = $("#drawer-body");
+  // The Thread tab follows the newest step while the user reads the end.
+  const atEnd = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 80;
+  setHtml(bodyEl, tabHtml(t, r));
   renderComposer(t, r);
   renderJiraComposer(t);
 
   // Scroll after the composers show, because they change the body's height.
-  const view = `${t.key}|${ui.drawerTab}|${r?.phase}|${r?.events.length}|${ui.drawerTab === "agent" ? "" : details?.at}`;
+  const view =
+    ui.drawerTab === "thread" ? `${t.key}|thread|${th?.id}` : `${t.key}|${ui.drawerTab}|${r?.phase}|${r?.events.length}|${ui.drawerTab === "agent" ? "" : details?.at}`;
   if (ui.drawerView !== view) {
     ui.drawerView = view;
     const body = $("#drawer-body");
     // The newest step and the newest comment are at the bottom. The state card already shows what waits for you.
-    if ((r && ui.drawerTab === "agent" && isBusy(r)) || ui.drawerTab === "comments") body.scrollTop = body.scrollHeight;
+    if ((r && ui.drawerTab === "agent" && isBusy(r)) || ui.drawerTab === "comments" || ui.drawerTab === "thread") body.scrollTop = body.scrollHeight;
     else body.scrollTop = 0;
-  }
+  } else if (ui.drawerTab === "thread" && atEnd) bodyEl.scrollTop = bodyEl.scrollHeight;
 }
 
 /** The thread the user talks to: the one that waits, else the implementation agent. */
 function talkThread(r) {
-  return r && (r.phase === "needsInput" && r.waitingOn === "qa" ? r.qaThread : r.implThread);
+  return r && ((r.phase === "needsInput" || r.phase === "stopped") && r.waitingOn === "qa" ? r.qaThread : r.implThread);
 }
 
 /**
- * The composer shows in full only when the agent waits for an answer. In the
- * other quiet states one row ("Message the agent…") opens it.
+ * The Thread tab's message box. It shows in full when the agent works (the
+ * message steers it), waits for an answer, or stopped. In the other states
+ * one row ("Message the agent…") opens it.
  */
 function renderComposer(t, r) {
   const wrap = $("#composer");
-  const thread = talkThread(r);
-  const approval = r?.phase === "needsInput" && r.pendingRequests > 0;
-  const can = r && thread?.id && !isBusy(r) && !approval && ui.drawerTab === "agent";
+  const th = ui.drawerTab === "thread" ? laneThread(t) : null;
+  const approval = !!th && (ui.threadData[th.id]?.data?.approval || (th.kind !== "step" && th.state === "input" && r?.pendingRequests > 0));
+  const can = !!th && !approval;
   wrap.classList.toggle("hidden", !can);
   if (!can) return;
-  const answer = r.phase === "needsInput";
-  const open = answer || ui.composerOpen === t.key;
+  const answer = th.state === "input";
+  const open = !!th.state || ui.composerOpen === t.key;
   $("#composer-quiet").classList.toggle("hidden", open);
   $(".composer", wrap).classList.toggle("hidden", !open);
   const box = $("#composer-text");
+  const who = th.kind === "qa" ? "the QA agent" : th.kind === "step" ? th.label : "the agent";
   if (!box.dataset.sending) {
-    box.placeholder = answer ? "Answer the agent…" : "Message the implementation agent…";
-    box.setAttribute("aria-label", answer ? "Answer the agent" : "Message the implementation agent");
+    const ph = answer ? "Answer the agent…" : th.state === "running" ? "Steer the agent…" : th.state === "stopped" ? "Tell the agent how to continue…" : `Message ${who}…`;
+    box.placeholder = ph;
+    box.setAttribute("aria-label", ph.replace("…", ""));
   }
-  const qaAfter = !boardHasQa(r) ? "" : r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
+  const qaAfter = !r || !boardHasQa(r) ? "" : r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
   let hint = "";
   if (answer) hint = "Enter sends. Shift+Enter adds a line.";
-  else if (r.phase === "passed") hint = `The agent continues on its branch. ${qaAfter}${r.mr ? " The merge request changes only when the agent pushes again." : ""}`;
-  else if (r.phase === "needsYou") hint = `The agent works on your message. ${qaAfter}`;
-  else if (r.phase === "implDone") hint = `The agent continues on its branch. ${qaAfter}`;
-  else if (r.phase === "failed") hint = "The agent gets your message and continues.";
+  else if (th.state === "running") hint = "It reads your message at its next step.";
+  else if (th.kind !== "impl") hint = th.state === "stopped" && th.kind === "qa" ? "The QA agent continues." : "It starts a new turn in T3 Code.";
+  else if (r?.phase === "stopped") hint = `The agent continues on its branch. ${qaAfter}`;
+  else if (r?.phase === "passed") hint = `The agent continues on its branch. ${qaAfter}${r.mr ? " The merge request changes only when the agent pushes again." : ""}`;
+  else if (r?.phase === "needsYou") hint = `The agent works on your message. ${qaAfter}`;
+  else if (r?.phase === "implDone") hint = `The agent continues on its branch. ${qaAfter}`;
+  else if (r?.phase === "failed") hint = "The agent gets your message and continues.";
   $("#composer-hint").textContent = hint.trim();
   $("#composer-send").disabled = !box.value.trim() || !!box.dataset.sending;
+  // The options of the question, as buttons.
+  const opts = answer && th.kind !== "step" ? answerOptions(r?.question) : [];
+  const chips = $("#composer-chips");
+  chips.classList.toggle("hidden", !opts.length);
+  setHtml(chips, opts.map((o) => `<button type="button" class="chip" data-opt="${esc(o.id)}" title="${esc(o.text)}"><b>${esc(o.id)}</b>${esc(clip(o.text, 48))}</button>`).join(""));
 }
+$("#composer-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-opt]");
+  if (!b) return;
+  const box = $("#composer-text");
+  box.value = b.dataset.opt;
+  $("#composer-send").disabled = false;
+  box.focus();
+});
 
 /** What is happening now, and the next step, for the panel's status card. */
 /** A phone or a low window: the status card starts closed. */
@@ -2937,12 +2971,30 @@ function stateCard(t, r) {
     case "qa": {
       const qa = r.phase === "qa";
       const href = workLink(qa);
+      const th = qa ? r.qaThread : r.implThread;
       return {
         tone: qa ? "qa" : "run",
         icon: spin,
         title: runLine(r),
         meta: [ago(r.phaseSince), harnessLabel(qa ? r.qa : r.implement), repo].filter(Boolean).join(" · "),
-        actions: href ? [{ url: href, label: "T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread in T3 Code" }] : [],
+        actions: th?.id
+          ? [{ act: "stop", label: "Stop", icon: "stop", kind: "danger-outline", tip: "Stop the agent. Its work stays." }]
+          : href
+            ? [{ url: href, label: "T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread in T3 Code" }]
+            : [],
+      };
+    }
+    case "stopped": {
+      const qa = r.waitingOn === "qa";
+      return {
+        tone: "wait",
+        icon: st("stop"),
+        title: runLine(r),
+        meta: `By you, ${ago(r.phaseSince)} ago`,
+        actions: [
+          { act: "continue", label: "Continue", icon: "play", tip: "Send the agent a message. It continues in the same thread." },
+          qa ? { act: "qa", label: "Run QA again", icon: "shield", kind: "ghost" } : { act: "dispatch", label: "Start over", icon: "rotate", kind: "ghost" },
+        ],
       };
     }
     case "needsInput": {
@@ -3112,6 +3164,7 @@ const EV_ICON = {
   warn: ["wait", "alert"],
   question: ["wait", "help"],
   answer: ["run", "reply"],
+  stop: ["wait", "stop"],
   done: ["pass", "check"],
   qa: ["qa", "shield"],
   pass: ["pass", "check"],
@@ -3148,8 +3201,9 @@ const ACTION_STATE = {
   running: ["run", "loader", "Running"],
   ok: ["pass", "check", "Finished"],
   failed: ["fail", "alert", "Failed"],
-  input: ["wait", "help", "Waits for your answer in T3 Code"],
-  waits: ["wait", "help", "Waits for you"],
+  input: ["wait", "help", "Waiting for you"],
+  waits: ["wait", "help", "Waiting for you"],
+  stopped: ["wait", "stop", "Stopped"],
 };
 
 // ------------------------------------------------------------ stage results
@@ -3171,12 +3225,12 @@ function stageSent(t) {
   return x && !x.cleared && x.state === "ok" && (x.effects || []).some((er) => er.sent?.length) ? x : null;
 }
 /** Stage states that need the user: a result that waits, a question, a failure. */
-const STAGE_NEEDS = new Set(["waits", "input", "failed"]);
+const STAGE_NEEDS = new Set(["waits", "input", "failed", "stopped"]);
 /** A stage run that needs the user: one of those states, or a send that failed. */
 const stageNeeds = (x) => !!x && !x.cleared && (STAGE_NEEDS.has(x.state) || (x.effects || []).some((er) => er.state === "failed"));
 /** The short line of a stage run that needs the user. */
 const stageNeedLine = (x) =>
-  x.state === "failed" ? `${x.name} failed` : x.state === "input" ? `${x.name} asks you` : fxNeedLine(x) || (x.outcome ? `${x.name}: ${x.outcome}` : x.name);
+  x.state === "failed" ? `${x.name} failed` : x.state === "stopped" ? `${x.name} stopped` : x.state === "input" ? `${x.name} asks you` : fxNeedLine(x) || (x.outcome ? `${x.name}: ${x.outcome}` : x.name);
 /** The stage of a stage run, from its board. */
 const stageOf = (x) => (boardById(x.board)?.stages || curBoard().stages || []).find((s) => `stage:${s.id}` === x.action) || null;
 /** A field value as text. */
@@ -3323,7 +3377,7 @@ function stageBarHtml(t) {
   };
   return `<div class="stage-bar">${[...seen.values()].map(chip).join(`<span class="sep">→</span>`)}</div>`;
 }
-/** The card's line for its stage: works, waits for you, or failed. */
+/** The card's line for its stage: working, waiting for you, stopped, or failed. */
 function stageRow(t) {
   const x = stageNow(t);
   if (!x) return "";
@@ -3331,10 +3385,12 @@ function stageRow(t) {
     x.state === "running"
       ? ["run", spinner(), `${x.name} · ${ago(x.started)}`, WORKSPACES[stageOf(x)?.workspace]?.short || ""]
       : x.state === "waits" || x.state === "ok"
-        ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, fxNeedLine(x) || "Waits for you"]
+        ? ["wait", ic("help"), x.outcome ? `${x.name}: ${x.outcome}` : x.name, fxNeedLine(x) || "Waiting for you"]
         : x.state === "input"
-          ? ["wait", ic("help"), `${x.name} asks you`, "Answer in T3 Code"]
-          : ["fail", ic("alert"), `${x.name} failed`, clip(x.detail || "", 80)];
+          ? ["wait", ic("help"), x.name, "Waiting for you"]
+          : x.state === "stopped"
+            ? ["wait", ic("stop"), x.name, "Stopped"]
+            : ["fail", ic("alert"), `${x.name} failed`, clip(x.detail || "", 80)];
   return cardLineHtml(tone, icon, l1, l2);
 }
 /** The panel's status card for a stage run (see stateCard). */
@@ -3346,9 +3402,19 @@ function stageCard(t, x) {
   const dismiss = { act: `stage-done:${x.id}`, label: "Dismiss", icon: "x", kind: "ghost" };
   const bar = stageBarHtml(t);
   if (x.state === "running")
-    return { tone: "run", icon: spinner(), title: `${x.name} works`, meta: [ago(x.started), (WORKSPACES[st?.workspace]?.short || "").replace(/\.$/, "")].filter(Boolean).join(" · "), tip: "The result shows here.", html: bar, actions: thread };
+    return {
+      tone: "run",
+      icon: spinner(),
+      title: `${x.name}: working`,
+      meta: [ago(x.started), (WORKSPACES[st?.workspace]?.short || "").replace(/\.$/, "")].filter(Boolean).join(" · "),
+      tip: "The result shows here.",
+      html: bar,
+      actions: x.thread ? [{ act: `stop-step:${x.id}`, label: "Stop", icon: "stop", kind: "danger-outline", tip: "Stop the agent. Its work stays." }] : thread,
+    };
+  if (x.state === "stopped")
+    return { tone: "wait", icon: `<span class="st">${ic("stop")}</span>`, title: `${x.name}: stopped`, meta: `By you, ${ago(x.finished || x.started)} ago`, html: bar, actions: [...again, ...thread, dismiss] };
   if (x.state === "input")
-    return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name} asks you a question`, meta: x.detail || "Answer it in T3 Code", html: bar, actions: [...thread, dismiss] };
+    return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name}: waiting for you`, meta: x.detail || "Answer it in the Thread tab", html: bar, actions: [...thread, dismiss] };
   if (x.state === "failed")
     return { tone: "fail", icon: `<span class="st">${ic("alert")}</span>`, title: `${x.name} failed`, meta: x.detail, html: bar, actions: [...again, ...thread, dismiss] };
   // Lists that an effect sends show once, with their check boxes.
@@ -3372,6 +3438,106 @@ function stageCard(t, x) {
     ],
   };
 }
+// ------------------------------------------------------------ thread tab
+
+/** Reads the thread (T3 Code's newest steps) and draws the tab again. */
+async function loadThread(key, th) {
+  const c = (ui.threadData[th.id] ||= {});
+  if (c.loading) return;
+  c.loading = true;
+  try {
+    c.data = await invoke("thread_view", { key, thread: th.id });
+    c.error = "";
+  } catch (e) {
+    c.error = String(e);
+  }
+  c.loading = false;
+  c.at = Date.now();
+  if (ui.drawerKey === key && ui.drawerTab === "thread") renderDrawer();
+}
+// While the tab shows: every 3 s when the agent works, else every 20 s.
+setInterval(() => {
+  if (!ui.drawerKey || ui.drawerTab !== "thread" || document.hidden) return;
+  const t = ticket(ui.drawerKey);
+  const th = laneThread(t);
+  if (!th) return;
+  const c = ui.threadData[th.id];
+  const age = Date.now() - (c?.at || 0);
+  if (age > (th.state === "running" || c?.data?.busy ? 2500 : 20000)) loadThread(t.key, th);
+}, 1000);
+
+/** The Thread tab: the messages, each tool step as one line, and what the agent does now. */
+function threadTab(t) {
+  const th = laneThread(t);
+  if (!th) return "";
+  const c = (ui.threadData[th.id] ||= {});
+  // A new state on the board (it works, it asks, it stopped): read again now.
+  if (c.seen !== th.state) {
+    c.seen = th.state;
+    if (!c.loading) setTimeout(() => loadThread(t.key, th));
+  }
+  // A step's Stop is here: the status card shows the run's state when the card has a run.
+  const stop = th.state === "running" && th.kind === "step" ? `<button class="btn danger-outline xs" data-thread-stop>${ic("stop")}Stop</button>` : "";
+  const head = `<div class="thr-bar"><span class="thr-who">${threadIcon(th)}<b>${esc(th.label)}</b>${th.where ? `<span>· ${esc(th.where)}</span>` : ""}</span><span class="spacer"></span>${stop}${
+    th.link ? `<button class="btn ghost xs" data-url="${esc(th.link)}">${ic("external")}Open in T3 Code</button>` : ""
+  }</div>`;
+  const d = c.data;
+  if (!d)
+    return head + (c.error ? `<div class="empty-note">Could not read the thread: ${esc(c.error)}</div>` : `<div class="empty-note thr-loading">${spinner()}Reading the thread…</div>`);
+  const parts = [];
+  if (d.earlier) parts.push(`<p class="thr-earlier">Earlier steps are in T3 Code.</p>`);
+  let tools = [];
+  const flush = () => {
+    if (tools.length) parts.push(`<div class="m-tools">${tools.join("")}</div>`);
+    tools = [];
+  };
+  for (const it of d.items) {
+    if (it.kind === "tool") {
+      tools.push(
+        `<div class="m-tool ${it.failed ? "failed" : ""}">${ic(it.icon || "zap")}<span class="v">${esc(it.verb)}</span>${it.text ? `<code title="${esc(it.text)}">${esc(it.text)}</code>` : ""}${
+          it.failed ? `<span class="r">Failed</span>` : ""
+        }</div>`
+      );
+      continue;
+    }
+    flush();
+    const more = it.cut ? `<p class="m-cut">The message continues in T3 Code.</p>` : "";
+    if (it.kind === "agent") parts.push(`<div class="m-agent md">${mdHtml(it.text)}${more}</div>`);
+    else if (it.text.length > 400 || it.text.split("\n").length > 6)
+      parts.push(
+        `<details class="m-long" data-item="${esc(it.id)}" ${ui.threadOpen.has(it.id) ? "open" : ""}><summary>${ic("file")}<span>${esc(clip(it.text.split("\n").find((x) => x.trim()) || "", 100))}</span>${ic("chevronDown")}</summary><div class="md">${mdHtml(it.text)}${more}</div></details>`
+      );
+    else parts.push(`<div class="m-sent">${esc(it.text)}${more}</div>`);
+  }
+  flush();
+  if (d.approval) parts.push(`<div class="m-live tone-wait">${ic("alert")}Waiting for approval in T3 Code</div>`);
+  else if (d.busy) parts.push(`<div class="m-live">${spinner()}Working${d.started ? `<span class="t">${ago(d.started)}</span>` : ""}</div>`);
+  if (!parts.length) parts.push(`<div class="empty-note">No messages yet.</div>`);
+  return head + `<div class="thr">${parts.join("")}</div>`;
+}
+$("#drawer-body").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-thread-stop]");
+  if (b && ui.drawerKey) stopAgent(ui.drawerKey, laneThread(ticket(ui.drawerKey)), b);
+});
+$("#drawer-body").addEventListener(
+  "toggle",
+  (e) => {
+    const d = e.target.closest?.("details[data-item]");
+    if (d) d.open ? ui.threadOpen.add(d.dataset.item) : ui.threadOpen.delete(d.dataset.item);
+  },
+  true
+);
+
+/** The options of an agent's question: lines like "A) …", "**B:** …". Two or more, from A. */
+function answerOptions(q) {
+  const out = [];
+  for (const line of String(q || "").split("\n")) {
+    const m = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?([A-F])\b(?:\s*\((?:recommended|default)\))?(?:\*\*)?\s*[).:\]\u2013\u2014-]\s*(?:\*\*)?\s*(\S.*)$/i);
+    if (m && /[A-F]/.test(m[1]) && !out.some((o) => o.id === m[1])) out.push({ id: m[1], text: m[2].replace(/\*\*/g, "").trim() });
+  }
+  return out.length >= 2 && out[0].id === "A" ? out : [];
+}
+
 /** The lane steps and custom actions that ran for the ticket, newest first. */
 function actionRunsHtml(t) {
   const list = (snap.actionRuns || []).filter((x) => x.key === t.key).slice(-8).reverse();
@@ -4019,6 +4185,34 @@ $("#drawer-head").addEventListener("submit", (e) => {
   act(() => invoke("dismiss_finding", { key, index, reason }), { err: `Could not dismiss the finding` });
 });
 
+/**
+ * Stops an agent after the user confirms: `th` is a step's thread
+ * ({ id, kind: "step", label }), or { kind: "run" } for the run's agent that works.
+ */
+async function stopAgent(key, th, btn) {
+  const r = run(key);
+  // The state card's Stop: the run's agent that works.
+  if (th?.kind === "run") {
+    const qa = r?.phase === "qa";
+    th = { kind: qa ? "qa" : "impl", id: (qa ? r?.qaThread : r?.implThread)?.id };
+  }
+  if (!th?.id) return;
+  const branch = r?.implThread?.branch || r?.branch;
+  const yes = await confirmDialog({
+    title: th.kind === "step" ? `Stop ${th.label}?` : `Stop the ${th.kind === "qa" ? "QA agent" : "agent"} of ${key}?`,
+    text:
+      th.kind === "step"
+        ? "The agent stops now. The card does not move."
+        : th.kind === "qa"
+          ? "The QA agent stops now. Nothing more happens until you continue or run QA again."
+          : `The agent stops now. Its work stays${branch ? ` on branch ${branch}` : ""}. Nothing more happens until you continue or start over.`,
+    ok: "Stop agent",
+    danger: true,
+  });
+  if (!yes) return;
+  return act(() => invoke("thread_stop", { key, thread: th.id }), { ok: `${key}: stopped`, err: `Could not stop the agent of ${key}`, btn: btn?.isConnected ? btn : null });
+}
+
 /** Actions from the panel head, its menu and the state card. */
 const ACT = {
   qa: (key) => ({ fn: () => invoke("start_qa", { key }), ok: `${key}: QA checking`, err: `Could not start QA for ${key}` }),
@@ -4038,13 +4232,8 @@ $("#drawer-head").addEventListener("click", async (e) => {
     ui.stateOpen.set(b.dataset.ck, b.getAttribute("aria-expanded") !== "true");
     return renderDrawer();
   }
-  if (what === "thread-open") {
-    openUrl(b.dataset.thread);
-    ui.menuOpen = false;
-    return renderDrawer();
-  }
-  if (what === "menu" || what === "status-menu" || what === "threads-menu") {
-    const name = { menu: "more", "status-menu": "status", "threads-menu": "threads" }[what];
+  if (what === "menu" || what === "status-menu") {
+    const name = { menu: "more", "status-menu": "status" }[what];
     ui.menuOpen = ui.menuOpen === name ? false : name;
     renderDrawer();
     if (ui.menuOpen) $("#drawer-head .menu:not(.hidden) [role=menuitem]")?.focus();
@@ -4065,6 +4254,16 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what.startsWith("undismiss:"))
     return act(() => invoke("dismiss_finding", { key, index: Number(what.slice(10)), reason: null }), { err: `Could not undo the dismissal` });
   if (what === "dispatch") return openDispatch(key);
+  if (what === "continue") {
+    ui.composerOpen = key;
+    showTab("thread");
+    return $("#composer-text").focus();
+  }
+  if (what === "stop") return stopAgent(key, { kind: "run" }, b);
+  if (what.startsWith("stop-step:")) {
+    const x = (snap.actionRuns || []).find((y) => y.id === what.slice(10));
+    return x && stopAgent(key, { id: x.thread, kind: "step", label: x.name }, b);
+  }
   if (what === "answers-check" || what === "answers-start") {
     const v = readiness(key);
     if (v?.verdict !== "notReady") return;
@@ -4219,14 +4418,19 @@ async function sendComposer() {
   box.disabled = true;
   send.disabled = true;
   send.innerHTML = spinner();
-  const ok = await act(() => invoke("answer_agent", { key, text }), { err: `Could not send the message to the agent of ${key}` });
+  const th = laneThread(ticket(key));
+  const ok = th && (await act(() => invoke("thread_send", { key, thread: th.id, text }), { err: `Could not send the message to the agent of ${key}` }));
   delete box.dataset.sending;
   box.disabled = false;
   send.innerHTML = ic("arrowUp");
   if (!ok) {
     box.value = text;
     box.focus();
-  } else ui.composerOpen = null;
+  } else {
+    ui.composerOpen = null;
+    // The thread shows the message after T3 Code has it.
+    setTimeout(() => ui.drawerKey === key && loadThread(key, th), 700);
+  }
   renderDrawer();
 }
 $("#composer-send").addEventListener("click", sendComposer);
