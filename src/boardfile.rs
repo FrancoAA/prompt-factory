@@ -105,7 +105,7 @@ pub fn template(cfg: &Config, id: &str) -> Result<Imported> {
             "The review posts nothing. You choose the findings, then click to post them as comments on the merge request.".to_string(),
         ],
         "exploratory" => vec![
-            "There is no source. Add a Jira query in Settings → Board → Sources for the tickets that are ready to test, or write test charters with New task.".to_string(),
+            "Add the Jira tickets that are ready to test with Add from Jira, or write test charters with New task.".to_string(),
             "Plan writes the test cases, then Explore runs them with the browser tools. The ticket must tell where the app runs.".to_string(),
             "The bugs make no Jira issues until you click. For a test charter (not a Jira ticket), set the Jira project of the effect in Settings → Stages.".to_string(),
         ],
@@ -133,10 +133,10 @@ pub fn import(cfg: &Config, text: &str) -> Result<Imported> {
     if version > VERSION {
         bail!("A newer Prompt Factory made this file. Update Prompt Factory, then import it again.");
     }
-    // Missing fields must not take the Development board's values (its Jira query, its lanes).
+    // Missing fields must not take the Development board's values (its lanes).
     let mut bv = v["board"].clone();
     let o = bv.as_object_mut().unwrap();
-    for (k, empty) in [("jql", json!("")), ("lanes", json!([])), ("stages", json!([])), ("sources", json!([]))] {
+    for (k, empty) in [("lanes", json!([])), ("stages", json!([])), ("sources", json!([]))] {
         o.entry(k).or_insert(empty);
     }
     let mut board: Board = serde_json::from_value(bv).map_err(|e| anyhow!("The board in the file is not valid: {e}"))?;
@@ -312,7 +312,6 @@ mod tests {
         assert!(imp.notes.iter().any(|n| n.warn && n.code == "rm -rf ./build\nmake deploy"), "the whole command shows: {:?}", imp.notes);
         assert!(imp.notes.iter().any(|n| n.text.contains("A: gone")));
         assert!(imp.board.stages[0].effects.iter().all(|e: &Effect| e.ask && e.kind == EffectKind::MrComments));
-        assert!(imp.board.jql.is_empty(), "no Development query in a file without one");
     }
 
     #[test]
@@ -336,7 +335,6 @@ mod tests {
         assert_eq!(st.workspace, Workspace::MergeRequest);
         assert_eq!((st.effects[0].file_field.as_str(), st.effects[0].line_field.as_str(), st.effects[0].when.as_str()), ("file", "line", "changes"));
         assert_eq!(mr.board.done_lane(), "done");
-        assert!(mr.board.jql.is_empty());
 
         let qa = template(&cfg, "exploratory").unwrap();
         assert_eq!(qa.board.stages.len(), 2);

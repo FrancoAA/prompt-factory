@@ -4,7 +4,6 @@
   "board": {
     "name": "Merge request review",
     "icon": "gitMerge",
-    "jql": "",
     "sources": [
       { "id": "review-requests", "who": "reviewer", "projects": [], "labels": [], "drafts": false, "lane": "todo", "runSteps": false, "doneLane": "done" }
     ],

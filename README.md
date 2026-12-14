@@ -59,7 +59,7 @@ Autopilot does steps that otherwise wait for you. It is off until you turn it on
 
 What Autopilot can do:
 
-- **Pick up tickets.** When an agent slot is free, Autopilot starts the next card of the **Up next** lane. You choose the tickets: drag a card to **Up next**, and Autopilot starts it. Jira does not change when a card goes to **Up next**: the card waits there on the board only (the hold file), so a change in Jira cannot start an agent. The order is priority, then oldest (or oldest first). The cards show their place: **Next**, **2**, **3**. A card that Autopilot does not start now says why in one line under its title: the board filters hide it, it had an agent run, a start failed, Autopilot is paused, it is outside the working hours, the budget is used, or all agent slots are in use. Autopilot skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. It takes a ticket with no agent run, or a ticket whose run ended (no agent works, and none waits for your answer) when you drag the card to **Up next** again: a move by you to **Up next** means "start this". It takes only a ticket that the board shows: a ticket that the board's filters hide stays in the lane, and the Autopilot panel tells how many there are. The search box and the project list in the sidebar do not stop Autopilot: they are only for the view, and they are not saved. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane, or until you drag the card to **Up next** again.
+- **Pick up tickets.** When an agent slot is free, Autopilot starts the next card of the **Up next** lane. You choose the tickets: drag a card to **Up next**, and Autopilot starts it. Jira does not change when a card goes to **Up next**: the card waits there on the board only (the hold file), so a change in Jira cannot start an agent. The order is priority, then oldest (or oldest first). The cards show their place: **Next**, **2**, **3**. A card that Autopilot does not start now says why in one line under its title: it had an agent run, a start failed, Autopilot is paused, it is outside the working hours, the budget is used, or all agent slots are in use. Autopilot skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. It takes a ticket with no agent run, or a ticket whose run ended (no agent works, and none waits for your answer) when you drag the card to **Up next** again: a move by you to **Up next** means "start this". It takes every card in the lane, also a card that the board's filters hide: you put each card there, and the filters, the search box and the project list only change the view. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane, or until you drag the card to **Up next** again.
 - **The Up next lane.** When you turn on **Start tickets without me** (or choose a preset that does), Prompt Factory adds an **Up next** lane before the agent's lane. **From lane** in Settings → Autopilot can choose another lane, but only a lane that Jira never fills: a lane with no Jira status, drop status or label, that is not the first lane, the agent's lane or the last lane. Settings from before this version with Autopilot's old ticket rules (**Only tickets with**, **Never tickets with**) get an **Up next** lane, and the rules go.
 
 - **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
@@ -153,23 +153,27 @@ The setup actions work only in the Prompt Factory window. In a browser (web acce
 - **Jira Cloud:** site URL, your Atlassian email, and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The app uses REST v3.
 - **Jira Data Center / Server:** site URL and a personal access token. Leave the email empty. The app uses REST v2 with a Bearer token.
 
-The app reads who you are from the token (`/myself`). The query of the Development board defaults to `assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)`. Each board has its own query: change it in Settings → Board → Sources.
+The app reads who you are from the token (`/myself`). A board shows only the Jira tickets that you add to it (see [Choose the tickets of a board](#choose-the-tickets-of-a-board)).
 
 The token is kept in the system keyring (Secret Service). If no keyring is available, the app writes it to `~/.config/handoff/jira-token` with mode 0600.
 
-## Add a Jira ticket by hand
+## Choose the tickets of a board
 
-When the board's query or filters do not show a ticket that you want, add it yourself. There are four ways:
+A board shows only the Jira tickets that you add to it, and the tickets that an agent works on there. Nothing comes on the board by itself, so you always know why a card is there. There are four ways to add tickets:
 
-- **Add from Jira** (in the filter bar, the **A** key, or **Add from Jira…** in a lane's ⋯ menu) opens a dialog with one box:
-  - **Links or keys** (`AP-123`, `ap-123`, a Jira link, many of them): Prompt Factory reads each ticket from Jira and lists it, checked. A ticket that the board has says **On the board**. A key that Jira does not give says so.
-  - **Words**: a Jira text search of the title and the description in all of Jira (not only the board's query), newest first, at most 20 tickets. Check the ones you want.
+- **Add from Jira** (in the filter bar, the **A** key, or **Add from Jira…** in a lane's ⋯ menu) opens a large dialog:
+  - **The search box**: words search the title and the description of the tickets in all of Jira. **Links or keys** (`AP-123`, `ap-123`, a Jira link, many of them) read those tickets, checked; the filters do not apply to them, and a key that Jira does not give says so.
+  - **The filters** search Jira: **Project**, **Status** (also **Not done**: the statuses that are not in Jira's Done category), **Type**, **Priority**, **Assignee** (**Me**, **Unassigned**, or a person), **Label**, **Component**, **Open sprints** (needs Jira Software), **Updated** and **Created**. In Assignee, Label and Component, type to see Jira's values. Values of one filter are joined with OR, and the filters with AND. The dialog keeps your filters for each board. The first time, it shows your tickets that are not done.
+  - **The list**: key, summary, type, status, assignee and last change, newest change first, 50 at a time (**Show 50 more**). Its end shows the JQL of the search. A ticket that the board has says **On the board**; when your board filters hide it, **Show** opens the card. Check the tickets that you want. A check stays when you search again.
   - **Lane**: **Same as the Jira status** (the default), or a lane. A card that goes to a lane moves as with a drag: Jira follows by the board's setting, and no lane step starts.
-  - A ticket that the board has but that your filters hide has **Show**: it opens the card.
+  - Enter searches now. A second Enter adds the checked tickets.
 - **Paste on the board**: Ctrl+V (⌘V) when no text box has the focus. The tickets of the links and keys in the copied text go on the board, in the lane of their Jira status.
 - **Drop a link on a lane**: drag a Jira link from the browser or an e-mail onto a lane. The ticket goes to that lane, as with a drag.
+- **New task → Create in Jira** (and **Create in Jira…** of a local task): the new ticket goes on the board.
 
-A card that you added has a link mark. It shows even when the board's filters would hide it, and Autopilot sees it too. It stays on the board until you remove it (⋯ → **Remove from the board**), or until its ticket is done and has not changed for the board's **Updated** days (14 days when the filter has none). When the board's query returns the ticket later, the card is an ordinary card again. A card that you moved to a board that does not show it is an added card too.
+A ticket stays on the board until you remove it (⋯ → **Remove from the board**), or until it is done and has not changed for 14 days. A ticket that an agent works on stays while its run is there. Prompt Factory reads the board's tickets from Jira again every minute. When Jira does not give a ticket (no answer, or no access), the card keeps its last copy.
+
+**Upgrade from 0.12.0 or before:** a board no longer uses a JQL query. After the update, a board keeps only the tickets that you added by hand and the tickets with an agent run. Add the others with **Add from Jira**.
 
 ## Without Jira: local tasks
 
@@ -187,12 +191,12 @@ In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete
 
 ## Boards
 
-The sidebar lists your boards. A board has its own sources (a Jira query, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps your query, lanes and Autopilot on it.
+The sidebar lists your boards. A board has its own sources (the Jira tickets that you add, GitLab merge requests), lanes, stages, agent pipeline, filters and Autopilot. Agents, actions, prompts, Git, GitLab and the look are the same for all boards. Your first board is **Development**: an update keeps its lanes and Autopilot.
 
 - **New board** in the sidebar starts a board from one of these:
   - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
   - **Merge request review**: the merge requests that wait for your review. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself until you set the source to put new cards in Agent review and run its steps.
-  - **Exploratory testing**: no source (add a Jira query, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
+  - **Exploratory testing**: no source (add the tickets to test with Add from Jira, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
   - **Empty board** (the four lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
   - A template and a file show a preview first: the sources, lanes, stages, effects and actions that you get.
 - Settings has 8 pages. **This board** (with a board selector): **Board** (General: name, icon, delete; Sources; Export), **Lanes**, **Stages** and **Autopilot**. **All boards**: **Connections** (Setup, Jira, GitLab, Git), **Agents** (Agents, Prompts), **Actions** and **App** (Appearance, Web access, About, and Debug in debug mode). A page with more parts shows them as tabs at its top. Settings fills the window: its menu takes the place of the sidebar, and **Back to** (or Escape) returns to the board. When you change something, a bar at the bottom shows the number of changes, with **Save** and **Discard**. If you leave with changes, Prompt Factory asks you to save, discard or stay. The page has its own address (`#settings/jira` and so on), so a reload keeps it and the Back button of a browser leaves it.
@@ -209,7 +213,7 @@ The sidebar lists your boards. A board has its own sources (a Jira query, GitLab
 
 **Settings → Board → Sources** says where the cards of a board come from. Prompt Factory reads each source again every minute.
 
-- **Jira query**: the board's JQL. A ticket goes to the lane of its Jira status. A ticket that leaves the query leaves the board, unless an agent works on it.
+- **Jira tickets**: the tickets that you add (see [Choose the tickets of a board](#choose-the-tickets-of-a-board)). A ticket goes to the lane of its Jira status. Here you also choose what a move to another lane does in Jira.
 - **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → Connections → GitLab). A board can have more than one.
   - **Which**: review requested from me, assigned to me, made by me, or "All in these projects" (every open merge request of the projects).
   - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
@@ -280,7 +284,7 @@ A move to another lane changes the board only. The ticket keeps its Jira status,
 This is the same for the agent pipeline: the run log says "Moved to QA on the board only".
 
 Two cases also move the ticket in Jira:
-- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Board → Sources, in the Jira query of the board).
+- **When a card moves to another lane** is set to **Also move the ticket in Jira** (Settings → Board → Sources, in **Jira tickets**).
 - The board's Autopilot is on and not paused: nobody is there to answer the offer.
 
 ### When Jira does not follow
@@ -336,20 +340,18 @@ Settings from v0.1.0 and v0.2.0 (one board) become the first board, **Developmen
 
 ## Filter tickets
 
-The filter bar above the board narrows the tickets. Prompt Factory saves the filter and uses it again the next time.
+The filter bar above the board narrows the cards of the board. The filters work only on the cards that are on the board: they do not search Jira, and Jira does not load again (to find tickets in Jira, use [Add from Jira](#choose-the-tickets-of-a-board)). They change only the view: Autopilot does not use them. Prompt Factory saves the filter and uses it again the next time.
 
 | Filter | Where it applies |
 |---|---|
-| **Updated** (7, 30, 90 days, 6 months) | In Jira: adds `updated >= -Nd` to the board query, so old tickets do not load |
-| **Created** (7, 30, 90 days, 6 months) | In Jira: adds `created >= -Nd` to the board query. On the board: local tasks by the day you made them, and GitLab cards by the day their merge request opened. It works with no Jira too |
-| **Open sprints** | In Jira: adds `sprint in openSprints()`. Needs Jira Software |
-| **Status, Type, Priority, Label, Component** | On the board, from the values of the loaded tickets |
+| **Status, Type, Priority, Assignee, Label, Component** | The values of the board's cards |
 | **Merge request** (Open, Draft, Merged, Merged but not Done in Jira, Closed, No merge request, Not checked yet) | On the board, from the merge request that Prompt Factory found for each ticket |
 | **Repository, Author, Pipeline** (Passed, Failed, Running, No pipeline, and GitLab's other states) | On the board, from the card's merge request: a GitLab card's own, or the one Prompt Factory found for a ticket. A card with no merge request does not match. The chips show only when some card has a merge request |
+| **Updated**, **Created** (7, 30, 90 days, 6 months) | When the ticket last changed, or was made. A local task: the day you made it. A GitLab card: its merge request |
 
 The **Merge request** filter finds the work that Jira does not show correctly. **Merged, not Done in Jira** shows the tickets whose merge request is merged but whose Jira status is not in the Done category: move them to Done. **No merge request** shows the tickets with no open, draft or merged merge request. Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or else it asks GitLab: first for the merge requests of the run's branch, then for the ticket key in the title and the description (at most every 3 minutes for a ticket with an agent run, else every 10 minutes). **Not checked yet** shows the tickets that Prompt Factory did not search for yet, or all of them when GitLab is not connected. A merge request that GitLab search cannot find (another GitLab, or GitHub) shows as **No merge request**.
 
-A ticket with an agent run always stays loaded, so **Needs you** still shows it. A card that you added by hand (see [Add a Jira ticket by hand](#add-a-jira-ticket-by-hand)) shows even when the filters would hide it. To change the base query, edit the JQL in Settings → Board → Sources.
+A ticket with an agent run always stays loaded, so **Needs you** still shows it.
 
 The end of the filter bar shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the filter bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
 

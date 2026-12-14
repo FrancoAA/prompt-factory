@@ -698,23 +698,23 @@ pub struct GitLabConfig {
     pub url: String,
 }
 
-/// Board filter. `updated_days`, `created_days` and `sprint` go into the JQL; the other
-/// fields filter the loaded tickets. Empty lists mean "all".
+/// Board filter. It changes only the view: it works on the board's cards, and
+/// Autopilot does not use it. Empty lists mean "all".
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BoardFilter {
     /// Show only tickets updated in the last N days. 0 = all.
     pub updated_days: u32,
-    /// Show only tickets created in the last N days. 0 = all. Jira tickets in
-    /// the JQL; cards made here (a GitLab card: its merge request) on the board.
+    /// Show only tickets created in the last N days. 0 = all. A GitLab card:
+    /// when its merge request was opened.
     pub created_days: u32,
-    /// Show only tickets in open sprints.
-    pub sprint: bool,
     pub statuses: Vec<String>,
     pub types: Vec<String>,
     pub priorities: Vec<String>,
     pub labels: Vec<String>,
     pub components: Vec<String>,
+    /// Assignee display names. "" is a ticket with no assignee.
+    pub assignees: Vec<String>,
     /// The merge request kinds to show: none | open | draft | merged | closed |
     /// unknown (not checked yet) | mergedNotDone (merged, but the ticket is
     /// not in a Jira Done status).
@@ -738,8 +738,6 @@ pub struct Config {
     pub actions: Vec<CustomAction>,
     // Settings from before boards: the one board's settings. Read once to make
     // the first board, never written.
-    #[serde(rename = "jql", skip_serializing)]
-    pub old_jql: Option<String>,
     #[serde(rename = "lanes", skip_serializing)]
     pub old_lanes: Option<Vec<Lane>>,
     #[serde(rename = "automation", skip_serializing)]
@@ -782,9 +780,6 @@ pub struct Board {
     pub name: String,
     /// The name of a UI icon, for example `kanban`.
     pub icon: String,
-    /// JQL for the board's Jira tickets. `currentUser()` is the token owner.
-    /// Empty: no Jira tickets, only the cards written in Prompt Factory.
-    pub jql: String,
     /// The lanes, in screen order.
     pub lanes: Vec<Lane>,
     /// The agent pipeline: the lane after each agent step.
@@ -812,7 +807,6 @@ impl Default for Board {
             id: FIRST_BOARD.into(),
             name: "Development".into(),
             icon: "kanban".into(),
-            jql: default_jql(),
             lanes: default_lanes(),
             automation: Automation::default(),
             filter: BoardFilter::default(),
@@ -1033,7 +1027,6 @@ impl Board {
         if self.autopilot.old_rules.take().is_some() && self.autopilot.pick_up && !self.board_only(&self.autopilot.from_lane) {
             self.autopilot.from_lane = self.add_up_next();
         }
-        self.jql = self.jql.trim().to_string();
         self.name = self.name.trim().to_string();
         if self.name.is_empty() {
             self.name = "Board".into();
@@ -1246,7 +1239,6 @@ impl Default for Config {
             jira: JiraConfig::default(),
             boards: vec![Board::default()],
             actions: vec![],
-            old_jql: None,
             old_lanes: None,
             old_automation: None,
             old_filter: None,
@@ -1264,10 +1256,6 @@ impl Default for Config {
             setup: SetupSettings::default(),
         }
     }
-}
-
-pub fn default_jql() -> String {
-    "assignee = currentUser() AND (statusCategory != Done OR updated >= -14d) ORDER BY priority DESC, updated DESC".into()
 }
 
 /// `handoff` in the OS config folder. Debug mode uses the same folders.
@@ -1301,8 +1289,7 @@ impl Config {
 
     /// A config from before boards: its settings become the first board.
     pub fn migrate(&mut self) {
-        let (jql, lanes, automation, filter, autopilot) = (
-            self.old_jql.take(),
+        let (lanes, automation, filter, autopilot) = (
             self.old_lanes.take(),
             self.old_automation.take(),
             self.old_filter.take(),
@@ -1312,7 +1299,6 @@ impl Config {
             return;
         }
         let mut b = Board {
-            jql: jql.filter(|j| !j.trim().is_empty()).unwrap_or_else(default_jql),
             automation: automation.unwrap_or_default(),
             filter: filter.unwrap_or_default(),
             autopilot: autopilot.unwrap_or_default(),
@@ -1711,23 +1697,23 @@ mod tests {
     fn one_board_becomes_boards() {
         // A config from before boards: its settings become the Development board.
         let v = r#"{"jql":"project = ABC","lanes":[{"id":"todo"},{"id":"lane-9","name":"Blocked"},{"id":"inProgress","actions":[{"action":"startAgent"}]},{"id":"qa"},{"id":"done"}],
-            "automation":{"maxRounds":4},"filter":{"sprint":true},"autopilot":{"pickUp":true,"maxAgents":2}}"#;
+            "automation":{"maxRounds":4},"filter":{"updatedDays":30},"autopilot":{"pickUp":true,"maxAgents":2}}"#;
         let mut cfg: Config = serde_json::from_str(v).unwrap();
         cfg.migrate();
         cfg.normalize();
         assert_eq!(cfg.boards.len(), 1);
         let b = &cfg.boards[0];
-        assert_eq!((b.id.as_str(), b.name.as_str(), b.jql.as_str()), (FIRST_BOARD, "Development", "project = ABC"));
+        assert_eq!((b.id.as_str(), b.name.as_str()), (FIRST_BOARD, "Development"));
         assert!(b.lane("lane-9").is_some());
         assert_eq!(b.automation.max_rounds, 4);
-        assert!(b.filter.sprint && b.autopilot.pick_up);
+        assert!(b.filter.updated_days == 30 && b.autopilot.pick_up);
         assert_eq!(b.autopilot.max_agents, 2);
         let out = serde_json::to_string(&cfg).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         for old in ["jql", "lanes", "automation", "filter", "autopilot"] {
             assert!(v.get(old).is_none(), "{old} is written again");
         }
-        assert_eq!(v["boards"][0]["jql"], "project = ABC");
+        assert!(v["boards"][0].get("jql").is_none(), "boards have no query");
         // Read again: the same boards, and the old fields do not come back.
         let mut again: Config = serde_json::from_str(&out).unwrap();
         again.migrate();

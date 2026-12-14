@@ -4,7 +4,6 @@
   "board": {
     "name": "Exploratory testing",
     "icon": "compass",
-    "jql": "",
     "sources": [],
     "lanes": [
       { "id": "todo", "name": "To test", "statuses": [], "dropStatus": "", "label": "", "actions": [] },

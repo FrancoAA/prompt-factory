@@ -153,7 +153,7 @@ const boards = () => snap?.config?.boards || [];
 /** The board this viewer looks at (each window and browser has its own). */
 function curBoard() {
   const list = boards();
-  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", jql: "", lanes: DEFAULT_LANES, automation: {}, filter: {}, autopilot: {} };
+  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", lanes: DEFAULT_LANES, automation: {}, filter: {}, autopilot: {} };
 }
 const boardById = (id) => boards().find((b) => b.id === id) || null;
 /** Opens a board. The open ticket panel closes when its ticket is not on that board. */
@@ -329,7 +329,6 @@ const ui = {
   settingsOpen: false, // the Settings page covers the window (openSettings)
   harnesses: null,
   filterOpen: null, // name of the open filter menu
-  filterLoading: false, // Jira reloads after an Updated, Created or Open sprints change
   composerOpen: null, // ticket key whose quiet "Message the agent" row is open
   /** The Thread tab's reads, by thread id: { data, at, error, loading, seen }. */
   threadData: {},
@@ -1476,16 +1475,13 @@ $("#banner").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------ filter bar
 
-// `jira`: the filter changes the Jira query, so the board loads again. `local`: it also works with no Jira.
+// The board filters work on the board's cards only. They change the view: Jira does not load again, and Autopilot does not use them.
 const DAYS = [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]];
 const FILTERS = [
-  { id: "updatedDays", jira: true, label: "Updated", icon: "calendar", single: DAYS },
-  // Jira tickets in the query; cards made here (a GitLab card: its merge request) on the board.
-  { id: "createdDays", jira: true, local: true, label: "Created", icon: "calendarPlus", single: DAYS, title: "Changes the Jira query, so the board loads again. GitLab cards: when the merge request was opened" },
-  { id: "sprint", jira: true, label: "Open sprints", icon: "sprint", toggle: true, title: "Load only tickets in an open sprint (Jira query)" },
   { id: "statuses", label: "Status", icon: "circleHalf", values: (t) => [t.status] },
   { id: "types", label: "Type", icon: "bookmark", values: (t) => [t.issueType] },
   { id: "priorities", label: "Priority", icon: "chevronsUp", values: (t) => [t.priority] },
+  { id: "assignees", label: "Assignee", icon: "user", values: (t) => [t.assignee || "Unassigned"] },
   { id: "labels", label: "Label", icon: "tag", values: (t) => t.labels, optional: true },
   { id: "components", label: "Component", icon: "box", values: (t) => t.components || [], optional: true },
   { id: "mrs", label: "Merge request", icon: "gitMerge", values: (t) => mrKinds(t), fixed: true },
@@ -1493,6 +1489,9 @@ const FILTERS = [
   { id: "repos", label: "Repository", icon: "repo", values: (t) => [ticketMr(t.key)?.projectPath || (isMrCard(t) ? t.projectName : "")], optional: true },
   { id: "authors", label: "Author", icon: "user", values: (t) => [ticketMr(t.key)?.author || (isMrCard(t) ? t.reporter : "")], optional: true },
   { id: "pipelines", label: "Pipeline", icon: "play", values: (t) => [pipelineKind(ticketMr(t.key))], optional: true },
+  // A GitLab card: when its merge request changed or was opened.
+  { id: "updatedDays", label: "Updated", icon: "calendar", single: DAYS },
+  { id: "createdDays", label: "Created", icon: "calendarPlus", single: DAYS },
 ];
 const FILTER_BY_ID = Object.fromEntries(FILTERS.map((d) => [d.id, d]));
 /** The pipeline filter's value of a merge request: Passed, Failed, Running, No pipeline, or GitLab's state. */
@@ -1551,23 +1550,17 @@ function renderFilters() {
   const bar = $("#filterbar");
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
   const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
-  // With no Jira, the filters of the Jira query do nothing (Created also checks the cards made here).
-  const defs = snap.connected ? FILTERS : FILTERS.filter((d) => !d.jira || d.local);
-  const chips = defs.map((def, i) => {
-    const open = ui.filterOpen === def.id;
-    // A thin rule between the Jira query filters and the board filters.
-    const div = i > 0 && defs[i - 1].jira && !def.jira ? `<span class="fb-div" aria-hidden="true"></span>` : "";
-    return div + chipHtml(def, f, open);
-  }).join("");
+  const chips = FILTERS.map((def) => chipHtml(def, f, ui.filterOpen === def.id)).join("");
   const n = filterCount(f) + (ui.search ? 1 : 0);
-  const label = ui.filterLoading ? `<span class="fb-label">${spinner()}Loading from Jira…</span>` : `<span class="fb-label">${ic("filter")}<span class="fb-text">Filter</span></span>`;
+  const label = `<span class="fb-label">${ic("filter")}<span class="fb-text">Filter</span></span>`;
   // Jira sync: the time of the last load, and the button that loads again. T3 Code
   // and sync problems show in the banner over the board.
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
   const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
-  const add = `<button class="btn primary xs fb-new" data-new-task title="New task (N)">${ic("plus")}<span class="fb-text">New task</span></button>`;
-  const addJira = snap.connected ? `<button class="btn outline xs fb-add" data-add-jira title="Add from Jira (A)">${ic("link")}<span class="fb-text">Add from Jira</span></button>` : "";
-  setHtml(bar, `${add}${addJira}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
+  // With Jira, Add from Jira is the main button: the board shows the tickets that the user adds.
+  const add = `<button class="btn ${snap.connected ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(snap.connected ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
+  const addJira = snap.connected ? `<button class="btn primary xs fb-new" data-add-jira title="Add from Jira (A)">${ic("plus")}<span class="fb-text">Add from Jira</span></button>` : "";
+  setHtml(bar, `${addJira}${add}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
   const menu = ui.filterOpen && bar.querySelector(".fmenu");
   placeFilterMenu(menu);
   if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
@@ -1599,10 +1592,6 @@ window.addEventListener("resize", () => {
 });
 
 function chipHtml(def, f, open) {
-    const jiraTip = def.jira ? ` title="${esc(def.title || "Changes the Jira query, so the board loads again")}"` : "";
-    if (def.toggle) {
-      return `<button class="chip ${f[def.id] ? "on" : ""}" data-filter="${def.id}" aria-pressed="${f[def.id]}" title="${esc(def.title)}">${ic(def.icon)}${esc(def.label)}</button>`;
-    }
     let active = false;
     let text = def.label;
     let menu = "";
@@ -1636,31 +1625,28 @@ function chipHtml(def, f, open) {
             })
             .join("") + (active ? `<div class="sep"></div><button data-opt-clear="1"><span class="box"></span><span class="lbl">Clear ${esc(def.label.toLowerCase())}</span></button>` : "");
     }
-    return `<div class="chip-wrap"><button class="chip ${active ? "on" : ""}" data-filter="${def.id}" aria-haspopup="menu" aria-expanded="${open}"${jiraTip}>${ic(def.icon)}<span class="tx">${esc(text)}</span>${ic("chevronDown", "chev")}</button>${
+    return `<div class="chip-wrap"><button class="chip ${active ? "on" : ""}" data-filter="${def.id}" aria-haspopup="menu" aria-expanded="${open}">${ic(def.icon)}<span class="tx">${esc(text)}</span>${ic("chevronDown", "chev")}</button>${
       open ? `<div class="menu fmenu" role="menu" aria-label="${esc(def.label)}" data-for="${def.id}">${menu || '<div class="fempty">No values on this board.</div>'}</div>` : ""
     }</div>`;
 }
 
+/** Saves the board filter. It changes only the view: Jira does not load again. */
 async function applyFilter(f) {
   const prev = boardFilter();
   ui.keep.clear();
   const b = curBoard();
   b.filter = f;
-  // Updated, Created and Open sprints change the Jira query: show that the board loads.
-  ui.filterLoading = snap.connected && (prev.updatedDays !== f.updatedDays || prev.createdDays !== f.createdDays || prev.sprint !== f.sprint);
   render();
   try {
     applySnapshot(await invoke("set_filter", { filter: f }));
   } catch (err) {
     b.filter = prev;
     toast("Could not apply the filter", err, "error");
-  } finally {
-    ui.filterLoading = false;
     render();
   }
 }
-const LIST_FILTERS = ["statuses", "types", "priorities", "labels", "components", "mrs", "repos", "authors", "pipelines"];
-const NO_FILTER = { updatedDays: 0, createdDays: 0, sprint: false, ...Object.fromEntries(LIST_FILTERS.map((k) => [k, []])) };
+const LIST_FILTERS = ["statuses", "types", "priorities", "assignees", "labels", "components", "mrs", "repos", "authors", "pipelines"];
+const NO_FILTER = { updatedDays: 0, createdDays: 0, ...Object.fromEntries(LIST_FILTERS.map((k) => [k, []])) };
 /** Clear all: the filters and the search. */
 function clearAll() {
   ui.filterOpen = null;
@@ -1694,7 +1680,6 @@ $("#filterbar").addEventListener("click", (e) => {
   const chip = e.target.closest("[data-filter]");
   if (!chip) return;
   const def = FILTERS.find((d) => d.id === chip.dataset.filter);
-  if (def.toggle) return applyFilter({ ...f, [def.id]: !f[def.id] });
   ui.filterOpen = ui.filterOpen === def.id ? null : def.id;
   renderFilters();
 });
@@ -1865,31 +1850,29 @@ window.addEventListener("resize", syncDock);
 
 // ------------------------------------------------------------ board
 
-/** The board filter: `updatedDays`, `createdDays` and `sprint` apply in Jira, the lists here. */
+/** The board filter. It works on the board's cards only. */
 function boardFilter() {
   const f = curBoard().filter || {};
   return {
     updatedDays: f.updatedDays || 0,
     createdDays: f.createdDays || 0,
-    sprint: !!f.sprint,
     ...Object.fromEntries(LIST_FILTERS.map((k) => [k, f[k] || []])),
   };
 }
 function filterCount(f = boardFilter()) {
-  return (f.updatedDays ? 1 : 0) + (f.createdDays ? 1 : 0) + (f.sprint ? 1 : 0) + LIST_FILTERS.filter((k) => f[k].length).length;
+  return (f.updatedDays ? 1 : 0) + (f.createdDays ? 1 : 0) + LIST_FILTERS.filter((k) => f[k].length).length;
 }
-/** Created in the last `days` days. Jira tickets are already in the query; this checks the cards made here. */
-const createdIn = (t, days) => !days || !t.created || !(timeOf(t.created) < Date.now() - days * 864e5);
+/** The time `ts` is in the last `days` days (no time: yes). */
+const within = (ts, days) => !days || !ts || !(timeOf(ts) < Date.now() - days * 864e5);
 function passesFilter(t, f) {
-  return createdIn(t, f.createdDays) && LIST_FILTERS.every((k) => !f[k].length || FILTER_BY_ID[k].values(t).some((v) => f[k].includes(v)));
+  return within(t.created, f.createdDays) && within(t.updated, f.updatedDays) && LIST_FILTERS.every((k) => !f[k].length || FILTER_BY_ID[k].values(t).some((v) => f[k].includes(v)));
 }
 function visibleTickets() {
   const f = boardFilter();
   return boardTickets().filter((t) => {
     if (ui.project !== "all" && t.projectKey !== ui.project) return false;
     if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
-    // A card that the user added shows even when the filters would hide it.
-    return passesFilter(t, f) || ui.keep.has(t.key) || t.added;
+    return passesFilter(t, f) || ui.keep.has(t.key);
   });
 }
 
@@ -1916,6 +1899,15 @@ function renderBoard() {
     setHtml(board, `<div class="board-empty">${ic(ui.search ? "search" : "filter")}<b>${what}</b><span>${boardTickets().length} tickets are loaded.</span><button class="btn outline sm" data-filter-clear-board="1">${btn}</button></div>`);
     return;
   }
+  // No card yet: the board shows the tickets that the user adds.
+  if (!boardTickets().length && snap.connected && snap.lastSync) {
+    board.classList.add("is-empty");
+    setHtml(
+      board,
+      `<div class="board-empty">${ic("kanban")}<b>This board has no tickets yet</b><span>Add the Jira tickets that you want to work on.</span><div class="board-empty-acts"><button class="btn primary sm" data-add-jira>${ic("plus")}Add from Jira</button><button class="btn outline sm" data-new-task>${ic("pencil")}New task</button></div></div>`
+    );
+    return;
+  }
   board.classList.remove("is-empty");
   const all = lanes();
   board.style.setProperty("--lanes", String(all.length));
@@ -1931,8 +1923,6 @@ function renderBoard() {
       const [icon, text] =
         c.id === lanes()[0]?.id && !boardTickets().length && !snap.connected
           ? ["plus", "No tasks yet. Click New task, or press N."]
-          : c.id === all[0]?.id && !boardTickets().length
-          ? ["search", "No tickets match the board query"]
           : apLane
             ? ["pilot", "Nothing waits for Autopilot"]
             : hasStep(c, "startAgent")
@@ -2041,9 +2031,7 @@ function cardHtml(t) {
     <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
       isMrCard(t)
         ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
-        : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}${
-            t.added ? `<span class="card-added" title="Added by you. It stays on the board.">${ic("link")}</span>` : ""
-          }`
+        : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
       apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
     }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}</div>
@@ -2079,8 +2067,7 @@ function cardThreadHtml(t) {
 
 /**
  * Why Autopilot does not start a card of its lane now ("" when it does, or
- * the card is not in the lane): the board filters hide it, it had a run, a
- * start failed, Autopilot is paused, outside the working hours, the budget
+ * the card is not in the lane): it had a run, a start failed, Autopilot is paused, outside the working hours, the budget
  * is used, the agent limit.
  */
 function apWhy(t) {
@@ -2271,6 +2258,8 @@ function agentRowHtml(r, look, l2) {
 
 $("#board").addEventListener("click", (e) => {
   if (e.target.closest("[data-filter-clear-board]")) return clearAll();
+  if (e.target.closest("[data-add-jira]")) return openAddDialog();
+  if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
   const tog = e.target.closest("[data-lane-menu]");
   if (tog) {
@@ -4923,7 +4912,7 @@ function sourceLine(s) {
 function boardPreviewHtml(imp) {
   const b = imp.board;
   const stageName = (a) => b.stages.find((s) => `stage:${s.id}` === a)?.name;
-  const srcs = [b.jql ? `Jira: <code>${esc(clip(b.jql, 90))}</code>` : "", ...(b.sources || []).map((s) => `GitLab: ${esc(sourceLine(s))}`)].filter(Boolean);
+  const srcs = (b.sources || []).map((s) => `GitLab: ${esc(sourceLine(s))}`);
   const lanes = b.lanes
     .map((l) => {
       const steps = l.actions.map((s) => stageName(s.action)).filter(Boolean);
@@ -5096,7 +5085,6 @@ function openNewBoard() {
         id: "",
         name,
         icon: "box",
-        jql: "",
         lanes: DEFAULT_LANES.map((l) => ({ ...structuredClone(l), actions: [] })),
         automation: { afterAgent: TO_NEXT, afterPass: TO_NEXT, afterFail: TO_AGENT, maxRounds: 2, reviewFindings: true },
       };
@@ -5115,8 +5103,7 @@ function openNewBoard() {
         setBoard(made.id);
         if (ui.view === "stats") closeStats();
         else render();
-        const src = made.jql || (made.sources || []).length;
-        toast(`${made.name} is ready`, src ? "Its cards load now." : "Add a source in Settings → Board → Sources, or make local tasks.", "good");
+        toast(`${made.name} is ready`, (made.sources || []).length ? "Its cards load now." : snap.connected ? "Add tickets with Add from Jira, or make local tasks." : "Make local tasks, or connect Jira.", "good");
       }
     } catch (err) {
       st.busy = false;
@@ -5643,7 +5630,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       main.innerHTML = `
       <div><h3>Connection</h3><p class="d">Signed in as <b>${esc(snap.me?.displayName || "?")}</b> on <span class="mono">${esc(cfg.jira.site)}</span> (${snap.cloud ? "Jira Cloud" : "Data Center"}).</p>
         <button class="btn outline sm" id="s-disconnect">Disconnect and change token</button>
-        <p class="help">Each board has its own Jira query. Change it in Settings → Board → Sources.</p></div>${local}`;
+        <p class="help">Each board shows the Jira tickets that you add to it with Add from Jira.</p></div>${local}`;
       $("#s-disconnect", main).onclick = async () => {
         if (!(await confirmDialog({ title: "Disconnect from Jira?", text: "The saved token is deleted. Runs and local tasks stay.", ok: "Disconnect", danger: true }))) return;
         closeSettings(true);
@@ -6017,7 +6004,6 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     main.innerHTML = `<div><h3>Export</h3><p class="d">Save ${esc(bd.name)} as a board file. Someone imports it with <b>New board → From a file</b>, and gets the same flow on their own board.</p></div>
       <div class="exp-box">
         <div class="exp-col"><b>${ic("check")}In the file</b><ul>
-          ${bd.jql ? "<li>The Jira query</li>" : ""}
           ${(bd.sources || []).length ? `<li>${plural(bd.sources.length, "GitLab source")}</li>` : ""}
           <li>${plural(bd.lanes.length, "lane")} with their steps, and the agent pipeline</li>
           ${(bd.stages || []).length ? `<li>${plural(bd.stages.length, "stage")} with prompts, outcomes and result fields</li>` : ""}
@@ -6076,8 +6062,8 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   }
 
   /**
-   * Settings → Board: the name, the icon and the Jira query of the edited
-   * board, and the button that deletes it. Save keeps the changes.
+   * Settings → Board: the name and the icon of the edited board, and the
+   * button that deletes it. Save keeps the changes.
    */
   function showBoardInfo() {
     const n = (snap.tickets || []).filter((t) => t.board === bd.id).length;
@@ -6131,10 +6117,9 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
   }
   /**
    * Settings → Board → Sources: where the cards of the edited board come from. The
-   * Jira query, and GitLab sources that make a card for each open merge
-   * request they find. Local tasks are always there.
+   * Jira tickets that the user adds, and GitLab sources that make a card for
+   * each open merge request they find. Local tasks are always there.
    */
-  let jiraShown = false;
   function showSources() {
     bd.sources ||= [];
     const lanes = bd.lanes || [];
@@ -6148,7 +6133,6 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       return `<span class="badge outline">${x.count} now</span>`;
     };
     const jiraNow = (snap.tickets || []).filter((t) => t.board === bd.id && !t.local).length;
-    const showJira = jiraShown || !!bd.jql;
     const WHO = { reviewer: "Review requested from me", assignee: "Assigned to me", author: "Made by me", anyone: "All in these projects" };
     const gitlabRow = (src, i) => {
       const x = st(src);
@@ -6169,11 +6153,10 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     main.innerHTML = `
       <div><h3>Sources</h3><p class="d">Where the cards of this board come from. They load again every minute.</p></div>
       ${
-        showJira
+        snap.connected
           ? `<div class="src-row">
-        <div class="src-h">${ic("ticket")}<b>Jira query</b><span class="spacer"></span><span class="badge outline">${snap.connected ? `${jiraNow} now` : "Jira is not connected"}</span><button type="button" class="btn ghost-muted icon-sm" id="s-jql-del" aria-label="Remove the Jira query" title="Remove the Jira query">${ic("trash")}</button></div>
-        <label class="field"><span class="field-l">JQL</span><textarea class="input mono" id="s-jql" rows="3" spellcheck="false" placeholder="assignee = currentUser() AND statusCategory != Done">${esc(bd.jql)}</textarea></label>
-        <p class="help"><code>currentUser()</code> is the owner of the token.</p>
+        <div class="src-h">${ic("ticket")}<b>Jira tickets</b><span class="spacer"></span><span class="badge outline">${jiraNow} now</span></div>
+        <p class="help">The tickets that you add with Add from Jira.</p>
         <label class="field"><span class="field-l">When a card moves to another lane</span><select class="input" id="s-jmoves" style="max-width:420px">${optionsHtml(
           [
             ["ask", "Move it on the board only, and offer the Jira move"],
@@ -6192,16 +6175,11 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       }
       <div class="src-row src-add"><div class="src-h">${ic("plus")}<b>Add a source</b></div>
         <div class="src-adds">
-          ${showJira ? "" : `<button type="button" class="btn outline sm" data-src-add="jira">${ic("ticket")}Jira query</button>`}
           <button type="button" class="btn outline sm" data-src-add="gitlab">${ic("gitMerge")}GitLab merge requests</button>
         </div>
         <p class="help">One card for each merge request. With "Run the steps", a stage of the lane can review each one.</p></div>`;
     const list = (v) => v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
     main.oninput = main.onchange = (e) => {
-      if (e.target.id === "s-jql") {
-        bd.jql = e.target.value;
-        return;
-      }
       if (e.target.id === "s-jmoves") {
         bd.jiraMoves = e.target.value;
         touched = true;
@@ -6220,23 +6198,13 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       const add = e.target.closest("[data-src-add]");
       if (add) {
         touched = true;
-        if (add.dataset.srcAdd === "jira") jiraShown = true;
-        else
-          bd.sources.push({ id: `gitlab-${Date.now().toString(36)}`, who: "reviewer", projects: [], labels: [], drafts: false, lane: lanes[0]?.id || "", runSteps: false, doneLane: doneLaneOf(bd) });
+        bd.sources.push({ id: `gitlab-${Date.now().toString(36)}`, who: "reviewer", projects: [], labels: [], drafts: false, lane: lanes[0]?.id || "", runSteps: false, doneLane: doneLaneOf(bd) });
         showSources();
-        if (add.dataset.srcAdd === "jira") $("#s-jql", main)?.focus();
         return;
       }
       const del = e.target.closest("[data-src-del]");
       if (del) {
         bd.sources.splice(Number(del.dataset.srcDel), 1);
-        touched = true;
-        showSources();
-        return;
-      }
-      if (e.target.closest("#s-jql-del")) {
-        bd.jql = "";
-        jiraShown = false;
         touched = true;
         showSources();
         return;

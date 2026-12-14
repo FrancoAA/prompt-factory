@@ -176,7 +176,7 @@ commands! {
     async fn save_settings(&sh, config: Config) -> Snapshot {
         let mut config = config;
         config.appearance = config.appearance.clean();
-        let jql_changed;
+        let boards_changed;
         let sources_changed;
         let autopilot_changed;
         let first;
@@ -184,8 +184,8 @@ commands! {
         {
             let mut cur = sh.config.lock().unwrap();
             old_lanes = cur.boards.iter().map(|b| (b.id.clone(), b.lanes.iter().map(|l| l.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
-            // A new board, a board that is gone, or a changed JQL: read Jira again.
-            jql_changed = boards_differ(&cur, &config, |b| b.jql.trim().to_string());
+            // A new board or a board that is gone: read Jira again.
+            boards_changed = boards_differ(&cur, &config, |_| ());
             sources_changed = boards_differ(&cur, &config, |b| b.sources.clone());
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
@@ -230,10 +230,10 @@ commands! {
             let sh2 = sh.inner().clone();
             tauri::async_runtime::spawn(async move { sources::sync(&sh2).await });
         }
-        // The settings are saved now. A sync that fails (Jira cannot be reached,
-        // a JQL that Jira refuses) shows as "Jira sync failed" on the board; it
-        // does not make the save look failed, which made a second click save twice.
-        if jql_changed && sh.jira.lock().unwrap().is_some() {
+        // The settings are saved now. A sync that fails (Jira cannot be reached)
+        // shows as "Jira sync failed" on the board; it does not make the save
+        // look failed, which made a second click save twice.
+        if boards_changed && sh.jira.lock().unwrap().is_some() {
             let _ = engine::sync(&sh).await;
         }
         if autopilot_changed {
@@ -289,9 +289,19 @@ commands! {
     }
 
     /// The Add from Jira dialog: the tickets of the keys and links in the
-    /// text, else a Jira search of its words.
-    async fn jira_lookup(&sh, board: String, text: String) -> adding::Lookup {
-        adding::lookup(&sh, &board, &text).await.map_err(|e| err(format!("{e:#}")))
+    /// text, else a Jira search of its words and filters.
+    async fn jira_find(&sh, board: String, query: adding::Query, limit: usize) -> adding::Lookup {
+        adding::find(&sh, &board, &query, limit).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// The values of the Add from Jira dialog's filter menus.
+    async fn jira_filter_options(&sh) -> adding::Options {
+        adding::options(&sh).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// Jira's values for the dialog's Assignee, Label and Component filters.
+    async fn jira_suggest(&sh, field: String, text: String) -> Vec<adding::Choice> {
+        adding::suggest(&sh, &field, &text).await.map_err(|e| err(format!("{e:#}")))
     }
 
     /// Puts the Jira tickets of the keys and links in the text on the board,
