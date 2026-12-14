@@ -106,6 +106,7 @@ pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
         labels: t.labels.clone(),
         components: vec![],
         reporter: t.mr.as_ref().map(|m| m.author.clone()).unwrap_or_default(),
+        assignee: String::new(),
         created: t.created.clone(),
         updated: t.updated.clone(),
         url: t.mr.as_ref().map(|m| m.web_url.clone()).unwrap_or_default(),

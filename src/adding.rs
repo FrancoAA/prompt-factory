@@ -1,19 +1,58 @@
-//! Jira tickets that the user puts on a board by hand: from links or keys
-//! (typed, pasted or dropped on a lane) or from a Jira text search. The
-//! board's query and filters do not apply to these cards: they stay on the
-//! board (see `Shared::add_to_board`) until the user removes them, or until
-//! the ticket is done and old.
+//! The Jira tickets of a board: the user picks them. The Add from Jira
+//! dialog finds them (links or keys, or a Jira search with filters), and a
+//! paste or a link dropped on a lane adds them too. A ticket stays on the
+//! board (see `Shared::add_to_board`) until the user removes it, or until it
+//! is done and old (see `engine::sync`).
 
 use crate::engine::{self, S};
-use crate::jira::{Jira, Ticket};
+use crate::jira::{Jira, JiraProject, StatusInfo, Ticket};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The most keys that one text adds.
 const MAX_KEYS: usize = 50;
-/// The most tickets that a text search shows.
-const MAX_FOUND: usize = 20;
+/// The most tickets that one search shows ("Show 50 more" asks for more).
+const MAX_FOUND: usize = 500;
+
+/// The dialog's search: words, and the Jira filters. Empty lists mean "all".
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Query {
+    pub text: String,
+    /// Project keys.
+    pub projects: Vec<String>,
+    pub statuses: Vec<String>,
+    /// Also the tickets whose status is not in the Done category.
+    pub not_done: bool,
+    pub types: Vec<String>,
+    pub priorities: Vec<String>,
+    /// Jira values: `currentUser()`, `EMPTY` (nobody), or a user from `suggest`.
+    pub assignees: Vec<String>,
+    pub labels: Vec<String>,
+    pub components: Vec<String>,
+    /// Only tickets in an open sprint.
+    pub sprint: bool,
+    pub updated_days: u32,
+    pub created_days: u32,
+}
+
+/// The values of the dialog's filter menus.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    pub projects: Vec<JiraProject>,
+    pub statuses: Vec<StatusInfo>,
+    pub types: Vec<String>,
+    pub priorities: Vec<String>,
+}
+
+/// A value that Jira suggests for a filter: `value` goes into the JQL.
+#[derive(Debug, Serialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
 
 /// One ticket that Jira gave for the Add from Jira dialog.
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +63,9 @@ pub struct Found {
     pub status: String,
     pub status_category: String,
     pub issue_type: String,
+    pub priority: String,
+    pub assignee: String,
+    pub updated: String,
     /// The board has the ticket already.
     pub on_board: bool,
 }
@@ -36,6 +78,10 @@ pub struct Lookup {
     pub tickets: Vec<Found>,
     /// Keys that Jira did not give (no such ticket, or no access).
     pub missing: Vec<String>,
+    /// A search: Jira has more tickets than these.
+    pub more: bool,
+    /// A search: its JQL. Empty when there is nothing to search for.
+    pub jql: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -93,12 +139,69 @@ fn only_keys(text: &str) -> bool {
     parts.peek().is_some() && parts.all(|p| !keys_in(p).is_empty())
 }
 
-/// The JQL of a word search, newest first. None for fewer than 2 letters.
-fn words_jql(text: &str) -> Option<String> {
+/// A JQL string: `"…"` with `"` and `\` escaped.
+fn quoted(v: &str) -> String {
+    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `field in ("a", "b")`. None for an empty list.
+fn any_of(field: &str, values: &[String]) -> Option<String> {
+    let v: Vec<String> = values.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).map(quoted).collect();
+    (!v.is_empty()).then(|| format!("{field} in ({})", v.join(", ")))
+}
+
+/// The JQL of the dialog's search, newest change first. Empty when the
+/// search has no words (2 or more letters) and no filter.
+pub fn query_jql(q: &Query) -> String {
+    let mut parts: Vec<String> = Vec::new();
     // Only letters and digits: Jira's text search reads the other characters as operators.
-    let clean: String = text.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let clean: String = q.text.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     let words = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    (words.chars().count() >= 2).then(|| format!("text ~ \"{words}\" ORDER BY updated DESC"))
+    if words.chars().count() >= 2 {
+        parts.push(format!("text ~ {}", quoted(&words)));
+    }
+    parts.extend(any_of("project", &q.projects));
+    let mut status: Vec<String> = any_of("status", &q.statuses).into_iter().collect();
+    if q.not_done {
+        status.push("statusCategory != Done".into());
+    }
+    if status.len() > 1 {
+        parts.push(format!("({})", status.join(" OR ")));
+    } else {
+        parts.extend(status);
+    }
+    parts.extend(any_of("issuetype", &q.types));
+    parts.extend(any_of("priority", &q.priorities));
+    let who: Vec<String> = q
+        .assignees
+        .iter()
+        .filter(|a| !a.trim().is_empty())
+        .map(|a| match a.as_str() {
+            "currentUser()" => "assignee = currentUser()".to_string(),
+            "EMPTY" => "assignee is EMPTY".to_string(),
+            v => format!("assignee = {}", quoted(v)),
+        })
+        .collect();
+    match who.len() {
+        0 => {}
+        1 => parts.extend(who),
+        _ => parts.push(format!("({})", who.join(" OR "))),
+    }
+    parts.extend(any_of("labels", &q.labels));
+    parts.extend(any_of("component", &q.components));
+    if q.sprint {
+        parts.push("sprint in openSprints()".into());
+    }
+    if q.updated_days > 0 {
+        parts.push(format!("updated >= -{}d", q.updated_days));
+    }
+    if q.created_days > 0 {
+        parts.push(format!("created >= -{}d", q.created_days));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("{} ORDER BY updated DESC", parts.join(" AND "))
 }
 
 /// Reads the tickets of the keys from Jira, a few at a time, in the order of the keys.
@@ -124,18 +227,22 @@ fn found(sh: &S, board: &str, t: &Ticket) -> Found {
         status: t.status.clone(),
         status_category: t.status_category.clone(),
         issue_type: t.issue_type.clone(),
+        priority: t.priority.clone(),
+        assignee: t.assignee.clone(),
+        updated: t.updated.clone(),
         on_board: on_board(sh, board, &t.key),
     }
 }
 
-/// The Add from Jira dialog: the tickets of the keys and links in the text,
-/// else a Jira text search of its words (all of Jira, not the board's query).
-pub async fn lookup(sh: &S, board: &str, text: &str) -> Result<Lookup> {
+/// The Add from Jira dialog: the tickets of the keys and links in the text
+/// (the filters do not apply), else a Jira search of the words and the
+/// filters. At most `limit` tickets.
+pub async fn find(sh: &S, board: &str, q: &Query, limit: usize) -> Result<Lookup> {
     let jira = sh.jira()?;
     let board = sh.config().board_or_first(board);
-    if only_keys(text) {
+    if only_keys(&q.text) {
         let mut out = Lookup::default();
-        for (k, t) in read_all(&jira, &keys_in(text)).await {
+        for (k, t) in read_all(&jira, &keys_in(&q.text)).await {
             match t {
                 // Jira gives the new key of a ticket that moved to another project.
                 Some(t) if !out.tickets.iter().any(|f| f.key == t.key) => out.tickets.push(found(sh, &board, &t)),
@@ -145,9 +252,33 @@ pub async fn lookup(sh: &S, board: &str, text: &str) -> Result<Lookup> {
         }
         return Ok(out);
     }
-    let Some(jql) = words_jql(text) else { return Ok(Lookup { search: true, ..Lookup::default() }) };
-    let list = jira.search_max(&jql, MAX_FOUND).await?;
-    Ok(Lookup { search: true, tickets: list.iter().map(|t| found(sh, &board, t)).collect(), missing: Vec::new() })
+    let jql = query_jql(q);
+    if jql.is_empty() {
+        return Ok(Lookup { search: true, ..Lookup::default() });
+    }
+    let (list, more) = jira.search_more(&jql, limit.clamp(1, MAX_FOUND)).await?;
+    Ok(Lookup { search: true, tickets: list.iter().map(|t| found(sh, &board, t)).collect(), missing: Vec::new(), more, jql })
+}
+
+/// The values of the dialog's filter menus. A list that Jira does not give is empty.
+pub async fn options(sh: &S) -> Result<Options> {
+    let jira = sh.jira()?;
+    let (projects, statuses, types, priorities) = futures_util::future::join4(jira.projects(), jira.statuses(&[]), jira.type_names(), jira.priority_names()).await;
+    // No projects: Jira did not answer. Say why.
+    let projects = projects?;
+    Ok(Options { projects, statuses: statuses.unwrap_or_default(), types: types.unwrap_or_default(), priorities: priorities.unwrap_or_default() })
+}
+
+/// Jira's suggestions for the Assignee, Label and Component filters.
+pub async fn suggest(sh: &S, field: &str, text: &str) -> Result<Vec<Choice>> {
+    let field = match field {
+        "assignees" => "assignee",
+        "labels" => "labels",
+        "components" => "component",
+        _ => bail!("Jira suggests no values for \"{field}\"."),
+    };
+    let jira = sh.jira()?;
+    Ok(jira.suggest(field, text.trim()).await?.into_iter().map(|(value, label)| Choice { value, label }).collect())
 }
 
 /// Puts the tickets of the keys and links in the text on the board. With a
@@ -211,6 +342,7 @@ pub fn remove(sh: &S, board: &str, key: &str) -> Result<()> {
         };
         list.retain(|k| k != key);
         engine::save_added(&added);
+        sh.added_at.lock().unwrap().remove(&engine::hold_key(&board, key));
     }
     if let Some(list) = sh.board_keys.lock().unwrap().get_mut(&board) {
         list.retain(|k| k != key);
@@ -237,8 +369,32 @@ mod tests {
         assert!(only_keys("AP-1, https://acme.atlassian.net/browse/AP-2"));
         assert!(!only_keys("safari login AP-1"));
         assert!(!only_keys("  "));
-        assert_eq!(words_jql("safari \"login\" -bug").as_deref(), Some("text ~ \"safari login bug\" ORDER BY updated DESC"));
-        assert_eq!(words_jql("a"), None);
-        assert_eq!(words_jql("?!"), None);
+        let words = |text: &str| query_jql(&Query { text: text.into(), ..Query::default() });
+        assert_eq!(words("safari \"login\" -bug"), "text ~ \"safari login bug\" ORDER BY updated DESC");
+        assert_eq!(words("a"), "");
+        assert_eq!(words("?!"), "");
+    }
+
+    #[test]
+    fn filters_become_jql() {
+        let q = Query {
+            projects: vec!["AP".into()],
+            statuses: vec!["To Do".into(), "Say \"hi\"".into()],
+            not_done: true,
+            types: vec!["Bug".into()],
+            assignees: vec!["currentUser()".into(), "EMPTY".into()],
+            labels: vec!["ui".into()],
+            sprint: true,
+            updated_days: 30,
+            ..Query::default()
+        };
+        assert_eq!(
+            query_jql(&q),
+            "project in (\"AP\") AND (status in (\"To Do\", \"Say \\\"hi\\\"\") OR statusCategory != Done) AND issuetype in (\"Bug\") \
+             AND (assignee = currentUser() OR assignee is EMPTY) AND labels in (\"ui\") AND sprint in openSprints() AND updated >= -30d ORDER BY updated DESC"
+        );
+        let one = Query { assignees: vec!["5b10ac8d82e05b22cc7d4ef5".into()], created_days: 7, ..Query::default() };
+        assert_eq!(query_jql(&one), "assignee = \"5b10ac8d82e05b22cc7d4ef5\" AND created >= -7d ORDER BY updated DESC");
+        assert_eq!(query_jql(&Query::default()), "", "no words and no filter: no search");
     }
 }

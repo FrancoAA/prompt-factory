@@ -303,8 +303,9 @@ pub struct BoardTicket {
     /// it somewhere else, or when the status sync is off for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
-    /// The user put the Jira ticket on this board (Add from Jira, a move): the
-    /// board's query does not return it. The board's filters do not hide it.
+    /// The user put the Jira ticket on this board (Add from Jira, a move, a
+    /// new ticket), so the user can take it off. False for a ticket that is
+    /// there only for its agent run.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub added: bool,
 }
@@ -410,9 +411,11 @@ pub struct Shared {
     pub board_keys: Mutex<BTreeMap<String, Vec<String>>>,
     /// `hold_key(board, ticket key)` → where that board holds the card (see `Hold`).
     pub holds: Mutex<BTreeMap<String, Hold>>,
-    /// Jira tickets that the user put on a board that its JQL does not return
-    /// (a new issue, or a card moved there), by board id. Saved: a sync keeps them.
+    /// The Jira tickets that the user put on each board (Add from Jira, a
+    /// move, a new issue), by board id. Saved: a sync keeps them.
     pub added_keys: Mutex<BTreeMap<String, Vec<String>>>,
+    /// `hold_key(board, ticket key)` → when the user added the card. Saved.
+    pub added_at: Mutex<BTreeMap<String, String>>,
     pub live: Mutex<HashSet<String>>,
     /// Runs whose turn ended and whose result Prompt Factory still handles (the
     /// push for a draft merge request, the start of QA). The thread watcher
@@ -493,15 +496,19 @@ fn added_path() -> std::path::PathBuf {
     app_data_dir().join("added-cards.json")
 }
 
-/// A hand-added card leaves its board when its ticket is done and has not
-/// changed for the board's "updated" days (14 when the filter has none).
-fn added_card_is_old(t: &Ticket, b: &Board) -> bool {
-    if t.status_category != "done" {
-        return false;
-    }
-    let days = if b.filter.updated_days > 0 { b.filter.updated_days } else { 14 };
-    let updated = chrono::DateTime::parse_from_str(&t.updated, "%Y-%m-%dT%H:%M:%S%.f%z").or_else(|_| chrono::DateTime::parse_from_rfc3339(&t.updated));
-    updated.is_ok_and(|d| chrono::Utc::now().signed_duration_since(d).num_days() >= i64::from(days))
+fn added_at_path() -> std::path::PathBuf {
+    app_data_dir().join("added-times.json")
+}
+
+/// A card leaves its board when its ticket is done and did not change for 14
+/// days, and the user added it 14 or more days ago (`added`: when; None: before
+/// Prompt Factory kept the time). So an old done ticket that the user adds stays.
+fn added_card_is_old(t: &Ticket, added: Option<&str>) -> bool {
+    let old = |ts: &str| {
+        let at = chrono::DateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%.f%z").or_else(|_| chrono::DateTime::parse_from_rfc3339(ts));
+        at.is_ok_and(|d| chrono::Utc::now().signed_duration_since(d).num_days() >= 14)
+    };
+    t.status_category == "done" && old(&t.updated) && added.is_none_or(old)
 }
 
 pub(crate) fn save_added(added: &BTreeMap<String, Vec<String>>) {
@@ -562,6 +569,7 @@ impl Shared {
             board_keys: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(holds),
             added_keys: Mutex::new(crate::store::load_json(&added_path())),
+            added_at: Mutex::new(crate::store::load_json(&added_at_path())),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
@@ -647,8 +655,7 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let info = crate::autopilot::MrInfo { mrs: &mrs, unknown: &mr_unknown };
-        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, &info, t3_online))).collect();
+        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online))).collect();
         Snapshot {
             load_problems: crate::store::problems(),
             autopilot,
@@ -827,8 +834,8 @@ impl Shared {
         self.config().board(id).clone()
     }
 
-    /// Puts a Jira ticket on a board (the board's JQL may not return it, for
-    /// example a new ticket, or one that an agent works on).
+    /// Puts a Jira ticket on a board. It stays there until the user removes
+    /// it, or it is done and old (see `sync`).
     pub fn add_to_board(&self, board: &str, key: &str) {
         let mut keys = self.board_keys.lock().unwrap();
         let list = keys.entry(board.to_string()).or_default();
@@ -842,6 +849,9 @@ impl Shared {
         if !list.iter().any(|k| k == key) {
             list.push(key.to_string());
             save_added(&added);
+            let mut times = self.added_at.lock().unwrap();
+            times.insert(hold_key(board, key), crate::actions::now());
+            save_json(&added_at_path(), &*times);
         }
     }
 
@@ -1035,6 +1045,10 @@ pub async fn connect(sh: &S, site: &str, email: &str, token: &str) -> Result<()>
     crate::config::store_secret(Vault::Jira, &site_norm, &token)?;
     {
         let mut cfg = sh.config.lock().unwrap();
+        // Another Jira site: the tickets of the old one are not there.
+        if !cfg.jira.site.is_empty() && cfg.jira.site != site_norm {
+            forget_added(sh);
+        }
         cfg.jira.site = site_norm;
         cfg.jira.email = email.trim().to_string();
         cfg.save()?;
@@ -1042,6 +1056,16 @@ pub async fn connect(sh: &S, site: &str, email: &str, token: &str) -> Result<()>
     *sh.jira.lock().unwrap() = Some(jira);
     *sh.me.lock().unwrap() = Some(me);
     sync(sh).await
+}
+
+/// Takes all Jira tickets off all boards (the runs stay).
+fn forget_added(sh: &S) {
+    let mut added = sh.added_keys.lock().unwrap();
+    added.clear();
+    save_added(&added);
+    let mut times = sh.added_at.lock().unwrap();
+    times.clear();
+    save_json(&added_at_path(), &*times);
 }
 
 /// Connects with the saved token, if there is one.
@@ -1078,29 +1102,20 @@ pub fn disconnect(sh: &S) {
     *sh.me.lock().unwrap() = None;
     sh.tickets.lock().unwrap().clear();
     sh.board_keys.lock().unwrap().clear();
-    {
-        let mut added = sh.added_keys.lock().unwrap();
-        added.clear();
-        save_added(&added);
-    }
+    // The boards keep their tickets: a connection with a new token shows them again.
     *sh.sync_error.lock().unwrap() = None;
     sh.emit();
 }
 
-/// Saves a board's filter. Reloads from Jira when the JQL part changed.
+/// Saves a board's filter. It changes only the view: Jira does not load again.
 pub async fn set_filter(sh: &S, board: &str, f: BoardFilter) -> Result<()> {
-    let reload = {
+    {
         let mut cfg = sh.config.lock().unwrap();
         let b = cfg.board_mut(board).ok_or_else(|| anyhow!("There is no board \"{board}\"."))?;
-        let reload = b.filter.updated_days != f.updated_days || b.filter.created_days != f.created_days || b.filter.sprint != f.sprint;
         b.filter = f;
         cfg.save()?;
-        reload
-    };
-    sh.emit();
-    if reload && sh.jira.lock().unwrap().is_some() {
-        sync(sh).await?;
     }
+    sh.emit();
     Ok(())
 }
 
@@ -1168,9 +1183,9 @@ pub fn disconnect_gitlab(sh: &S) {
     sh.emit();
 }
 
-/// Reads each board's JQL from Jira. A board with no JQL has no Jira
-/// tickets. When one board's search fails, the other boards still load and
-/// the failed board keeps the tickets it had.
+/// The Jira tickets of the boards: the ones that the user added to a board,
+/// and the ones that an agent works on there. A ticket that Jira does not
+/// give now (no answer) keeps its last copy, so the board does not lose it.
 pub async fn sync(sh: &S) -> Result<()> {
     let jira = sh.jira()?;
     *sh.syncing.lock().unwrap() = true;
@@ -1189,152 +1204,128 @@ pub async fn sync(sh: &S) -> Result<()> {
             }
         }
     }
-    let old_tickets = sh.tickets.lock().unwrap().clone();
-    let old_keys = sh.board_keys.lock().unwrap().clone();
-    let mut tickets: Vec<Ticket> = Vec::new();
-    let mut board_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut errors: Vec<(String, anyhow::Error)> = Vec::new();
-    let mut not_searched: Vec<String> = Vec::new();
-    for b in cfg.boards.iter().filter(|b| !b.jql.is_empty()) {
-        let jql = crate::jira::filtered_jql(&b.jql, &b.filter);
-        crate::debug::log("sync", &format!("Jira sync of board {} started. JQL: {jql}", b.id));
-        let found = match jira.search(&jql).await {
-            Ok(list) => list,
-            Err(e) => {
-                crate::debug::error("sync", &format!("Jira sync of board {} failed: {e:#}", b.id));
-                // Keep what the board showed before.
-                let keep = old_keys.get(&b.id).cloned().unwrap_or_default();
-                let list = old_tickets.iter().filter(|t| keep.contains(&t.key)).cloned().collect();
-                errors.push((b.name.clone(), e));
-                not_searched.push(b.id.clone());
-                list
-            }
-        };
-        let keys = board_keys.entry(b.id.clone()).or_default();
-        for t in found {
-            keys.push(t.key.clone());
-            if !tickets.iter().any(|x| x.key == t.key) {
-                tickets.push(t);
-            }
+    let wanted = wanted_keys(sh, &cfg);
+    let mut keys: Vec<String> = wanted.values().flatten().cloned().collect();
+    keys.sort();
+    keys.dedup();
+    crate::debug::log("sync", &format!("Jira sync of {} tickets started", keys.len()));
+    let (mut tickets, error) = read_tickets(&jira, &keys).await;
+    // Jira did not give these now: keep the last copy.
+    for t in sh.tickets.lock().unwrap().iter() {
+        if keys.contains(&t.key) && !tickets.iter().any(|x| x.key == t.key) {
+            tickets.push(t.clone());
         }
     }
-    // What the JQL searches returned, before the run and hold cards go in.
-    let jql_keys = board_keys.clone();
-    // A card stays on its board when the JQL no longer returns it: a run's
-    // card (the agent works on it there) and a held card (the user put it there).
-    let mut wanted: Vec<(String, String)> = sh
-        .runs
-        .lock()
-        .unwrap()
-        .values()
-        .map(|r| (cfg.board_or_first(&r.board), r.key.clone()))
-        .collect();
-    wanted.extend(sh.holds.lock().unwrap().keys().map(|k| {
-        let (b, key) = split_hold_key(k);
-        (b.to_string(), key.to_string())
-    }));
-    for (b, key) in wanted {
-        if sh.is_local(&key) || !cfg.boards.iter().any(|x| x.id == b) {
-            continue;
-        }
-        if !tickets.iter().any(|t| t.key == key) {
-            match jira.issue(&key).await {
-                Ok(t) => tickets.push(t),
-                Err(_) => continue,
-            }
-        }
-        let keys = board_keys.entry(b).or_default();
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    // The cards that the user put on a board stay there. Read the list only
-    // now: a card added while this sync ran is in it too.
-    let added = sh.added_keys.lock().unwrap().clone();
-    let mut fetched: Vec<Ticket> = Vec::new();
-    for (b, list) in &added {
-        if !cfg.boards.iter().any(|x| &x.id == b) {
-            continue;
-        }
-        for key in list {
-            if sh.is_local(key) || tickets.iter().chain(&fetched).any(|t| &t.key == key) {
-                continue;
-            }
-            match jira.issue(key).await {
-                Ok(t) => fetched.push(t),
-                Err(e) => crate::debug::log("sync", &format!("{key} (added to board {b}): {e:#}")),
-            }
-        }
-    }
-    tickets.extend(fetched);
     {
-        // Under the lock: add_to_board can add a key at any time. The boards
-        // of now, not of the start of this sync: a board made while it ran
-        // keeps its cards.
-        let now_cfg = sh.config();
+        // A done card that did not change for 14 days leaves the board.
+        // Under the lock: add_to_board can add a key at any time.
         let mut added = sh.added_keys.lock().unwrap();
-        let mut keep: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (b, list) in added.iter() {
-            let Some(board) = now_cfg.boards.iter().find(|x| &x.id == b) else { continue };
-            // Searched in this sync, with the JQL of now.
-            let searched = cfg.boards.iter().any(|x| &x.id == b && !x.jql.is_empty() && x.jql == board.jql) && !not_searched.contains(b);
-            let found = jql_keys.get(b).cloned().unwrap_or_default();
-            for key in list {
-                if let Some(t) = tickets.iter().find(|t| &t.key == key) {
-                    // The JQL returns it now: the board shows it as any other card.
-                    if searched && found.contains(key) {
-                        continue;
-                    }
-                    if added_card_is_old(t, board) {
-                        continue;
-                    }
+        let mut times = sh.added_at.lock().unwrap();
+        let before = added.clone();
+        for (b, list) in added.iter_mut() {
+            list.retain(|key| {
+                let hk = hold_key(b, key);
+                let gone = tickets.iter().any(|t| &t.key == key && added_card_is_old(t, times.get(&hk).map(String::as_str)));
+                if gone {
+                    times.remove(&hk);
                 }
-                // A ticket that Jira did not give now (no answer, or added
-                // during this sync) stays in the list: the next sync tries again.
-                keep.entry(b.clone()).or_default().push(key.clone());
-            }
+                !gone
+            });
         }
-        if *added != keep {
-            *added = keep;
+        added.retain(|_, list| !list.is_empty());
+        if *added != before {
             save_added(&added);
+            save_json(&added_at_path(), &*times);
         }
     }
     *sh.syncing.lock().unwrap() = false;
     crate::debug::log("sync", &format!("Jira sync done: {} tickets in {} ms", tickets.len(), crate::debug::ms(t0)));
-    // The hand-added cards go on their boards. Here, not before the network
-    // calls: a card added while the sync ran (with its ticket) is kept too.
-    let added = sh.added_keys.lock().unwrap().clone();
+    // The keys of now: a card added while this sync ran stays, with the ticket that add() read.
+    let wanted = wanted_keys(sh, &cfg);
     {
         let mut cur = sh.tickets.lock().unwrap();
         for t in cur.iter() {
-            if added.values().any(|l| l.contains(&t.key)) && !tickets.iter().any(|x| x.key == t.key) {
+            if wanted.values().any(|l| l.contains(&t.key)) && !tickets.iter().any(|x| x.key == t.key) {
                 tickets.push(t.clone());
             }
         }
-        *cur = tickets;
+        // The most urgent first, then the newest change.
+        tickets.sort_by(|a, b| crate::autopilot::priority_rank(&a.priority).cmp(&crate::autopilot::priority_rank(&b.priority)).then_with(|| b.updated.cmp(&a.updated)));
+        *cur = tickets.clone();
     }
-    for (b, list) in added {
-        let keys = board_keys.entry(b).or_default();
-        for key in list {
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-    }
+    let board_keys: BTreeMap<String, Vec<String>> = wanted
+        .into_iter()
+        .map(|(b, list)| (b, tickets.iter().filter(|t| list.contains(&t.key)).map(|t| t.key.clone()).collect()))
+        .collect();
     *sh.board_keys.lock().unwrap() = board_keys;
     *sh.last_sync.lock().unwrap() = Some(now());
-    let error = match errors.len() {
-        0 => None,
-        1 if cfg.boards.len() == 1 => Some(errors[0].1.to_string()),
-        _ => Some(errors.iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>().join("\n")),
-    };
     *sh.sync_error.lock().unwrap() = error.clone();
     prune_holds(sh);
     sh.emit();
     match error {
-        Some(e) if errors.len() == cfg.boards.iter().filter(|b| !b.jql.is_empty()).count() => Err(anyhow!(e)),
-        _ => Ok(()),
+        Some(e) => Err(anyhow!(e)),
+        None => Ok(()),
     }
+}
+
+/// By board: the Jira keys that it shows. The tickets the user added, and the
+/// tickets of the board's agent runs.
+fn wanted_keys(sh: &S, cfg: &Config) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let added = sh.added_keys.lock().unwrap().clone();
+    let runs: Vec<(String, String)> = sh.runs.lock().unwrap().values().map(|r| (cfg.board_or_first(&r.board), r.key.clone())).collect();
+    let all = added.into_iter().flat_map(|(b, l)| l.into_iter().map(move |k| (b.clone(), k))).chain(runs);
+    for (b, key) in all {
+        if sh.is_local(&key) || !cfg.boards.iter().any(|x| x.id == b) {
+            continue;
+        }
+        let list = out.entry(b).or_default();
+        if !list.contains(&key) {
+            list.push(key);
+        }
+    }
+    out
+}
+
+/// Reads the tickets from Jira, 100 at a time. When a search fails (for
+/// example a key that Jira no longer has), each ticket is read alone. The
+/// error is set when Jira gave nothing.
+async fn read_tickets(jira: &crate::jira::Jira, keys: &[String]) -> (Vec<Ticket>, Option<String>) {
+    use futures_util::{StreamExt, stream};
+    let mut out = Vec::new();
+    let mut error = None;
+    for chunk in keys.chunks(100) {
+        let jql = format!("key in ({})", chunk.join(", "));
+        match jira.search_max(&jql, chunk.len()).await {
+            Ok(list) => out.extend(list),
+            Err(e) => {
+                crate::debug::log("sync", &format!("Jira search of {} keys failed, reading them one at a time: {e:#}", chunk.len()));
+                let found: Vec<(String, Result<Ticket>)> = stream::iter(chunk.iter().cloned())
+                    .map(|k| async move {
+                        let r = jira.issue(&k).await;
+                        (k, r)
+                    })
+                    .buffered(6)
+                    .collect()
+                    .await;
+                let mut got = 0;
+                for (key, r) in found {
+                    match r {
+                        Ok(t) => {
+                            got += 1;
+                            out.push(t);
+                        }
+                        Err(e) => crate::debug::log("sync", &format!("{key}: {e:#}")),
+                    }
+                }
+                if got == 0 {
+                    crate::debug::error("sync", &format!("Jira sync failed: {e:#}"));
+                    error = Some(e.to_string());
+                }
+            }
+        }
+    }
+    (out, error)
 }
 
 async fn refresh_ticket(sh: &S, key: &str) {
@@ -3990,18 +3981,18 @@ mod tests {
 
     #[test]
     fn a_hand_added_card_leaves_when_it_is_done_and_old() {
-        let mut b = Board::default();
+        let long_ago = Some("2020-01-01T10:00:00.000+0000");
         let mut x = t("Done", "done", &[]);
         x.updated = "2020-01-01T10:00:00.000+0000".into();
-        assert!(added_card_is_old(&x, &b), "done and not changed for years");
+        assert!(added_card_is_old(&x, long_ago), "done and not changed for years");
+        assert!(added_card_is_old(&x, None), "added before the time was kept");
+        let today = crate::actions::now();
+        assert!(!added_card_is_old(&x, Some(&today)), "added today: it stays for now");
         x.updated = chrono::Utc::now().to_rfc3339();
-        assert!(!added_card_is_old(&x, &b), "done today: it stays for now");
+        assert!(!added_card_is_old(&x, long_ago), "done today: it stays for now");
         let mut open = t("To Do", "new", &[]);
         open.updated = "2020-01-01T10:00:00.000+0000".into();
-        assert!(!added_card_is_old(&open, &b), "an open ticket stays");
-        b.filter.updated_days = 100_000;
-        x.updated = "2020-01-01T10:00:00.000+0000".into();
-        assert!(!added_card_is_old(&x, &b), "the board's updated days win");
+        assert!(!added_card_is_old(&open, long_ago), "an open ticket stays");
     }
 
     fn t(status: &str, cat: &str, labels: &[&str]) -> Ticket {
@@ -4017,6 +4008,7 @@ mod tests {
             labels: labels.iter().map(|s| s.to_string()).collect(),
             components: vec![],
             reporter: String::new(),
+            assignee: String::new(),
             created: String::new(),
             updated: String::new(),
             url: String::new(),

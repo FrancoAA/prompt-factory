@@ -980,6 +980,7 @@ mod tests {
             labels: vec!["backend".into(), "payments".into()],
             components: vec![],
             reporter: String::new(),
+            assignee: String::new(),
             created: String::new(),
             updated: String::new(),
             url: "https://acme.atlassian.net/browse/PAY-7".into(),

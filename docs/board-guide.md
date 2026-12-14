@@ -36,14 +36,13 @@ This guide is for people and for agents that write board files.
 |---|---|
 | `name` | The board name, for example `"Release QA"`. |
 | `icon` | One of `kanban`, `gitMerge`, `bug`, `shield`, `ticket`, `bot`, `zap`, `inbox`, `list`, `box`, `terminal`, `globe`, `server`, `eye`, `compass`. |
-| `jql` | The Jira query of the board's tickets. `currentUser()` is the user. Empty: no Jira tickets (only merge request cards from `sources`, and tasks written in Prompt Factory). |
 | `lanes` | The lanes, left to right. At least one. |
 | `noLane` | Jira statuses (lower case) whose tickets do not show on the board. |
 | `automation` | The agent pipeline (below). |
 | `stages` | The board's agent stages (below). |
 | `sources` | GitLab sources: each open merge request that a source finds is a card (below). |
 
-Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is always off on an imported board.
+A board file has no Jira tickets: the user adds them in the app with **Add from Jira**. A `jql` field (from an older version) is not read. Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is always off on an imported board.
 
 ## Lanes
 

@@ -40,6 +40,8 @@ pub struct Ticket {
     pub components: Vec<String>,
     /// The reporter's display name. Empty when Jira has no reporter.
     pub reporter: String,
+    /// The assignee's display name. Empty: nobody.
+    pub assignee: String,
     pub created: String,
     pub updated: String,
     pub url: String,
@@ -119,7 +121,7 @@ pub struct StatusInfo {
 }
 
 const FIELDS: &str =
-    "summary,status,issuetype,priority,project,labels,components,reporter,created,updated,description";
+    "summary,status,issuetype,priority,project,labels,components,reporter,assignee,created,updated,description";
 
 impl Jira {
     pub fn new(site: &str, email: &str, token: &str) -> Result<Self> {
@@ -221,11 +223,7 @@ impl Jira {
         })
     }
 
-    pub async fn search(&self, jql: &str) -> Result<Vec<Ticket>> {
-        self.search_max(jql, 500).await
-    }
-
-    /// `search`, with at most about `max` tickets (a page of up to 100 at a time).
+    /// The tickets of a JQL search, at most `max` (a page of up to 100 at a time).
     pub async fn search_max(&self, jql: &str, max: usize) -> Result<Vec<Ticket>> {
         let page = max.clamp(1, 100).to_string();
         let mut out = Vec::new();
@@ -277,6 +275,44 @@ impl Jira {
         }
         out.truncate(max);
         Ok(out)
+    }
+
+    /// `search_max`, and true when Jira has more tickets than `max`.
+    pub async fn search_more(&self, jql: &str, max: usize) -> Result<(Vec<Ticket>, bool)> {
+        let mut list = self.search_max(jql, max + 1).await?;
+        let more = list.len() > max;
+        list.truncate(max);
+        Ok((list, more))
+    }
+
+    /// The names of all issue types and priorities, for the search filters.
+    pub async fn type_names(&self) -> Result<Vec<String>> {
+        let v = self.send(self.http.get(self.api("issuetype"))).await?;
+        Ok(unique_names(json_list(&v).map(|t| s(&t["name"]))))
+    }
+
+    pub async fn priority_names(&self) -> Result<Vec<String>> {
+        let v = self.send(self.http.get(self.api("priority"))).await?;
+        // Jira's order: the highest first. Keep it.
+        let mut out: Vec<String> = Vec::new();
+        for n in json_list(&v).map(|p| s(&p["name"])) {
+            if !n.is_empty() && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Jira's own suggestions for a JQL field (`assignee`, `labels`,
+    /// `component`) that start with `text`: (the value for JQL, the name to show).
+    pub async fn suggest(&self, field: &str, text: &str) -> Result<Vec<(String, String)>> {
+        let v = self
+            .send(self.http.get(self.api("jql/autocompletedata/suggestions")).query(&[("fieldName", field), ("fieldValue", text)]))
+            .await?;
+        Ok(json_list(&v["results"])
+            .map(|r| (s(&r["value"]), strip_tags(&s(&r["displayName"]))))
+            .filter(|(v, _)| !v.is_empty())
+            .collect())
     }
 
     pub async fn issue(&self, key: &str) -> Result<Ticket> {
@@ -645,6 +681,7 @@ impl Jira {
                 .filter(|n| !n.is_empty())
                 .collect(),
             reporter: s(&f["reporter"]["displayName"]),
+            assignee: s(&f["assignee"]["displayName"]),
             created: s(&f["created"]),
             updated: s(&f["updated"]),
             description: rich_text(&f["description"]),
@@ -716,37 +753,27 @@ fn attachment_ids(html: &Value) -> Vec<String> {
     ids
 }
 
-/// Adds the board filter's server-side conditions to the board JQL:
-/// `(<where>) AND updated >= -30d AND created >= -7d AND sprint in openSprints() ORDER BY …`.
-pub fn filtered_jql(jql: &str, f: &crate::config::BoardFilter) -> String {
-    let mut extra = Vec::new();
-    if f.updated_days > 0 {
-        extra.push(format!("updated >= -{}d", f.updated_days));
-    }
-    if f.created_days > 0 {
-        extra.push(format!("created >= -{}d", f.created_days));
-    }
-    if f.sprint {
-        extra.push("sprint in openSprints()".to_string());
-    }
-    if extra.is_empty() {
-        return jql.to_string();
-    }
-    let lower = jql.to_ascii_lowercase();
-    let (body, order) = match lower.rfind("order by") {
-        Some(i) => (jql[..i].trim(), jql[i..].trim()),
-        None => (jql.trim(), ""),
-    };
-    let mut out = if body.is_empty() {
-        extra.join(" AND ")
-    } else {
-        format!("({body}) AND {}", extra.join(" AND "))
-    };
-    if !order.is_empty() {
-        out.push(' ');
-        out.push_str(order);
-    }
+/// Names with no empty or double entry, in A-Z order.
+fn unique_names(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = names.filter(|n| !n.is_empty()).collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     out
+}
+
+/// Jira's suggestion names mark the typed part with `<b>`: the text alone.
+fn strip_tags(html: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
 }
 
 pub fn normalize_site(site: &str) -> Result<String> {
@@ -1259,22 +1286,10 @@ mod tests {
     }
 
     #[test]
-    fn filter_jql() {
-        let base = "assignee = currentUser() AND (statusCategory != Done OR updated >= -14d) ORDER BY priority DESC";
-        let f = |updated_days, created_days, sprint| crate::config::BoardFilter { updated_days, created_days, sprint, ..Default::default() };
-        assert_eq!(filtered_jql(base, &f(0, 0, false)), base);
-        assert_eq!(
-            filtered_jql(base, &f(30, 0, true)),
-            "(assignee = currentUser() AND (statusCategory != Done OR updated >= -14d)) AND updated >= -30d AND sprint in openSprints() ORDER BY priority DESC"
-        );
-        assert_eq!(
-            filtered_jql("project = A", &f(7, 0, false)),
-            "(project = A) AND updated >= -7d"
-        );
-        assert_eq!(
-            filtered_jql("project = A", &f(0, 90, false)),
-            "(project = A) AND created >= -90d"
-        );
+    fn suggestion_names_lose_their_marks() {
+        assert_eq!(strip_tags("<b>Fr</b>an Ortiz - fran@example.com"), "Fran Ortiz - fran@example.com");
+        assert_eq!(strip_tags("R&amp;D"), "R&D");
+        assert_eq!(unique_names(["Bug", "bug", "", "Task"].into_iter().map(String::from)), ["Bug", "Task"]);
     }
 
     #[test]
