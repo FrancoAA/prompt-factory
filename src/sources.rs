@@ -124,6 +124,7 @@ fn apply_found(sh: &S, found: &[(String, MrSource, Vec<SourceMr>)]) -> Vec<(Stri
                             comments: vec![],
                             source: src.id.clone(),
                             mr: Some(f.mr.clone()),
+                            bot: String::new(),
                         });
                         if src.run_steps {
                             arrivals.push((board.clone(), key.clone(), src.lane.clone()));

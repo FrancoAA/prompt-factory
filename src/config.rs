@@ -582,19 +582,27 @@ pub fn default_lanes() -> Vec<Lane> {
     DEFAULT_LANES.iter().map(|(id, _)| default_lane(id)).collect()
 }
 
-/// Settings → App → Web access: serve the board to browsers on the network.
+/// Settings → App → Web access: serve the board to browsers on the network,
+/// and MCP to bots and AI agents (see mcp.rs). One server does both.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WebSettings {
+    /// Serve the board to browsers.
     pub enabled: bool,
     /// `127.0.0.1` (this computer only) or `0.0.0.0` (all networks).
     pub address: String,
     pub port: u16,
+    /// Accept MCP connections at `/mcp`.
+    pub mcp: bool,
+    /// Where a bot's new task goes when the bot names no board or lane.
+    /// Empty or gone: the first board, and its first lane.
+    pub mcp_board: String,
+    pub mcp_lane: String,
 }
 
 impl Default for WebSettings {
     fn default() -> Self {
-        Self { enabled: false, address: "127.0.0.1".into(), port: 7437 }
+        Self { enabled: false, address: "127.0.0.1".into(), port: 7437, mcp: false, mcp_board: String::new(), mcp_lane: String::new() }
     }
 }
 
@@ -1414,6 +1422,8 @@ pub enum Vault {
     Action,
     /// The access token of the web server (Settings → App → Web access).
     Web,
+    /// The token of MCP clients (bots and AI agents, see mcp.rs).
+    Mcp,
 }
 
 impl Vault {
@@ -1423,6 +1433,7 @@ impl Vault {
             Vault::GitLab => "handoff-gitlab",
             Vault::Action => "handoff-action",
             Vault::Web => "handoff-web",
+            Vault::Mcp => "handoff-mcp",
         }
     }
     fn file(self, site: &str) -> PathBuf {
@@ -1430,6 +1441,7 @@ impl Vault {
             Vault::Jira => "jira-token".to_string(),
             Vault::GitLab => "gitlab-token".to_string(),
             Vault::Web => "web-token".to_string(),
+            Vault::Mcp => "mcp-token".to_string(),
             // One file per action; the id is letters, digits and dashes.
             Vault::Action => format!(
                 "action-secret-{}",

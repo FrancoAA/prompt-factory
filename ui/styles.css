@@ -1846,3 +1846,5 @@ body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work, body
 @media (max-width: 560px) {
   .pk-menu { left: 8px; right: 8px; width: auto; max-height: 60dvh; }
 }
+.mcp-box h3 { display: flex; align-items: center; gap: 8px; }
+.mcp-box h3 svg.i { width: 16px; height: 16px; color: var(--accent); }

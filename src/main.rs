@@ -11,6 +11,7 @@ mod engine;
 mod files;
 mod gitlab;
 mod jira;
+mod mcp;
 mod prompts;
 mod settle;
 mod setup;
@@ -135,6 +136,7 @@ commands! {
         web_status,
         set_web,
         new_web_token,
+        new_mcp_token,
         debug_inspector,
         setup_install,
         setup_cancel_install,
@@ -954,7 +956,15 @@ fn web_status(sh: State<'_, S>) -> web::WebStatus {
 }
 
 #[tauri::command]
-async fn set_web(sh: State<'_, S>, enabled: bool, address: String, port: u16) -> Res<web::WebStatus> {
+async fn set_web(
+    sh: State<'_, S>,
+    enabled: bool,
+    address: String,
+    port: u16,
+    mcp: bool,
+    mcp_board: String,
+    mcp_lane: String,
+) -> Res<web::WebStatus> {
     let address = address.trim().to_string();
     if address.parse::<std::net::IpAddr>().is_err() {
         return Err("Use an IP address, for example 0.0.0.0 or 127.0.0.1.".into());
@@ -964,7 +974,7 @@ async fn set_web(sh: State<'_, S>, enabled: bool, address: String, port: u16) ->
     }
     {
         let mut c = sh.config.lock().unwrap();
-        c.web = config::WebSettings { enabled, address, port };
+        c.web = config::WebSettings { enabled, address, port, mcp, mcp_board, mcp_lane };
         c.save().map_err(err)?;
     }
     web::apply(&sh).await;
@@ -975,6 +985,13 @@ async fn set_web(sh: State<'_, S>, enabled: bool, address: String, port: u16) ->
 #[tauri::command]
 fn new_web_token(sh: State<'_, S>) -> Res<web::WebStatus> {
     web::new_token().map_err(err)?;
+    Ok(web::status(&sh))
+}
+
+/// A new MCP token: bots with the old one stop until they get the new one.
+#[tauri::command]
+fn new_mcp_token(sh: State<'_, S>) -> Res<web::WebStatus> {
+    mcp::new_token().map_err(err)?;
     Ok(web::status(&sh))
 }
 
