@@ -8,6 +8,10 @@
 //! The page gives full control of Prompt Factory, so each request needs the access
 //! token. The access link (`/?token=…`) puts it in an HttpOnly cookie. POST
 //! requests from other origins are refused. A new token signs out all browsers.
+//!
+//! The same server answers MCP clients at `/mcp` (see mcp.rs), with their own
+//! token. It runs when browsers or MCP (or both) are on; each part answers only
+//! when it is on.
 
 use crate::config::{self, Vault};
 use crate::engine::{S, Snapshot};
@@ -26,7 +30,7 @@ use axum::{
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -39,6 +43,9 @@ static TOKEN: Mutex<String> = Mutex::new(String::new());
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+/// Settings → App → Web access: "Serve the board to browsers" and "Accept MCP connections".
+static BROWSERS: AtomicBool = AtomicBool::new(false);
+static MCP: AtomicBool = AtomicBool::new(false);
 /// One start or stop at a time.
 static APPLY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -83,6 +90,13 @@ pub struct WebStatus {
     pub token: String,
     /// Open browser pages (event streams).
     pub clients: usize,
+    pub mcp: bool,
+    pub mcp_board: String,
+    pub mcp_lane: String,
+    /// The MCP token, when MCP is on and the server runs.
+    pub mcp_token: String,
+    /// The bots that called in the last 24 hours, and the last call.
+    pub mcp_calls: crate::mcp::Calls,
 }
 
 pub fn status(sh: &S) -> WebStatus {
@@ -95,8 +109,13 @@ pub fn status(sh: &S) -> WebStatus {
         running: addr.is_some(),
         error: LAST_ERROR.lock().unwrap().clone(),
         urls: addr.map(urls).unwrap_or_default(),
-        token: if addr.is_some() { token() } else { String::new() },
+        token: if addr.is_some() && w.enabled { token() } else { String::new() },
         clients: CLIENTS.load(Ordering::Relaxed),
+        mcp_token: if addr.is_some() && w.mcp { crate::mcp::token() } else { String::new() },
+        mcp_calls: crate::mcp::calls(),
+        mcp: w.mcp,
+        mcp_board: w.mcp_board,
+        mcp_lane: w.mcp_lane,
     }
 }
 
@@ -150,26 +169,48 @@ pub fn new_token() -> anyhow::Result<()> {
 }
 
 /// Starts, stops or moves the server to match Settings → App → Web access.
+/// A change that keeps the address only turns browsers or MCP on or off: the
+/// server goes on, so the other part is not cut off.
 pub async fn apply(sh: &S) {
     let _one = APPLY.lock().await;
-    let old = RUNNING.lock().unwrap().take();
-    if let Some(r) = old {
-        let _ = r.stop.send(());
-    }
-    epoch().send_modify(|e| *e += 1);
-    LAST_ERROR.lock().unwrap().clear();
     let w = sh.config().web;
-    if !w.enabled {
-        return;
-    }
     let fail = |e: String| *LAST_ERROR.lock().unwrap() = e;
-    if let Err(e) = load_or_make_token() {
+    let want = (w.enabled || w.mcp).then(|| w.address.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, w.port)));
+    let keep = matches!(&want, Some(Ok(a)) if RUNNING.lock().unwrap().as_ref().is_some_and(|r| r.addr == *a));
+    if !keep {
+        let old = RUNNING.lock().unwrap().take();
+        if let Some(r) = old {
+            let _ = r.stop.send(());
+        }
+    }
+    // Open browser pages stop when browsers go off (or the server moves).
+    if !keep || BROWSERS.load(Ordering::Relaxed) != w.enabled {
+        epoch().send_modify(|e| *e += 1);
+    }
+    LAST_ERROR.lock().unwrap().clear();
+    BROWSERS.store(false, Ordering::Relaxed);
+    MCP.store(false, Ordering::Relaxed);
+    let Some(want) = want else {
+        return;
+    };
+    if w.enabled
+        && let Err(e) = load_or_make_token()
+    {
         return fail(format!("Could not save the access token: {e}"));
     }
-    let Ok(ip) = w.address.parse::<IpAddr>() else {
+    if w.mcp
+        && let Err(e) = crate::mcp::load_or_make_token()
+    {
+        return fail(format!("Could not save the MCP token: {e}"));
+    }
+    let Ok(addr) = want else {
         return fail(format!("{} is not an IP address.", w.address));
     };
-    let addr = SocketAddr::new(ip, w.port);
+    BROWSERS.store(w.enabled, Ordering::Relaxed);
+    MCP.store(w.mcp, Ordering::Relaxed);
+    if keep {
+        return;
+    }
     // The old server can need a moment to free the port.
     let mut tries = 0;
     let listener = loop {
@@ -202,6 +243,7 @@ fn router(sh: S) -> Router {
         .route("/api/invoke/{cmd}", post(invoke))
         .route("/files/{id}", get(image))
         .route("/files/{id}/{kind}", get(file))
+        .route("/mcp", post(crate::mcp::post).get(crate::mcp::no_stream).delete(crate::mcp::end_session))
         .fallback(get(asset))
         .layer(middleware::from_fn(guard))
         .with_state(sh)
@@ -261,7 +303,13 @@ async fn guarded(req: Request, next: Next, path: &str) -> Response {
     if req.method() == Method::POST && !same_origin(req.headers()) {
         return (StatusCode::FORBIDDEN, "Requests from other sites are not allowed.").into_response();
     }
-    let mut res = if !open && !signed_in(req.headers()) {
+    // MCP checks its own token (mcp.rs); the browser cookie does not open it.
+    let mcp = path == "/mcp";
+    let on = if mcp { MCP.load(Ordering::Relaxed) } else { BROWSERS.load(Ordering::Relaxed) };
+    let mut res = if !on {
+        let what = if mcp { "MCP is off in Prompt Factory." } else { "Web access for browsers is off in Prompt Factory." };
+        (StatusCode::NOT_FOUND, what).into_response()
+    } else if !mcp && !open && !signed_in(req.headers()) {
         if path.starts_with("/api/") || path.starts_with("/files/") {
             (StatusCode::UNAUTHORIZED, Json("Sign in again.")).into_response()
         } else {

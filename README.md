@@ -364,9 +364,9 @@ The end of the filter bar shows when Prompt Factory last loaded the tickets ("Sy
 
 ## Web access
 
-**Settings → App → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Prompt Factory window, so the window must stay open.
+**Settings → App → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Prompt Factory window, so the window must stay open. The same server can also take tasks from bots and AI agents: see [MCP for bots and agents](#mcp-for-bots-and-agents).
 
-- **Serve the board to browsers** turns the server on or off. Changes on this page apply at once, and Prompt Factory starts the server again when it starts.
+- **Serve the board to browsers** turns the browser part on or off. Changes on this page apply at once, and Prompt Factory starts the server again when it starts.
 - **Who can connect**: *This computer only* (`127.0.0.1`, the default) or *All networks of this computer* (`0.0.0.0`). **Port**: default 7437.
 - **Copy access link** copies `http://<address>:<port>/?token=…` for each address of this computer (the network address, the Tailscale address when there is one, and `127.0.0.1`). The link signs the browser in once, with a cookie; then the plain address works. The sign-in page also takes the link or the token.
 - **New token** signs out all browsers. Use it when a link went to the wrong person. The token is kept in the system keyring.
@@ -374,6 +374,47 @@ The end of the filter bar shows when Prompt Factory last loaded the tickets ("Sy
 **The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
 
 Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. The filters are one row that you swipe sideways, a filter menu opens at the bottom of the screen, and the refresh button stays at the end of the row.
+
+## MCP for bots and agents
+
+A bot or an AI agent (Claude Code, Codex, T3 Code, a chat bot, a script) can add tasks to your boards and follow them, through MCP (the Model Context Protocol).
+
+1. In **Settings → App → Web access**, turn on **Accept MCP connections from bots and agents**. It uses the same address and port as the browsers, and it works also when **Serve the board to browsers** is off.
+2. Set **New tasks go to**: the board and the lane of a new task when the bot names none.
+3. Click **Copy MCP config** next to the address that the bot can reach, and give it to the bot. It is the usual MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "prompt-factory": {
+      "type": "http",
+      "url": "http://192.168.1.20:7437/mcp",
+      "headers": { "Authorization": "Bearer pfm_…" }
+    }
+  }
+}
+```
+
+For Claude Code, the same in one command: `claude mcp add --transport http prompt-factory http://192.168.1.20:7437/mcp --header "Authorization: Bearer pfm_…"`.
+
+The bot gets these tools:
+
+| Tool | What it does |
+|---|---|
+| `list_boards` | The boards and their lanes, and the default board and lane. A lane with `"autopilot": true` starts an agent on each task in it. |
+| `create_task` | Adds a local task: title, description (Markdown, the agent reads it), type, priority, labels, board, lane. A board or lane can be its id or its name. |
+| `get_task` | A card on a board (a task or a Jira ticket): its lane, the state of its agent, the agent's question, its merge request, and for a task its description and comments. |
+| `list_tasks` | The tasks that bots made, newest first. It can show one board, or one lane. |
+| `move_task` | Moves a task that a bot made to a different lane. The lane's steps run, as for a move by you. |
+| `comment_task` | Adds a comment to a task that a bot made. The comment does not go to the agent. |
+| `answer_question` | Answers the question of the agent of a task that a bot made. |
+
+- **What a bot can change.** A bot adds tasks, and it can read any card. It moves, comments on and answers only the tasks that a bot made. It cannot change settings, Jira tickets or your tasks, and it cannot open the board or the browser commands.
+- **Agents.** A task that a bot puts in Autopilot's lane (with `create_task` or `move_task`) starts an agent, as a card that you put there does. Give the MCP config only to bots that you trust with that.
+- **The bot's name.** The task panel shows "Reported by *name* (bot)", and the bot's comments have the same name. The name is the one that the MCP client gives when it connects.
+- **The MCP token** is not the access token of the browsers, and the browsers' link does not open MCP. **New MCP token** stops all bots until you give them the new config. The token is kept in the system keyring.
+- Under the address, Settings shows how many bots called in the last 24 hours, and the last call. Prompt Factory forgets this when it stops.
+- The server speaks MCP over Streamable HTTP (versions 2024-11-05 to 2025-11-25). It answers with JSON only, and sends no event stream. It has tools only: no resources and no prompts.
 
 ## GitLab
 
@@ -543,6 +584,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/config.rs` | Settings file and token storage |
 | `src/themes.rs` | Theme files: the folders, the checks, the list for Settings → App → Appearance |
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
+| `src/mcp.rs` | MCP for bots and agents at `/mcp`: the token, the sessions and the tools |
 | `src/debug.rs` | Debug mode: the log and its secret masking |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
 | `themes/` | The stock theme files (JSON) and their format |

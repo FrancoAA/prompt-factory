@@ -36,6 +36,10 @@ pub struct Task {
     /// The merge request of a card from a GitLab source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mr: Option<crate::gitlab::MergeRequest>,
+    /// The bot that made the task over MCP (its client name, see mcp.rs).
+    /// Empty: a person made it. A bot can change only the tasks of bots.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bot: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -105,7 +109,7 @@ pub fn ticket_of(t: &Task, cfg: &Config) -> Ticket {
         project_name: t.mr.as_ref().map_or_else(|| "Prompt Factory".into(), |m| m.project_path.clone()),
         labels: t.labels.clone(),
         components: vec![],
-        reporter: t.mr.as_ref().map(|m| m.author.clone()).unwrap_or_default(),
+        reporter: t.mr.as_ref().map_or_else(|| if t.bot.is_empty() { String::new() } else { format!("{} (bot)", t.bot) }, |m| m.author.clone()),
         assignee: String::new(),
         created: t.created.clone(),
         updated: t.updated.clone(),
@@ -208,6 +212,11 @@ fn clean(f: &TaskFields) -> Result<TaskFields> {
 
 /// Makes a task. Returns its key.
 pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
+    create_by(sh, fields, "")
+}
+
+/// Makes a task for a bot (`bot`: its name; empty: a person). Returns its key.
+pub fn create_by(sh: &S, fields: &TaskFields, bot: &str) -> Result<String> {
     let f = clean(fields)?;
     let cfg = sh.config();
     let b = cfg.board(&f.board);
@@ -238,6 +247,7 @@ pub fn create(sh: &S, fields: &TaskFields) -> Result<String> {
             created: at.clone(),
             updated: at,
             comments: vec![],
+            bot: bot.to_string(),
             ..Default::default()
         });
         Ok(key)
@@ -312,6 +322,11 @@ fn author(sh: &S) -> (String, String) {
 
 pub fn add_comment(sh: &S, key: &str, text: &str) -> Result<Comment> {
     let (name, id) = author(sh);
+    add_comment_by(sh, key, text, name, id)
+}
+
+/// A comment with this author name and author id (a bot's comment, see mcp.rs).
+pub fn add_comment_by(sh: &S, key: &str, text: &str, name: String, id: String) -> Result<Comment> {
     change(sh, |store| {
         let t = find(store, key)?;
         let at = now();

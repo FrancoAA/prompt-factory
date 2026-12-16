@@ -6861,7 +6861,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     };
   }
 
-  /** Settings → App → Web access: serve the board to browsers. Applies at once. Not shown in a browser. */
+  /** Settings → App → Web access: serve the board to browsers, and MCP to bots. Applies at once. Not shown in a browser. */
   async function showWeb() {
     let st = await invoke("web_status");
     const ADDR = { "127.0.0.1": "This computer only", "0.0.0.0": "All networks of this computer" };
@@ -6869,9 +6869,19 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       if (tab !== "web") return;
       const addrOpts = { ...ADDR, ...(ADDR[st.address] ? {} : { [st.address]: st.address }) };
       const link = (u) => `${u}?token=${st.token}`;
-      let state;
-      if (st.running) {
-        state = `<div><h3>Open it in a browser</h3><p class="d">${st.clients === 1 ? "1 browser page is open." : `${st.clients} browser pages are open.`} The access link signs the browser in once; then the plain address works.</p>
+      const mcpConfig = (u) =>
+        JSON.stringify({ mcpServers: { "prompt-factory": { type: "http", url: `${u}mcp`, headers: { Authorization: `Bearer ${st.mcpToken}` } } } }, null, 2);
+      // The default board and lane of bots: the saved ones, else the first.
+      const mb = boardById(st.mcpBoard) || boards()[0];
+      const ml = mb?.lanes.find((l) => l.id === st.mcpLane) || mb?.lanes[0];
+      const calls = st.mcpCalls || {};
+      const n = calls.bots?.length || 0;
+      const callText = calls.last
+        ? `${n === 1 ? "1 bot" : `${n} bots`} called in the last 24 hours. Last call ${ago(calls.last)} ago, by ${esc(calls.lastBot)}.`
+        : "No bot has called since Prompt Factory started.";
+      let state = "";
+      if (st.running && st.enabled) {
+        state += `<div><h3>Open it in a browser</h3><p class="d">${st.clients === 1 ? "1 browser page is open." : `${st.clients} browser pages are open.`} The access link signs the browser in once; then the plain address works.</p>
           <ul class="web-urls">${st.urls
             .map(
               (u) => `<li><span class="mono">${esc(u)}</span><button class="btn outline sm" data-web-copy="${esc(link(u))}">${ic("copy")}Copy access link</button></li>`
@@ -6879,14 +6889,36 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
             .join("")}</ul>
           <div class="gap-top"><button class="btn outline sm" id="w-token">${ic("rotate")}New token</button></div>
           <p class="help gap-top-sm">A new token signs out all browsers. Use it when a link went to the wrong person.</p></div>`;
-      } else if (st.enabled && st.error) {
-        state = errorHtml(st.error, "The web server did not start");
-      } else state = "";
+      }
+      if (st.running && st.mcp) {
+        state += `<div class="mcp-box"><h3>${ic("bot")}MCP</h3><p class="d">A bot or AI agent adds tasks to your boards and follows them. It cannot change your settings.</p>
+          <ul class="web-urls">${st.urls
+            .map(
+              (u) => `<li><span class="mono">${esc(u)}mcp</span><button class="btn outline sm" data-mcp-copy="${esc(mcpConfig(u))}">${ic("copy")}Copy MCP config</button></li>`
+            )
+            .join("")}</ul>
+          <div class="row2 gap-top">
+            <div class="field"><label for="w-mb">New tasks go to</label><select class="input" id="w-mb">${optionsHtml(
+              boards().map((b) => [b.id, esc(b.name)]),
+              mb?.id || ""
+            )}</select></div>
+            <div class="field"><label for="w-ml">Lane</label><select class="input" id="w-ml">${optionsHtml(
+              (mb?.lanes || []).map((l) => [l.id, esc(l.name)]),
+              ml?.id || ""
+            )}</select></div>
+          </div>
+          <p class="help gap-top-sm">When the bot names no board or lane. A task in Autopilot's lane starts an agent.</p>
+          <p class="help gap-top">${callText}</p>
+          <div class="gap-top"><button class="btn outline sm" id="w-mcp-token">${ic("rotate")}New MCP token</button></div>
+          <p class="help gap-top-sm">A new token stops all bots until you give them the new config.</p></div>`;
+      }
+      if (st.error && (st.enabled || st.mcp)) state = errorHtml(st.error, "The web server did not start");
       main.innerHTML = `
-        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone. This window must stay open.</p>
+        <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone, or let bots add tasks. This window must stay open.</p>
           <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here. The connection is plain HTTP: use it only on a network that you trust, or through a VPN.</div></div></div>
         <div class="stack">
           <label class="check"><input type="checkbox" id="w-on" ${st.enabled ? "checked" : ""}><span>Serve the board to browsers</span></label>
+          <label class="check"><input type="checkbox" id="w-mcp" ${st.mcp ? "checked" : ""}><span>Accept MCP connections from bots and agents</span></label>
           <div class="row2">
             <div class="field"><label for="w-addr">Who can connect</label><select class="input" id="w-addr">${optionsHtml(
               Object.entries(addrOpts).map(([v, l]) => [v, esc(l)]),
@@ -6897,17 +6929,22 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           ${err ? errorHtml(err, "Could not change web access") : ""}
         </div>
         ${state}`;
-      const apply = async () => {
+      const apply = async (e) => {
         const port = Number($("#w-port", main).value);
+        const boardSel = $("#w-mb", main);
+        // A new default board: its first lane.
+        const mcpBoard = boardSel ? boardSel.value : st.mcpBoard;
+        const mcpLane = e?.target === boardSel ? "" : $("#w-ml", main)?.value ?? st.mcpLane;
         try {
-          st = await invoke("set_web", { enabled: $("#w-on", main).checked, address: $("#w-addr", main).value, port });
+          st = await invoke("set_web", { enabled: $("#w-on", main).checked, address: $("#w-addr", main).value, port, mcp: $("#w-mcp", main).checked, mcpBoard, mcpLane });
           render();
         } catch (e) {
           render(String(e));
         }
       };
-      for (const id of ["#w-on", "#w-addr", "#w-port"]) $(id, main).addEventListener("change", apply);
+      for (const id of ["#w-on", "#w-mcp", "#w-addr", "#w-port", "#w-mb", "#w-ml"]) $(id, main)?.addEventListener("change", apply);
       main.querySelectorAll("[data-web-copy]").forEach((b) => (b.onclick = () => copyText(b.dataset.webCopy, "Access link copied")));
+      main.querySelectorAll("[data-mcp-copy]").forEach((b) => (b.onclick = () => copyText(b.dataset.mcpCopy, "MCP config copied")));
       const tk = $("#w-token", main);
       if (tk)
         tk.onclick = async () => {
@@ -6915,6 +6952,14 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
           st = await invoke("new_web_token");
           render();
           toast("New token made", "Copy the new access link for each browser.", "good");
+        };
+      const mt = $("#w-mcp-token", main);
+      if (mt)
+        mt.onclick = async () => {
+          if (!(await confirmDialog({ title: "Make a new MCP token?", text: "All bots stop until you give them the new MCP config.", ok: "New MCP token", danger: true }))) return;
+          st = await invoke("new_mcp_token");
+          render();
+          toast("New MCP token made", "Copy the new MCP config for each bot.", "good");
         };
     };
     render();
