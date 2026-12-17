@@ -384,10 +384,9 @@ body.sb-hidden .tb-tools { display: flex; }
 .topbar .meta { color: var(--text-muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topbar .sep { width: 1px; height: 14px; background: var(--border); flex: none; }
 .topbar .live { display: inline-flex; align-items: center; gap: 6px; color: var(--run-text); }
-/* Filter bar: chips like T3 Code's toolbar toggles, one menu each. */
-.filterbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--toolbar-border); flex-wrap: wrap; }
-.fb-label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; font-weight: 500; margin-right: 4px; }
-.fb-label svg.i { width: 13px; height: 13px; }
+/* The bar over the board: the buttons that add cards, then the Jira sync. */
+.boardbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--toolbar-border); flex-wrap: wrap; }
+/* Filter chips (the Add from Jira dialog): like T3 Code's toolbar toggles, one menu each. */
 .chip-wrap { position: relative; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; max-width: 260px; border-radius: var(--control-radius); border: 1px dashed var(--input); background: none; color: var(--text-muted); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: color 0.15s, background 0.15s, border-color 0.15s; }
 .chip svg.i { width: 13px; height: 13px; flex: none; }
@@ -397,12 +396,10 @@ body.sb-hidden .tb-tools { display: flex; }
 .chip[aria-expanded="true"] { color: var(--text); background: var(--accent-surface); }
 /* An active filter: solid and filled, in neutral tones. The accent means "an agent works". */
 .chip.on { border-style: solid; color: var(--text); border-color: color-mix(in srgb, var(--text-muted) 55%, var(--input)); background: var(--row-active); }
-.fb-div { width: 1px; height: 16px; background: var(--border); margin: 0 4px; flex: none; }
-/* Jira sync at the end of the filter bar: always in reach, also with the sidebar hidden. */
+/* Jira sync at the end of the board bar: always in reach, also with the sidebar hidden. */
 .fb-sync { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fb-sync .lbl { padding-right: 2px; }
 .fb-sync.bad .lbl { color: var(--error-fg); }
-.fb-label .st svg.i { width: 13px; height: 13px; }
 .fmenu { left: 0; right: auto; width: 248px; max-height: 340px; overflow: auto; transform-origin: top left; }
 .fmenu button { align-items: center; width: 100%; font: inherit; color: var(--text); }
 .fmenu .box { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 4px; border: 1px solid var(--input); }
@@ -415,7 +412,7 @@ body.sb-hidden .tb-tools { display: flex; }
 #banner:not(:empty) { padding: 12px 20px 0; display: grid; gap: 8px; }
 
 /* ---------- board ---------- */
-/* The board and the ticket panel share the space under the filter bar. */
+/* The board and the ticket panel share the space under the board bar. */
 .work { position: relative; flex: 1; min-height: 0; display: flex; }
 .board-area { position: relative; flex: 1; min-width: 0; display: flex; isolation: isolate; }
 /* The logo behind the board: large, faint and in the theme's text colour. It does not scroll with the lanes. */
@@ -554,7 +551,7 @@ body.sb-hidden .tb-tools { display: flex; }
 
 /* ---------- drawer (T3 Code's sheet) ---------- */
 .drawer {
-  /* It floats over the filter bar and the board, under the top bar (in .main). */
+  /* It floats over the board bar and the board, under the top bar (in .main). */
   position: absolute; top: var(--topbar-height); right: 0; bottom: 0; width: var(--drawer-w, 520px); max-width: 100%; z-index: 20;
   background: var(--surface); border-left: 1px solid var(--border); box-shadow: -24px 0 48px -24px rgb(0 0 0 / 55%);
   display: flex; flex-direction: column; animation: drawer-in var(--panel-ms) var(--ease-drawer);
@@ -1168,7 +1165,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 @media (max-width: 1100px) {
   :root { --sidebar-width: 224px; }
   .board { --board-pt: 12px; --board-pb: 16px; --lane-gap: 12px; grid-template-columns: repeat(var(--lanes, 4), minmax(200px, 1fr)) calc(30px + var(--lane-gap) / 2); padding: var(--board-pt) calc(16px - var(--lane-gap) / 2) var(--board-pb); }
-  .topbar, .filterbar { padding-left: 16px; padding-right: 16px; }
+  .topbar, .boardbar { padding-left: 16px; padding-right: 16px; }
 }
 /* Narrow: no sidebar. The top bar takes its search and settings, and keeps the needs-you count.
    The board shows one column at a time and snaps between them. */
@@ -1233,7 +1230,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 @keyframes sheet-in { from { translate: 0 16px; opacity: 0; } }
 /* Phones (web access): the title goes, so the needs-you count and the search both fit. */
 @media (max-width: 480px) {
-  .topbar, .filterbar { padding-left: 12px; padding-right: 12px; }
+  .topbar, .boardbar { padding-left: 12px; padding-right: 12px; }
   .topbar { gap: 8px; }
   .topbar h1, .topbar .sep { display: none; }
   .tb-search { width: 128px; }
@@ -1251,16 +1248,11 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .tb-needs { height: 26px; padding: 0 9px; font-size: 12px; }
 /* Compact: the count and the icon only. The title and the label keep the words. */
 :where(.compact) .tb-needs-txt { display: none; }
-/* Filters: one row that scrolls sideways. The refresh button stays at the end of the row. */
-:where(.compact) .filterbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-:where(.compact) .filterbar::-webkit-scrollbar { display: none; }
-:where(.compact) .fb-label { margin-right: 0; }
-:where(.compact) .fb-label .fb-text { display: none; }
+/* The board bar: one tight row. */
+:where(.compact) .boardbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; }
 :where(.compact) .chip-wrap { flex: none; }
 :where(.compact) .chip { flex: none; height: 26px; padding: 0 9px; gap: 5px; max-width: 200px; font-size: 12px; }
-:where(.compact) .fb-div { margin: 0 2px; }
-:where(.compact) .fb-sync { position: sticky; right: -12px; flex: none; margin-right: -12px; padding: 0 12px 0 8px; background: linear-gradient(to right, transparent, var(--canvas) 8px); }
-:where(.compact) .fb-sync:not(.bad) .lbl { display: none; }
+:where(.compact) .fb-sync { flex: none; }
 /* Board */
 :where(.compact) .board { --board-pt: 6px; --board-pb: 12px; --lane-gap: 8px; padding: var(--board-pt) calc(10px - var(--lane-gap) / 2) var(--board-pb); }
 :where(.compact) .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }
@@ -1299,7 +1291,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .lane-ed { padding: 10px; gap: 10px; }
 /* Phones only: what fits a small screen and not a wide one. */
 @media (max-width: 560px) {
-  /* A filter menu opens as a sheet at the bottom, so the scroll row does not cut it off. */
+  /* A filter menu (Add from Jira) opens as a sheet at the bottom. */
   .fmenu { position: fixed; left: 8px; right: 8px; top: auto; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-height: 60dvh; transform-origin: bottom center; z-index: 30; }
   .fmenu button { padding: 9px 10px; }
   .board { grid-template-columns: repeat(var(--lanes, 4), 88%) calc(30px + var(--lane-gap) / 2); }
@@ -1501,7 +1493,7 @@ select.input.ins-sel { min-width: 0; width: 190px; }
 /* ---------- Stats (ui/stats.js) ---------- */
 .stats-view { display: none; flex: 1; min-height: 0; overflow: auto; outline: none; }
 body.view-stats .stats-view { display: block; }
-body.view-stats .filterbar, body.view-stats #banner, body.view-stats .work, body.view-stats .drawer { display: none; }
+body.view-stats .boardbar, body.view-stats #banner, body.view-stats .work, body.view-stats .drawer { display: none; }
 .sb-views { flex: none; display: grid; gap: 1px; padding: 6px 8px 0; }
 .sb-views .sb-label { padding-top: 6px; }
 .sb-views-gap { height: 6px; }

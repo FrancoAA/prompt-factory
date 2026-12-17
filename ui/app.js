@@ -12,7 +12,7 @@ let DEBUG = null;
 const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
 // Commands about a card or a setting of one board. They act on the board the
 // viewer looks at, unless the call names another board.
-const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "set_filter", "autopilot_pause", "draft_dispatch"]);
+const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "autopilot_pause", "draft_dispatch"]);
 const invoke = (cmd, args) => {
   if (BOARD_CMDS.has(cmd) && args && args.board == null) args = { ...args, board: curBoard().id };
   if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
@@ -153,7 +153,7 @@ const boards = () => snap?.config?.boards || [];
 /** The board this viewer looks at (each window and browser has its own). */
 function curBoard() {
   const list = boards();
-  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", lanes: DEFAULT_LANES, automation: {}, filter: {}, autopilot: {} };
+  return list.find((b) => b.id === ui.board) || list[0] || { id: "", name: "Board", icon: "kanban", lanes: DEFAULT_LANES, automation: {}, autopilot: {} };
 }
 const boardById = (id) => boards().find((b) => b.id === id) || null;
 /** Opens a board. The open ticket panel closes when its ticket is not on that board. */
@@ -162,9 +162,7 @@ function setBoard(id) {
   ui.board = id;
   store.set("board", id);
   ui.project = "all";
-  ui.keep.clear();
   ui.laneMenu = null;
-  ui.filterOpen = null;
   if (ui.drawerKey && !snap.tickets.some((t) => t.key === ui.drawerKey && t.board === id)) closeDrawer();
 }
 const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : DEFAULT_LANES);
@@ -310,8 +308,6 @@ const ui = {
   board: null,
   /** The status card of the ticket panel, open or closed, by "<key>|<state>". Unset: the default for the screen. */
   stateOpen: new Map(),
-  /** Cards the user moved that the filter hides: they stay until the filter changes. */
-  keep: new Set(),
   /** Answers the user types to a readiness check's questions: { [action run id]: [text] }. */
   answers: {},
   /** "Also add my answers to Jira", per action run id. */
@@ -328,7 +324,6 @@ const ui = {
   modalOpen: false,
   settingsOpen: false, // the Settings page covers the window (openSettings)
   harnesses: null,
-  filterOpen: null, // name of the open filter menu
   composerOpen: null, // ticket key whose quiet "Message the agent" row is open
   /** The Thread tab's reads, by thread id: { data, at, error, loading, seen }. */
   threadData: {},
@@ -1405,7 +1400,7 @@ function renderShell() {
   setHtml(
     $("#banner"),
     (snap.syncError && ui.syncErrorSeen !== snap.syncError
-      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The filter bar still shows Sync failed.")}</div>`
+      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The bar over the board still shows Sync failed.")}</div>`
       : !snap.t3Online && store.get("hiddenT3", "") !== t3State()
         ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
             snap.t3Installed ? "Agents cannot start until T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
@@ -1417,7 +1412,7 @@ function renderShell() {
       loadBanner() +
       statusBanner(stats)
   );
-  renderFilters();
+  renderBar();
 }
 
 /** The close button of a board banner. A closed banner comes back only when its message changes. */
@@ -1473,86 +1468,14 @@ $("#banner").addEventListener("click", (e) => {
   }
 });
 
-// ------------------------------------------------------------ filter bar
+// ------------------------------------------------------------ board bar
 
-// The board filters work on the board's cards only. They change the view: Jira does not load again, and Autopilot does not use them.
-const DAYS = [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]];
-const FILTERS = [
-  { id: "statuses", label: "Status", icon: "circleHalf", values: (t) => [t.status] },
-  { id: "types", label: "Type", icon: "bookmark", values: (t) => [t.issueType] },
-  { id: "priorities", label: "Priority", icon: "chevronsUp", values: (t) => [t.priority] },
-  { id: "assignees", label: "Assignee", icon: "user", values: (t) => [t.assignee || "Unassigned"] },
-  { id: "labels", label: "Label", icon: "tag", values: (t) => t.labels, optional: true },
-  { id: "components", label: "Component", icon: "box", values: (t) => t.components || [], optional: true },
-  { id: "mrs", label: "Merge request", icon: "gitMerge", values: (t) => mrKinds(t), fixed: true },
-  // The merge request of the card: a GitLab card's own, or the ticket's (agent or GitLab search).
-  { id: "repos", label: "Repository", icon: "repo", values: (t) => [ticketMr(t.key)?.projectPath || (isMrCard(t) ? t.projectName : "")], optional: true },
-  { id: "authors", label: "Author", icon: "user", values: (t) => [ticketMr(t.key)?.author || (isMrCard(t) ? t.reporter : "")], optional: true },
-  { id: "pipelines", label: "Pipeline", icon: "play", values: (t) => [pipelineKind(ticketMr(t.key))], optional: true },
-  // A GitLab card: when its merge request changed or was opened.
-  { id: "updatedDays", label: "Updated", icon: "calendar", single: DAYS },
-  { id: "createdDays", label: "Created", icon: "calendarPlus", single: DAYS },
-];
-const FILTER_BY_ID = Object.fromEntries(FILTERS.map((d) => [d.id, d]));
-/** The pipeline filter's value of a merge request: Passed, Failed, Running, No pipeline, or GitLab's state. */
-function pipelineKind(mr) {
-  if (!mr) return "";
-  const s = mr.pipelineStatus;
-  if (!s) return "No pipeline";
-  if (s === "success") return "Passed";
-  if (s === "failed") return "Failed";
-  if (PIPE_RUNNING.includes(s)) return "Running";
-  return cap(s.replace(/_/g, " "));
-}
-/** A Jira or GitLab time in ms. Jira writes the zone as +hhmm; WebKit wants +hh:mm. */
-const timeOf = (ts) => new Date(String(ts || "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")).getTime();
-
-/** The options of the merge request filter, in menu order: [value, label, tooltip, short label for the chip]. */
-const MR_KINDS = [
-  ["open", "Open", "An open merge request that is ready for review"],
-  ["draft", "Draft", "An open draft merge request"],
-  ["merged", "Merged", "The merge request is merged"],
-  ["mergedNotDone", "Merged, not Done in Jira", "Merged, but the Jira ticket is not Done.", "Merged, not Done"],
-  ["closed", "Closed", "The merge request was closed without a merge"],
-  ["none", "No merge request", "No merge request found"],
-  ["unknown", "Not checked yet", "Not searched yet, or GitLab is not connected"],
-];
-const MR_KIND_LABEL = Object.fromEntries(MR_KINDS.map(([v, l]) => [v, l]));
-let mrUnknownSet = { from: null, set: new Set() };
-/** The merge request kinds of a ticket. A merged MR on a ticket that Jira does not show as done also gives `mergedNotDone`. */
-function mrKinds(t) {
-  const m = snap.mrs?.[t.key];
-  if (!m) {
-    if (mrUnknownSet.from !== snap.mrUnknown) mrUnknownSet = { from: snap.mrUnknown, set: new Set(snap.mrUnknown || []) };
-    return [mrUnknownSet.set.has(t.key) ? "unknown" : "none"];
-  }
-  if (m.state === "merged") return t.statusCategory === "done" ? ["merged"] : ["merged", "mergedNotDone"];
-  if (m.state === "closed") return ["closed"];
-  return [m.draft ? "draft" : "open"];
-}
-
-/** The values a list filter can take, with how many tickets have each. */
-function filterValues(def, f) {
-  const counts = new Map();
-  for (const t of boardTickets()) {
-    if (ui.project !== "all" && t.projectKey !== ui.project) continue;
-    for (const v of def.values(t)) if (v) counts.set(v, (counts.get(v) || 0) + 1);
-  }
-  for (const v of f[def.id]) if (!counts.has(v)) counts.set(v, 0);
-  // The merge request kinds keep their own order.
-  if (def.fixed) return MR_KINDS.filter(([v]) => counts.has(v)).map(([v]) => [v, counts.get(v)]);
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
-
-function renderFilters() {
-  const f = boardFilter();
+// The bar over the board: the buttons that add cards, and the Jira sync.
+function renderBar() {
+  const bar = $("#boardbar");
   // The bar is drawn again on each change; keep the focus on the same control.
-  const bar = $("#filterbar");
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
-  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.dataset.opt != null ? `[data-opt="${CSS.escape(had.dataset.opt)}"]` : had.dataset.filter ? `[data-filter="${had.dataset.filter}"]` : had.dataset.filterClear ? "[data-filter-clear]" : null);
-  const chips = FILTERS.map((def) => chipHtml(def, f, ui.filterOpen === def.id)).join("");
-  const n = filterCount(f) + (ui.search ? 1 : 0);
-  const label = `<span class="fb-label">${ic("filter")}<span class="fb-text">Filter</span></span>`;
+  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.matches("[data-add-jira]") ? "[data-add-jira]" : had.matches("[data-new-task]") ? "[data-new-task]" : null);
   // Jira sync: the time of the last load, and the button that loads again. T3 Code
   // and sync problems show in the banner over the board.
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
@@ -1560,134 +1483,14 @@ function renderFilters() {
   // With Jira, Add from Jira is the main button: the board shows the tickets that the user adds.
   const add = `<button class="btn ${snap.connected ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(snap.connected ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
   const addJira = snap.connected ? `<button class="btn primary xs fb-new" data-add-jira title="Add from Jira (A)">${ic("plus")}<span class="fb-text">Add from Jira</span></button>` : "";
-  setHtml(bar, `${addJira}${add}${label}${chips}${n ? `<button class="btn ghost-muted xs" data-filter-clear="1">Clear all</button>` : ""}${snap.connected ? sync : ""}`);
-  const menu = ui.filterOpen && bar.querySelector(".fmenu");
-  placeFilterMenu(menu);
-  if (keep && bar.querySelector(keep) && !(menu && had?.dataset.filter)) bar.querySelector(keep).focus();
-  else if (menu && had?.dataset.filter) menu.querySelector('[role^="menuitem"]')?.focus();
-  else if (had && !bar.contains(document.activeElement)) bar.querySelector("[data-filter]")?.focus();
+  setHtml(bar, `${addJira}${add}${snap.connected ? sync : ""}`);
+  if (keep && bar.querySelector(keep)) bar.querySelector(keep).focus();
 }
 
-/**
- * In the compact view the filter row scrolls sideways, so it would cut off a
- * menu that opens under a chip. On a large screen the menu is then fixed under
- * its chip. (On a phone it is a sheet at the bottom: see styles.css.)
- */
-function placeFilterMenu(menu) {
-  if (!menu || !document.documentElement.classList.contains("compact") || PHONE?.matches) return;
-  const chip = menu.parentElement.querySelector(".chip").getBoundingClientRect();
-  menu.style.position = "fixed";
-  menu.style.top = `${Math.round(chip.bottom + 6)}px`;
-  menu.style.left = `${Math.round(Math.max(8, Math.min(chip.left, innerWidth - menu.offsetWidth - 8)))}px`;
-}
-// A fixed menu does not move with the row: close it when the row scrolls or the window changes size.
-$("#filterbar").addEventListener("scroll", () => {
-  if (ui.filterOpen && $("#filterbar .fmenu")?.style.position === "fixed") {
-    ui.filterOpen = null;
-    renderFilters();
-  }
-});
-window.addEventListener("resize", () => {
-  if (ui.filterOpen) renderFilters();
-});
-
-function chipHtml(def, f, open) {
-    let active = false;
-    let text = def.label;
-    let menu = "";
-    if (def.single) {
-      const cur = def.single.find(([v]) => v === f[def.id]) || def.single[0];
-      active = f[def.id] !== 0;
-      if (active) text = `${def.label}: ${cur[1].replace("Last ", "")}`;
-      if (open)
-        menu = def.single
-          .map(([v, l]) => `<button role="menuitemradio" aria-checked="${v === f[def.id]}" data-opt="${v}"><span class="box">${v === f[def.id] ? ic("check") : ""}</span><span class="lbl">${l}</span></button>`)
-          .join("");
-    } else {
-      const vals = filterValues(def, f);
-      const sel = f[def.id];
-      active = sel.length > 0;
-      if (def.optional && !vals.length) return "";
-      // No GitLab and no agent merge requests: every ticket is "not checked", so the filter says nothing.
-      if (def.fixed && !active && vals.every(([v]) => v === "unknown")) return "";
-      const name = (v) => (def.fixed ? MR_KIND_LABEL[v] || v : v);
-      const tip = (v) => (def.fixed ? MR_KINDS.find((k) => k[0] === v)?.[2] || "" : "");
-      // The chip uses the short name of a merge request kind, when it has one.
-      const short = (v) => (def.fixed ? MR_KINDS.find((k) => k[0] === v)?.[3] || name(v) : v);
-      if (active) text = `${def.fixed ? "MR" : def.label}: ${sel.length === 1 ? short(sel[0]) : `${sel.length} selected`}`;
-      if (open)
-        menu =
-          vals
-            .map(([v, n]) => {
-              const on = sel.includes(v);
-              const t = tip(v);
-              return `<button role="menuitemcheckbox" aria-checked="${on}" data-opt="${esc(v)}"${t ? ` title="${esc(t)}"` : ""}><span class="box">${on ? ic("check") : ""}</span><span class="lbl">${esc(name(v))}</span><span class="n">${n}</span></button>`;
-            })
-            .join("") + (active ? `<div class="sep"></div><button data-opt-clear="1"><span class="box"></span><span class="lbl">Clear ${esc(def.label.toLowerCase())}</span></button>` : "");
-    }
-    return `<div class="chip-wrap"><button class="chip ${active ? "on" : ""}" data-filter="${def.id}" aria-haspopup="menu" aria-expanded="${open}">${ic(def.icon)}<span class="tx">${esc(text)}</span>${ic("chevronDown", "chev")}</button>${
-      open ? `<div class="menu fmenu" role="menu" aria-label="${esc(def.label)}" data-for="${def.id}">${menu || '<div class="fempty">No values on this board.</div>'}</div>` : ""
-    }</div>`;
-}
-
-/** Saves the board filter. It changes only the view: Jira does not load again. */
-async function applyFilter(f) {
-  const prev = boardFilter();
-  ui.keep.clear();
-  const b = curBoard();
-  b.filter = f;
-  render();
-  try {
-    applySnapshot(await invoke("set_filter", { filter: f }));
-  } catch (err) {
-    b.filter = prev;
-    toast("Could not apply the filter", err, "error");
-    render();
-  }
-}
-const LIST_FILTERS = ["statuses", "types", "priorities", "assignees", "labels", "components", "mrs", "repos", "authors", "pipelines"];
-const NO_FILTER = { updatedDays: 0, createdDays: 0, ...Object.fromEntries(LIST_FILTERS.map((k) => [k, []])) };
-/** Clear all: the filters and the search. */
-function clearAll() {
-  ui.filterOpen = null;
-  if (ui.search) setSearch("");
-  if (filterCount()) applyFilter({ ...NO_FILTER });
-}
-
-$("#filterbar").addEventListener("click", (e) => {
+$("#boardbar").addEventListener("click", (e) => {
   if (e.target.closest("#btn-sync")) return syncNow();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-add-jira]")) return openAddDialog();
-  const f = boardFilter();
-  if (e.target.closest("[data-filter-clear]")) return clearAll();
-  const menu = e.target.closest(".fmenu");
-  if (menu) {
-    const def = FILTERS.find((d) => d.id === menu.dataset.for);
-    const opt = e.target.closest("[data-opt]");
-    if (e.target.closest("[data-opt-clear]")) {
-      ui.filterOpen = null;
-      return applyFilter({ ...f, [def.id]: [] });
-    }
-    if (!opt) return;
-    if (def.single) {
-      ui.filterOpen = null;
-      return applyFilter({ ...f, [def.id]: Number(opt.dataset.opt) });
-    }
-    const v = opt.dataset.opt;
-    const sel = f[def.id].includes(v) ? f[def.id].filter((x) => x !== v) : [...f[def.id], v];
-    return applyFilter({ ...f, [def.id]: sel });
-  }
-  const chip = e.target.closest("[data-filter]");
-  if (!chip) return;
-  const def = FILTERS.find((d) => d.id === chip.dataset.filter);
-  ui.filterOpen = ui.filterOpen === def.id ? null : def.id;
-  renderFilters();
-});
-document.addEventListener("pointerdown", (e) => {
-  if (ui.filterOpen && !e.target.closest(".chip-wrap")) {
-    ui.filterOpen = null;
-    renderFilters();
-  }
 });
 
 // The narrow window has no sidebar: the top bar picks the board.
@@ -1743,11 +1546,11 @@ document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#board .card") || $("#board-view").classList.contains("hidden")) return;
   if (openAgentThread(ui.drawerKey)) e.preventDefault();
 });
-/** Loads the tickets from Jira again (the button at the end of the filter bar). */
+/** Loads the tickets from Jira again (the button at the end of the board bar). */
 async function syncNow() {
   if (snap.syncing) return;
   snap.syncing = true;
-  renderFilters();
+  renderBar();
   try {
     applySnapshot(await invoke("refresh"));
   } catch (err) {
@@ -1791,7 +1594,7 @@ document.addEventListener("keydown", (e) => {
 
 /*
  * The ticket panel's width: drag its left edge, or use the arrow keys on it.
- * The panel floats over the board and the filter bar. The width stays for the
+ * The panel floats over the board and the board bar. The width stays for the
  * next start.
  */
 const DRAWER_DEFAULT = 520;
@@ -1850,30 +1653,9 @@ window.addEventListener("resize", syncDock);
 
 // ------------------------------------------------------------ board
 
-/** The board filter. It works on the board's cards only. */
-function boardFilter() {
-  const f = curBoard().filter || {};
-  return {
-    updatedDays: f.updatedDays || 0,
-    createdDays: f.createdDays || 0,
-    ...Object.fromEntries(LIST_FILTERS.map((k) => [k, f[k] || []])),
-  };
-}
-function filterCount(f = boardFilter()) {
-  return (f.updatedDays ? 1 : 0) + (f.createdDays ? 1 : 0) + LIST_FILTERS.filter((k) => f[k].length).length;
-}
-/** The time `ts` is in the last `days` days (no time: yes). */
-const within = (ts, days) => !days || !ts || !(timeOf(ts) < Date.now() - days * 864e5);
-function passesFilter(t, f) {
-  return within(t.created, f.createdDays) && within(t.updated, f.updatedDays) && LIST_FILTERS.every((k) => !f[k].length || FILTER_BY_ID[k].values(t).some((v) => f[k].includes(v)));
-}
+/** The board's cards that the project list and the search show. */
 function visibleTickets() {
-  const f = boardFilter();
-  return boardTickets().filter((t) => {
-    if (ui.project !== "all" && t.projectKey !== ui.project) return false;
-    if (ui.search && !`${t.key} ${t.summary}`.toLowerCase().includes(ui.search)) return false;
-    return passesFilter(t, f) || ui.keep.has(t.key);
-  });
+  return boardTickets().filter((t) => (ui.project === "all" || t.projectKey === ui.project) && (!ui.search || `${t.key} ${t.summary}`.toLowerCase().includes(ui.search)));
 }
 
 const ROLE_ICON = { new: "circleDashed", work: "circleHalf", qa: "shield", done: "checkCircle" };
@@ -1891,12 +1673,10 @@ const waits = (t) => needsYou(run(t.key));
 function renderBoard() {
   const tickets = visibleTickets();
   const board = $("#board");
-  // No match for the search or the filters: one message for the whole board.
-  if (!tickets.length && boardTickets().length && (ui.search || filterCount() > 0)) {
-    const what = ui.search ? `No tickets match “${esc(clip(ui.search, 40))}”` : "No tickets match the filters";
-    const btn = ui.search && !filterCount() ? "Clear search" : ui.search ? "Clear search and filters" : "Clear filters";
+  // No match for the search: one message for the whole board.
+  if (!tickets.length && boardTickets().length && ui.search) {
     board.classList.add("is-empty");
-    setHtml(board, `<div class="board-empty">${ic(ui.search ? "search" : "filter")}<b>${what}</b><span>${boardTickets().length} tickets are loaded.</span><button class="btn outline sm" data-filter-clear-board="1">${btn}</button></div>`);
+    setHtml(board, `<div class="board-empty">${ic("search")}<b>No tickets match “${esc(clip(ui.search, 40))}”</b><span>${boardTickets().length} tickets are on the board.</span><button class="btn outline sm" data-clear-search="1">Clear search</button></div>`);
     return;
   }
   // No card yet: the board shows the tickets that the user adds.
@@ -2257,7 +2037,7 @@ function agentRowHtml(r, look, l2) {
 // ---- drag and drop (pointer events: works the same in every webview)
 
 $("#board").addEventListener("click", (e) => {
-  if (e.target.closest("[data-filter-clear-board]")) return clearAll();
+  if (e.target.closest("[data-clear-search]")) return setSearch("");
   if (e.target.closest("[data-add-jira]")) return openAddDialog();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
@@ -2559,32 +2339,14 @@ async function onDrop(key, from, to) {
   }
 }
 
-/**
- * After a move: say which lane steps started, and keep the card on the board
- * when the filter hides its new status (else it seems to go nowhere).
- */
+/** After a move: say which lane agent steps started. */
 function dropFeedback(key, from, target) {
-  const t = ticket(key);
-  if (!t || !target) return;
+  if (!ticket(key) || !target) return;
   const started = stepsFrom(target, from)
     .map((s) => (snap.config.actions || []).find((a) => a.id === s.action))
     .filter((a) => a?.kind === "agent")
     .map((a) => a.name);
-  const f = boardFilter();
-  const hidden = !passesFilter(t, f);
-  if (hidden) ui.keep.add(key);
-  if (!hidden && !started.length) return;
-  const parts = [];
-  if (started.length) parts.push(`${started.join(" and ")} started. The result shows on the card.`);
-  if (hidden) {
-    const why = f.statuses.length && !f.statuses.includes(t.status) ? `The Status filter hides "${t.status}"` : "The board filter hides it";
-    parts.push(`${why}. The card stays until you change the filter.`);
-  }
-  const showStatus = hidden && f.statuses.length && !f.statuses.includes(t.status);
-  toast(`${key} is in ${target.name}`, parts.join(" "), hidden ? "warn" : "", {
-    action: showStatus ? { label: `Show "${t.status}" on the board`, run: () => applyFilter({ ...f, statuses: [...f.statuses, t.status] }) } : null,
-  });
-  renderBoard();
+  if (started.length) toast(`${key} is in ${target.name}`, `${started.join(" and ")} started. The result shows on the card.`);
 }
 
 /**
@@ -4552,9 +4314,6 @@ document.addEventListener("keydown", (e) => {
     ui.laneMenu = null;
     renderBoard();
     $(`[data-lane-menu="${CSS.escape(id)}"]`)?.focus();
-  } else if (ui.filterOpen) {
-    ui.filterOpen = null;
-    renderFilters();
   } else if (ui.dismiss) cancelDismiss(true);
   else if (ui.menuOpen) {
     ui.menuOpen = false;
@@ -5238,8 +4997,8 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     first?.classList.toggle("sp-dup", names.includes(first.textContent.trim().toLowerCase()));
   }).observe(spage, { childList: true, subtree: true });
 
-  // The parts of the config that this page saves. The connections, web access
-  // and the board filters have their own commands (save_settings keeps them).
+  // The parts of the config that this page saves. The connections and web
+  // access have their own commands (save_settings keeps them).
   const OWN = new Set(["jira", "gitlab", "web"]);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   /** The number of changed settings: each top-level part, each part of a board, each secret. */
@@ -5251,7 +5010,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       const a = was.boards.find((b) => b.id === id);
       const b = cfg.boards.find((x) => x.id === id);
       if (!a || !b) n++;
-      else for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (k !== "filter" && !same(a[k], b[k])) n++;
+      else for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!same(a[k], b[k])) n++;
     }
     return n;
   };
@@ -6013,7 +5772,7 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
         <div class="exp-col"><b>${ic("x")}Not in the file</b><ul>
           <li>Cards, agent runs and stage results</li>
           <li>Tokens and passwords (a webhook keeps only the name of its secret header)</li>
-          <li>Your filters and Autopilot settings</li>
+          <li>Your Autopilot settings</li>
           <li>The T3 Code projects of the stages, because they are of this computer</li>
         </ul></div>
       </div>

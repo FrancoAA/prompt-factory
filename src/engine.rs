@@ -2,7 +2,7 @@
 //! or back to the implementation agent with the QA findings.
 
 use crate::actions::{self, ActionRun, now};
-use crate::config::{Board, BoardFilter, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step};
+use crate::config::{Board, Config, Harness, Lane, LaneStep, Vault, app_data_dir, step};
 use crate::gitlab::{GitLab, GlUser, MergeRequest};
 use crate::jira::{Jira, Me, Ticket, Transition};
 use crate::prompts;
@@ -339,9 +339,6 @@ pub struct Snapshot {
     pub action_runs: Vec<ActionRun>,
     /// Ticket key → its merge request: the run's, else one that GitLab search found.
     pub mrs: BTreeMap<String, MergeRequest>,
-    /// Tickets with no merge request in `mrs` that were not searched yet (or
-    /// could not be: no GitLab). "No merge request" is not sure for them.
-    pub mr_unknown: Vec<String>,
     /// The Autopilot button in the top bar, by board id.
     pub autopilot: BTreeMap<String, crate::autopilot::Status>,
     /// The last read of each board source, by `board|source`.
@@ -634,23 +631,16 @@ impl Shared {
         for (k, r) in runs.iter_mut() {
             r.live = live.contains(k);
         }
-        let (mrs, mr_unknown) = {
+        let mrs: BTreeMap<String, MergeRequest> = {
             let found = self.found_mrs.lock().unwrap();
-            let mrs: BTreeMap<String, MergeRequest> = tickets
+            tickets
                 .iter()
                 .filter_map(|t| {
                     let key = &t.ticket.key;
                     let found = found.get(key).and_then(|f| f.mr.as_ref()).or_else(|| card_mrs.get(key));
                     pick_mr(runs.get(key).and_then(|r| r.mr.as_ref()), found).map(|m| (key.clone(), m.clone()))
                 })
-                .collect();
-            let unknown: Vec<String> = tickets
-                .iter()
-                .map(|t| &t.ticket.key)
-                .filter(|k| !mrs.contains_key(*k) && !found.get(*k).is_some_and(|f| f.searched))
-                .cloned()
-                .collect();
-            (mrs, unknown)
+                .collect()
         };
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
@@ -662,7 +652,6 @@ impl Shared {
             seq,
             board,
             mrs,
-            mr_unknown,
             connected: jira.is_some(),
             cloud: jira.map(|j| j.is_cloud()).unwrap_or(false),
             me: self.me.lock().unwrap().clone(),
@@ -1105,18 +1094,6 @@ pub fn disconnect(sh: &S) {
     // The boards keep their tickets: a connection with a new token shows them again.
     *sh.sync_error.lock().unwrap() = None;
     sh.emit();
-}
-
-/// Saves a board's filter. It changes only the view: Jira does not load again.
-pub async fn set_filter(sh: &S, board: &str, f: BoardFilter) -> Result<()> {
-    {
-        let mut cfg = sh.config.lock().unwrap();
-        let b = cfg.board_mut(board).ok_or_else(|| anyhow!("There is no board \"{board}\"."))?;
-        b.filter = f;
-        cfg.save()?;
-    }
-    sh.emit();
-    Ok(())
 }
 
 // ---------------------------------------------------------------- GitLab
