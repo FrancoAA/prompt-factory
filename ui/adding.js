@@ -28,10 +28,12 @@ function addedToast(res, lane) {
   toast("Nothing was added", notes.join(" "), "warn");
 }
 
-/** Opens the card, also when the board's filters hide it. */
+/** Opens the card, also when the search or the project list hides it. */
 function showCard(key) {
-  if (ticket(key)) ui.keep.add(key);
-  renderBoard();
+  if (hiddenOnBoard(key)) {
+    ui.project = "all";
+    setSearch("");
+  }
   openDrawer(key);
 }
 
@@ -45,16 +47,16 @@ async function addFromText(text, lane = "") {
   }
 }
 
-/** A ticket that the board has, but that the filters, the search or the project list hide. */
+/** A ticket that the board has, but that the search or the project list hides. */
 const hiddenOnBoard = (key) => !!ticket(key) && !visibleTickets().some((t) => t.key === key);
 
 /** The values of the dialog's filter menus (projects, statuses, types, priorities), read once. */
 let pickOptions = null;
 
+const DAYS = [[0, "Any time"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [180, "Last 6 months"]];
 /**
- * The dialog's filters. They search Jira (unlike the board filters, which
- * work on the board's cards). `list`: the menu's values as [value, label];
- * `suggest`: Jira suggests the values while the user types.
+ * The dialog's filters. They search Jira. `list`: the menu's values as
+ * [value, label]; `suggest`: Jira suggests the values while the user types.
  */
 const PICK_FILTERS = [
   { id: "projects", label: "Project", icon: "folder", list: (o) => o.projects.map((p) => [p.key, `${p.name} (${p.key})`, p.key]), find: true },
@@ -186,7 +188,7 @@ function openAddDialog({ lane = "" } = {}) {
     const hidden = t.onBoard && hiddenOnBoard(t.key);
     const on = st.pick.has(t.key);
     const tag = t.onBoard
-      ? `<span class="pk-tag">${ic("kanban")}${hidden ? `Hidden by your filters · <button type="button" class="link-btn" data-ad-show="${esc(t.key)}">Show</button>` : "On the board"}</span>`
+      ? `<span class="pk-tag">${ic("kanban")}${hidden ? `Hidden on the board · <button type="button" class="link-btn" data-ad-show="${esc(t.key)}">Show</button>` : "On the board"}</span>`
       : "";
     return `<label class="pk-row ${t.onBoard ? "on" : on ? "sel" : ""}"><input type="checkbox" class="pk-check" data-ad-key="${esc(t.key)}" ${t.onBoard ? "disabled" : on ? "checked" : ""} aria-label="${esc(`${t.key}: ${t.summary}`)}"><span class="pk-k">${esc(
       t.key

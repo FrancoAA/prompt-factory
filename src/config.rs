@@ -706,34 +706,6 @@ pub struct GitLabConfig {
     pub url: String,
 }
 
-/// Board filter. It changes only the view: it works on the board's cards, and
-/// Autopilot does not use it. Empty lists mean "all".
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct BoardFilter {
-    /// Show only tickets updated in the last N days. 0 = all.
-    pub updated_days: u32,
-    /// Show only tickets created in the last N days. 0 = all. A GitLab card:
-    /// when its merge request was opened.
-    pub created_days: u32,
-    pub statuses: Vec<String>,
-    pub types: Vec<String>,
-    pub priorities: Vec<String>,
-    pub labels: Vec<String>,
-    pub components: Vec<String>,
-    /// Assignee display names. "" is a ticket with no assignee.
-    pub assignees: Vec<String>,
-    /// The merge request kinds to show: none | open | draft | merged | closed |
-    /// unknown (not checked yet) | mergedNotDone (merged, but the ticket is
-    /// not in a Jira Done status).
-    pub mrs: Vec<String>,
-    /// The merge request's repository (`group/app`), author and pipeline
-    /// (Passed | Failed | Running | No pipeline | another GitLab state).
-    pub repos: Vec<String>,
-    pub authors: Vec<String>,
-    pub pipelines: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -750,8 +722,6 @@ pub struct Config {
     pub old_lanes: Option<Vec<Lane>>,
     #[serde(rename = "automation", skip_serializing)]
     pub old_automation: Option<Automation>,
-    #[serde(rename = "filter", skip_serializing)]
-    pub old_filter: Option<BoardFilter>,
     #[serde(rename = "autopilot", skip_serializing)]
     pub old_autopilot: Option<Autopilot>,
     pub agents: Agents,
@@ -778,8 +748,8 @@ pub struct Config {
 /// The id of the board that a config from before boards becomes.
 pub const FIRST_BOARD: &str = "dev";
 
-/// A board: where its cards come from, its lanes, its agent pipeline, its
-/// filter and its Autopilot. The other settings are for all boards.
+/// A board: where its cards come from, its lanes, its agent pipeline and its
+/// Autopilot. The other settings are for all boards.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Board {
@@ -792,7 +762,6 @@ pub struct Board {
     pub lanes: Vec<Lane>,
     /// The agent pipeline: the lane after each agent step.
     pub automation: Automation,
-    pub filter: BoardFilter,
     /// The steps Prompt Factory does without the user on this board.
     pub autopilot: Autopilot,
     /// The board's own agent steps. Lane steps `stage:<id>` start them.
@@ -817,7 +786,6 @@ impl Default for Board {
             icon: "kanban".into(),
             lanes: default_lanes(),
             automation: Automation::default(),
-            filter: BoardFilter::default(),
             autopilot: Autopilot::default(),
             stages: Vec::new(),
             sources: Vec::new(),
@@ -1249,7 +1217,6 @@ impl Default for Config {
             actions: vec![],
             old_lanes: None,
             old_automation: None,
-            old_filter: None,
             old_autopilot: None,
             agents: Agents::default(),
             last_project_id: None,
@@ -1297,18 +1264,12 @@ impl Config {
 
     /// A config from before boards: its settings become the first board.
     pub fn migrate(&mut self) {
-        let (lanes, automation, filter, autopilot) = (
-            self.old_lanes.take(),
-            self.old_automation.take(),
-            self.old_filter.take(),
-            self.old_autopilot.take(),
-        );
+        let (lanes, automation, autopilot) = (self.old_lanes.take(), self.old_automation.take(), self.old_autopilot.take());
         if !self.boards.is_empty() {
             return;
         }
         let mut b = Board {
             automation: automation.unwrap_or_default(),
-            filter: filter.unwrap_or_default(),
             autopilot: autopilot.unwrap_or_default(),
             ..Board::default()
         };
@@ -1718,7 +1679,7 @@ mod tests {
         assert_eq!((b.id.as_str(), b.name.as_str()), (FIRST_BOARD, "Development"));
         assert!(b.lane("lane-9").is_some());
         assert_eq!(b.automation.max_rounds, 4);
-        assert!(b.filter.updated_days == 30 && b.autopilot.pick_up);
+        assert!(b.autopilot.pick_up);
         assert_eq!(b.autopilot.max_agents, 2);
         let out = serde_json::to_string(&cfg).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();

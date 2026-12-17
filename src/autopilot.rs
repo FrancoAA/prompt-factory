@@ -278,8 +278,8 @@ fn note_not_started(board: &str, key: &str, why: String) {
 }
 
 /// The tickets of the board to start, in order, and the ones in the lane it
-/// skips. The board filters change only the view: the user put each card of
-/// the lane there, so Autopilot looks at all of them.
+/// skips. The search and the project list change only the view: the user put
+/// each card of the lane there, so Autopilot looks at all of them.
 pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
     let ap = &b.autopilot;
     let lane = from_lane(b);
@@ -1051,19 +1051,6 @@ mod tests {
         let mut b: Board = serde_json::from_str(&off).unwrap();
         b.normalize(&Default::default());
         assert_eq!(b.lanes.len(), 3);
-    }
-
-    #[test]
-    fn the_filters_do_not_stop_autopilot() {
-        let mut c = cfg();
-        let mut bug = t("A-2", "Highest", "2026-01-01", &["agent-ok"]);
-        bug.ticket.issue_type = "Bug".into();
-        let tickets = vec![t("A-1", "Low", "2026-01-01", &["agent-ok"]), bug];
-        c.filter.types = vec!["Task".into()];
-        c.filter.mrs = vec!["open".into()];
-        let (next, skip) = queue(&c, &tickets, &BTreeMap::new());
-        assert_eq!(next.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["A-2", "A-1"]);
-        assert!(skip.is_empty());
     }
 
     #[test]

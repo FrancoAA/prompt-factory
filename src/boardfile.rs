@@ -7,7 +7,7 @@
 //! Autopilot is off on the new board, each effect asks first, and the preview
 //! lists each shell command and webhook that the file adds.
 
-use crate::config::{ActionKind, Autopilot, Board, BoardFilter, Config, CustomAction, Workspace, step};
+use crate::config::{ActionKind, Autopilot, Board, Config, CustomAction, Workspace, step};
 use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -57,9 +57,8 @@ pub struct Imported {
 pub fn export(cfg: &Config, board_id: &str) -> Result<String> {
     let b = cfg.boards.iter().find(|b| b.id == board_id).ok_or_else(|| anyhow!("The board is gone."))?;
     let mut board = b.clone();
-    // Not part of a shared board: the user's view and Autopilot, and the T3
-    // Code project ids, which are of this computer only.
-    board.filter = BoardFilter::default();
+    // Not part of a shared board: Autopilot, and the T3 Code project ids,
+    // which are of this computer only.
     board.autopilot = Autopilot::default();
     for st in board.stages.iter_mut() {
         st.project_id.clear();
@@ -145,7 +144,6 @@ pub fn import(cfg: &Config, text: &str) -> Result<Imported> {
         _ => vec![],
     };
     board.id.clear();
-    board.filter = BoardFilter::default();
     board.autopilot = Autopilot::default();
     if board.name.trim().is_empty() {
         board.name = "Imported board".into();

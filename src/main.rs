@@ -26,7 +26,7 @@ mod themes;
 mod threads;
 mod web;
 
-use config::{BoardFilter, Config};
+use config::Config;
 use engine::{DispatchRequest, Draft, S, Shared, Snapshot};
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -191,10 +191,9 @@ commands! {
             sources_changed = boards_differ(&cur, &config, |b| b.sources.clone());
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
-            // The Jira and GitLab connections and the board filters have their own commands.
+            // The Jira and GitLab connections have their own commands.
             // Web access too (Settings → App → Web access applies at once).
             let (jira, gitlab, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone());
-            let filters: Vec<(String, config::BoardFilter)> = cur.boards.iter().map(|b| (b.id.clone(), b.filter.clone())).collect();
             // A deleted action's secret goes too.
             for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
                 config::delete_secret(config::Vault::Action, &gone.id);
@@ -202,11 +201,6 @@ commands! {
             *cur = config;
             cur.jira = jira;
             cur.gitlab = gitlab;
-            for (id, f) in filters {
-                if let Some(b) = cur.board_mut(&id) {
-                    b.filter = f;
-                }
-            }
             cur.web = web;
             cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
             // A template equal to the default is saved as "default".
@@ -623,11 +617,6 @@ commands! {
     async fn stats_data(&sh) -> stats::StatsData {
         let sh = sh.inner().clone();
         tokio::task::spawn_blocking(move || stats::collect(&sh)).await.map_err(err)
-    }
-
-    async fn set_filter(&sh, filter: BoardFilter, board: Option<String>) -> Snapshot {
-        let board = board.unwrap_or_else(|| sh.config().first_board());
-        snap(&sh, engine::set_filter(&sh, &board, filter).await)
     }
 
     async fn connect_gitlab(&sh, url: String, token: String) -> Snapshot {
