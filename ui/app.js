@@ -2103,6 +2103,7 @@ function agentRowHtml(r, look, l2) {
 
 $("#board").addEventListener("click", (e) => {
   if (e.target.closest("[data-clear-search]")) return setSearch("");
+  if (e.target.closest("[data-open-gitlab]")) return openSettings("gitlab");
   if (e.target.closest("[data-add-cards]")) return openAddDialog({ kind: mainPick() });
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
