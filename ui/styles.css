@@ -458,7 +458,7 @@ body.sb-hidden .tb-tools { display: flex; }
 .col:hover .lane-btn, .lane-btn:focus-visible, .lane-btn[aria-expanded="true"] { opacity: 1; }
 @media (hover: none) { .lane-btn { opacity: 1; } }
 .board.dragging .col-tools { display: none; }
-.lane-menu { width: 200px; }
+.lane-menu { width: 216px; }
 .menu button.danger b, .menu button.danger svg.i { color: var(--error-fg); }
 .lane-add {
   align-self: start; margin-inline-start: calc(var(--lane-gap) / 2); width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer;
@@ -499,6 +499,13 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-thread:hover { background: var(--accent-surface); color: var(--text); }
 .card-thread:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (hover: none) { .card-thread { opacity: 1; } }
+/* Remove from the board: the last thing in the row, only under the pointer (it takes no space before). A touch screen uses the panel's menu. */
+.card-rm { margin: -4px -6px -4px auto; flex: none; display: none; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--icon-muted); cursor: pointer; transition: background-color 0.12s, color 0.12s; }
+.card-top .prio ~ .card-rm, .card-thread ~ .card-rm { margin-left: -4px; }
+.card-rm svg.i { width: 14px; height: 14px; }
+@media (hover: hover) { .card:hover .card-rm, .card:focus-visible .card-rm { display: inline-grid; } }
+.card-rm:hover { background: var(--accent-surface); color: var(--text); }
+.card.drag-clone .card-rm { display: none; }
 .card.drag-clone .card-thread { opacity: 0; }
 /* A local task: only Prompt Factory has it. Quiet, like the key. */
 .tag-local { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }

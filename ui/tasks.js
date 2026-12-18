@@ -316,25 +316,6 @@ async function openTaskDialog({ lane = "", edit = "", toJira = "" } = {}) {
   if (st.where === "jira") await loadProjects();
 }
 
-/** Deletes a local task after a question. */
-async function deleteTask(key) {
-  const r = run(key);
-  const yes = await confirmDialog({
-    title: `Delete ${key}?`,
-    text: `Prompt Factory deletes the task and its comments${r ? " and stops tracking its agent run. The T3 Code threads and the branch stay" : ""}. You cannot undo this.`,
-    ok: "Delete task",
-    danger: true,
-  });
-  if (!yes) return;
-  try {
-    applySnapshot(await invoke("delete_task", { key }));
-    if (ui.drawerKey === key) closeDrawer();
-    toast(`${key} deleted`);
-  } catch (e) {
-    toast(`Could not delete ${key}`, e, "error");
-  }
-}
-
 // "N" makes a new task, like "/" finds one.
 document.addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || ui.modalOpen || ui.settingsOpen) return;

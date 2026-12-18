@@ -1713,10 +1713,11 @@ function renderBoard() {
       empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
     }
     const open = ui.laneMenu === c.id;
+    const clear = open && all.length > 1 && c.id === doneLaneOf(curBoard()) ? clearable(c.id).length : 0;
     const item = (act, icon, label, danger = false) =>
       `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
     const menu = open
-      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${clear ? `${item("clear", "x", `Clear done cards (${clear})`)}<div class="sep"></div>` : ""}${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
@@ -1814,7 +1815,7 @@ function cardHtml(t) {
         : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
     }${r?.autopilot ? `<span class="ap-tag" title="Autopilot started this agent">${ic("pilot")}Auto</span>` : ""}${
       apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
-    }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}</div>
+    }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}${cardRemoveHtml(t)}</div>
     <div class="title">${esc(t.summary)}</div>
     ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}${apLineHtml(t)}
@@ -1844,6 +1845,10 @@ function cardThreadHtml(t) {
   const tip = `Open the agent thread in T3 Code (T): ${[th.label, threadState(th)].filter(Boolean).join(" · ")}`;
   return `<button class="card-thread ${th.state ? `live th-${th.state}` : ""}" data-url="${esc(th.link)}" title="${esc(tip)}" aria-label="${esc(tip)}">${ic("thread")}</button>`;
 }
+
+/** The × of a card (the pointer is on it). The keyboard path is the Delete key. */
+const cardRemoveHtml = (t) =>
+  cardWorks(t) ? "" : `<button class="card-rm" data-card-rm="${esc(t.key)}" tabindex="-1" title="Remove from the board (Delete)" aria-label="Remove ${esc(keyLabel(t.key))} from the board">${ic("x")}</button>`;
 
 /**
  * Why Autopilot does not start a card of its lane now ("" when it does, or
@@ -2041,6 +2046,8 @@ $("#board").addEventListener("click", (e) => {
   if (e.target.closest("[data-add-jira]")) return openAddDialog();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
+  const rm = e.target.closest("[data-card-rm]");
+  if (rm) return removeCards([rm.dataset.cardRm]);
   const tog = e.target.closest("[data-lane-menu]");
   if (tog) {
     ui.laneMenu = ui.laneMenu === tog.dataset.laneMenu ? null : tog.dataset.laneMenu;
@@ -2080,6 +2087,46 @@ async function saveLanes(list, done) {
     toast("Could not change the lanes", err, "error");
   }
 }
+/** True while an agent, a stage or an action works on the card: it cannot leave the board. */
+const cardWorks = (t) => isBusy(run(t.key)) || (snap.actionRuns || []).some((x) => x.key === t.key && x.state === "running" && (!x.board || x.board === t.board));
+/** The cards that Clear done cards removes: the ones that the lane shows, but none that works or waits for an answer. */
+function clearable(id) {
+  const asks = (t) => run(t.key)?.phase === "needsInput" || ["input", "waits"].includes(stageNow(t)?.state);
+  return visibleTickets().filter((t) => t.column === id && !cardWorks(t) && !asks(t));
+}
+/**
+ * Takes cards off the board at once, with Undo in the toast. `done`: the
+ * toast's title for n cards (default: the card's key).
+ */
+async function removeCards(keys, done = null) {
+  if (!keys.length) return;
+  const cards = keys.map((k) => ticket(k)).filter(Boolean);
+  const label = keyLabel(keys[0]);
+  // The focus goes to the next card of the lane, else to the one before it.
+  const el = document.activeElement?.closest?.("#board .card");
+  const col = el && keys.includes(el.dataset.key) ? [...el.closest(".col").querySelectorAll(".card")] : [];
+  const at = col.indexOf(el);
+  const next = (col[at + 1] || col[at - 1])?.dataset.key;
+  let res;
+  try {
+    res = await invoke("remove_cards", { board: cards[0]?.board || curBoard().id, keys });
+  } catch (err) {
+    return toast(done ? "Could not clear the cards" : `Could not remove ${label}`, err, "error");
+  }
+  if (res.keys.includes(ui.drawerKey)) closeDrawer();
+  applySnapshot(res.snapshot);
+  if (next) focusCard(next);
+  const tasks = cards.filter((t) => t.local && !isMrCard(t) && res.keys.includes(t.key)).length;
+  const notes = [];
+  if (tasks) notes.push(done ? `${plural(tasks, "local task")} deleted.` : "The task is deleted.");
+  if (res.busy.length) notes.push(`${plural(res.busy.length, "card")} stayed: an agent is at work.`);
+  toast(done ? done(res.keys.length) : `${label} removed from the board`, notes.join(" "), "", {
+    action: {
+      label: "Undo",
+      run: () => act(() => invoke("undo_remove", { undo: res.undo }), { ok: done ? `${plural(res.keys.length, "card")} back on the board` : `${label} is back on the board`, err: "Could not undo" }),
+    },
+  });
+}
 async function laneAction(act, id) {
   ui.laneMenu = null;
   renderBoard();
@@ -2089,6 +2136,7 @@ async function laneAction(act, id) {
   if (act === "edit") return openSettings("board", { lane: id });
   if (act === "new-task") return openTaskDialog({ lane: id });
   if (act === "add-jira") return openAddDialog({ lane: id });
+  if (act === "clear") return removeCards(clearable(id).map((t) => t.key), (n) => `${plural(n, "done card")} cleared`);
   if (act === "left" || act === "right") {
     const j = act === "left" ? i - 1 : i + 1;
     if (j < 0 || j >= list.length) return;
@@ -2269,6 +2317,14 @@ $("#board").addEventListener("keydown", (e) => {
     const r = run(key);
     if (isBusy(r)) return toast(`An agent is at work on ${key}`, "Wait until it stops.", "warn");
     return openDispatch(key);
+  }
+  // A Mac keyboard's delete key is Backspace.
+  if (e.key === "Delete" || e.key === "Backspace") {
+    e.preventDefault();
+    // A key that is held down removes one card only.
+    if (e.repeat) return;
+    if (cardWorks(ticket(key))) return toast(`An agent is at work on ${keyLabel(key)}`, "Stop it first.", "warn");
+    return removeCards([key]);
   }
   const grid = cardGrid();
   const ci = grid.findIndex((col) => col.includes(card));
@@ -2910,9 +2966,7 @@ function menuItems(t, r) {
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
   }
-  if (t.added && r?.board !== t.board) items.push({ act: "remove-added", icon: "x", label: "Remove from the board", compact: true });
-  if (r && !isBusy(r)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "Stop tracking it. The T3 Code threads stay.", danger: true });
-  if (t.local && !isMrCard(t) && !isBusy(r)) items.push({ act: "delete-task", icon: "trash", label: "Delete task", hint: "The task and its comments go.", danger: true });
+  if (!cardWorks(t)) items.push({ act: "remove-card", icon: "x", label: "Remove from the board", hint: t.local && !isMrCard(t) ? "The task is deleted." : "", danger: true });
   return items;
 }
 
@@ -4116,11 +4170,7 @@ $("#drawer-head").addEventListener("click", async (e) => {
   if (what === "tab-mr") return showTab("mr");
   if (what === "edit-task") return openTaskDialog({ edit: key });
   if (what === "to-jira") return openTaskDialog({ toJira: key });
-  if (what === "delete-task") return deleteTask(key);
-  if (what === "remove-added") {
-    if (ui.drawerKey === key) closeDrawer();
-    return act(() => invoke("remove_from_board", { board: ticket(key)?.board || curBoard().id, key }), { ok: `${key} removed from the board`, err: `Could not remove ${key}` });
-  }
+  if (what === "remove-card") return removeCards([key]);
   if (what === "settle")
     return act(
       async () => {
@@ -4130,11 +4180,6 @@ $("#drawer-head").addEventListener("click", async (e) => {
       },
       { err: `Could not settle the agent threads of ${key}` }
     );
-  if (what === "forget") {
-    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
-    if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
-    return;
-  }
   const spec = ACT[what]?.(key);
   if (spec) await whileBusy(`${key}:${what}`, () => act(spec.fn, spec));
 });

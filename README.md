@@ -88,6 +88,7 @@ Autopilot does not merge. To merge after approval, add the lane step **Merge whe
 | `J` `K` or arrows | Next or previous card. `H` `L` or left and right: the next column |
 | `Enter` | Open the card |
 | `S` | Start an agent on the card |
+| `Delete` | Remove the card from the board |
 | `N` | New task |
 | `A` | Add from Jira |
 | `T` | Open the agent thread of the card, or of the ticket in the panel, in T3 Code |
@@ -171,9 +172,25 @@ A board shows only the Jira tickets that you add to it, and the tickets that an 
 - **Drop a link on a lane**: drag a Jira link from the browser or an e-mail onto a lane. The ticket goes to that lane, as with a drag.
 - **New task → Create in Jira** (and **Create in Jira…** of a local task): the new ticket goes on the board.
 
-A ticket stays on the board until you remove it (⋯ → **Remove from the board**), or until it is done and has not changed for 14 days. A ticket that an agent works on stays while its run is there. Prompt Factory reads the board's tickets from Jira again every minute. When Jira does not give a ticket (no answer, or no access), the card keeps its last copy.
+A ticket stays on the board until you [remove it](#remove-cards-from-the-board), or until it is done and has not changed for 14 days. A ticket with an agent run stays until you remove it. Prompt Factory reads the board's tickets from Jira again every minute. When Jira does not give a ticket (no answer, or no access), the card keeps its last copy.
 
 **Upgrade from 0.12.0 or before:** a board no longer uses a JQL query. After the update, a board keeps only the tickets that you added by hand and the tickets with an agent run. Add the others with **Add from Jira**.
+
+### Remove cards from the board
+
+- **One card**: point at the card and click **×**, or select it and press `Delete` (`Backspace` also works). The ticket panel's ⋯ menu has **Remove from the board**, also for a touch screen.
+- **All done cards**: **Clear done cards** in the ⋯ menu of the board's done lane. It removes the cards that the lane shows, also when Jira does not say Done. When you search, it removes only the cards that match. Cards with an agent at work, and cards that wait for your answer, stay.
+
+There is no question first. The message has **Undo** for 10 seconds: it puts the cards back with their agent runs.
+
+| Card | What happens |
+|---|---|
+| Jira ticket | It leaves the board. Jira does not change. **Add from Jira** adds it again |
+| Local task | It is deleted: only Prompt Factory has it |
+| Merge request card | It leaves the board, and the source does not add it again while it finds the merge request |
+| A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread and the branch stay |
+
+You cannot remove a card while an agent works on it: stop the agent first.
 
 ## Without Jira: local tasks
 
@@ -187,7 +204,7 @@ On the first screen, **Use local tasks** (setup step 5) opens the board with no 
 
 A local task works like a Jira ticket: you drag it, agents implement it and QA checks it, and the merge request flow is the same. Its lane is its status. Comments on a local task stay in Prompt Factory, and **Send to agent** works on them. The agent's prompt says that the task is local, so the agent does not look for it in Jira.
 
-In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Delete task** (not while an agent works on it) and **Create in Jira…**. **Create in Jira** makes a Jira issue from the task: Jira gets the title, the description and the comments (as one comment), and the issue goes to the task's lane. The agent run, its threads, its branch and its lane-action log move to the new key.
+In the ticket panel and the ⋯ menu of a local task: **Edit task…**, **Create in Jira…** and **Remove from the board**, which deletes the task (not while an agent works on it). **Create in Jira** makes a Jira issue from the task: Jira gets the title, the description and the comments (as one comment), and the issue goes to the task's lane. The agent run, its threads, its branch and its lane-action log move to the new key.
 
 ## Boards
 
@@ -219,7 +236,7 @@ The sidebar lists your boards. A board has its own sources (the Jira tickets tha
   - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
   - **Labels**: the merge request must have all of them. **Also draft merge requests**: drafts make cards too.
   - **New cards go to** a lane. With **Run the steps of that lane when a card arrives**, the lane's stages, comments and actions run for each new card (for example, a review stage). It never starts the implementation agent.
-  - **Merged or closed go to** a lane (Done by default). Prompt Factory reads a merge request that the source no longer finds: merged or closed, its card goes to that lane, and leaves the board after 14 days. Still open (for example, your review is no longer requested), the card leaves the board, unless an agent or a stage works on it or waits for you.
+  - **Merged or closed go to** a lane (Done by default). Prompt Factory reads a merge request that the source no longer finds: merged or closed, its card goes to that lane, and leaves the board after 14 days. Still open (for example, your review is no longer requested), the card leaves the board, unless an agent or a stage works on it or waits for you. A card that you [remove](#remove-cards-from-the-board) does not come back while the source still finds its merge request.
 - **Local tasks** that you make on the board are always there.
 
 A merge request card has the key `group/app!12`. It shows `!12` and the project, its pipeline and approvals, and its author and description in the ticket panel. Moves change the board only. A merge request that two sources find has one card, on the first board; only the sources of that board keep it and change it. A source reads up to 1,000 merge requests (10 pages of 100); more is an error, so add projects or labels. When you change a source while it reads, Prompt Factory uses the next read. The Sources page shows how many merge requests each source found, or why the last read failed.
@@ -474,7 +491,7 @@ The top of the panel shows one card with the current state and the next step:
 | Error | One sentence; the raw error under **Details** | Ask for the result again, Start over |
 | Stopped | When you stopped it | Continue, Start over (QA: Run QA again) |
 
-The links to Jira and to the agent threads in T3 Code are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Settle agent threads, Forget this run) are in the **⋯** menu.
+The links to Jira and to the agent threads in T3 Code are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Settle agent threads, Remove from the board) are in the **⋯** menu.
 
 The message box is in the Thread tab. It shows in full while the agent works, waits for your answer or stopped. In the other states, click **Message the agent…** to send it more work.
 
@@ -563,6 +580,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/main.rs` | Tauri commands |
 | `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
+| `src/removing.rs` | Takes cards off a board, and puts them back (Undo) |
 | `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
 | `src/boardfile.rs` | Board files: export, import (with the safety rules and the preview notes), and the built-in templates in `templates/` |

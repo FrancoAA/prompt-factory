@@ -15,6 +15,7 @@
 //!   the review is no longer requested): the card leaves the board, unless
 //!   an agent or a stage works on it or waits for the user.
 //! - A card of a merged or closed merge request leaves the board after 14 days.
+//! - A card that the user removed does not come back while a source finds it.
 //!
 //! An MR found by two sources is one card, on the first board that finds it.
 
@@ -88,6 +89,10 @@ fn apply_found(sh: &S, found: &[(String, MrSource, Vec<SourceMr>)]) -> Vec<(Stri
                 if !seen.insert((board.clone(), key.clone())) {
                     continue;
                 }
+                // The user removed this card from the board.
+                if store.is_dismissed(board, &key) {
+                    continue;
+                }
                 match store.tasks.iter_mut().find(|t| t.key == key) {
                     // A card of another board, or a card the user made with this key: leave it.
                     Some(t) if t.board != *board || t.mr.is_none() => {}
@@ -151,7 +156,10 @@ fn apply_found(sh: &S, found: &[(String, MrSource, Vec<SourceMr>)]) -> Vec<(Stri
 pub async fn sync(sh: &S) {
     let cfg = sh.config();
     let has_sources = cfg.boards.iter().any(|b| !b.sources.is_empty());
-    let has_cards = sh.tasks.lock().unwrap().tasks.iter().any(|t| t.mr.is_some() && !t.source.is_empty());
+    let has_cards = {
+        let store = sh.tasks.lock().unwrap();
+        !store.dismissed.is_empty() || store.tasks.iter().any(|t| t.mr.is_some() && !t.source.is_empty())
+    };
     if !has_sources && !has_cards {
         return;
     }
@@ -244,7 +252,11 @@ pub async fn sync(sh: &S) {
             }
         }
     }
-    if !close.is_empty() || !remove.is_empty() {
+    // A removed card whose merge request no source of its board finds any more:
+    // forget that it was removed. A source that failed says nothing about it.
+    let over = |d: &crate::tasks::Dismissed| !found_keys.contains(&(d.board.clone(), d.key.clone())) && !failed.iter().any(|s| s.starts_with(&status_key(&d.board, "")));
+    let forget = sh.tasks.lock().unwrap().dismissed.iter().any(over);
+    if !close.is_empty() || !remove.is_empty() || forget {
         let res = crate::tasks::change(sh, |store| {
             for (key, mr, lane) in &close {
                 if let Some(t) = store.tasks.iter_mut().find(|t| &t.key == key) {
@@ -256,6 +268,7 @@ pub async fn sync(sh: &S) {
                 }
             }
             store.tasks.retain(|t| !remove.contains(&t.key));
+            store.dismissed.retain(|d| !over(d));
             Ok(())
         });
         if let Err(e) = res {

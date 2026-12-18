@@ -3,7 +3,7 @@
  * Stats view: tickets done, merge requests and token usage per task.
  *
  * The data comes from the `stats_data` command (src/stats.rs):
- * - Tasks: the runs, the runs that were forgotten or started again, and the lane actions.
+ * - Tasks: the runs, the runs whose card left the board or that started again, and the lane actions.
  * - Steps: each turn of each T3 thread on this machine whose title starts with "<KEY> · ".
  * - Tokens: T3 Code's token numbers of each turn (the sum of its requests).
  * - Prices: T3 Code's price list. A subscription does not pay them.
