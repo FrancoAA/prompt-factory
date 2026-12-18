@@ -400,6 +400,9 @@ body.sb-hidden .tb-tools { display: flex; }
 .fb-sync { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fb-sync .lbl { padding-right: 2px; }
 .fb-sync.bad .lbl { color: var(--error-fg); }
+.fb-sync .link-btn { all: unset; cursor: pointer; color: var(--text); font-weight: 550; }
+.fb-sync .link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fb-sync .link-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 3px; }
 .fmenu { left: 0; right: auto; width: 248px; max-height: 340px; overflow: auto; transform-origin: top left; }
 .fmenu button { align-items: center; width: 100%; font: inherit; color: var(--text); }
 .fmenu .box { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 4px; border: 1px solid var(--input); }
@@ -1796,11 +1799,20 @@ body.view-stats .boardbar, body.view-stats #banner, body.view-stats .work, body.
 .pk-menu { left: 0; right: auto; width: 280px; max-height: 360px; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 .pk-mlist { overflow: auto; padding: 4px; display: grid; align-content: start; }
 .pk-mlist .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One value of a filter: click it to include it, or Exclude to leave it out. */
+.pk-opt { display: flex; align-items: center; border-radius: var(--radius-sm, 6px); }
+.pk-opt > [data-pk-opt] { flex: 1; min-width: 0; }
+.fmenu .pk-opt .pk-not { flex: none; width: auto; min-height: 24px; padding: 2px 8px; font-size: 11.5px; color: var(--text-muted); }
+.fmenu .pk-opt .pk-not:hover { color: var(--text); }
+.fmenu .pk-opt.out .pk-not { color: var(--error-fg); font-weight: 550; }
+.pk-opt.out .lbl { text-decoration: line-through; color: var(--text-muted); }
+.fmenu .pk-opt.out .box { border-color: var(--error-fg); color: var(--error-fg); }
 .pk-msearch { position: relative; padding: 6px; border-bottom: 1px solid var(--border); }
 .pk-msearch > svg.i { position: absolute; left: 15px; top: 50%; translate: 0 -50%; width: 13px; height: 13px; color: var(--icon-muted); pointer-events: none; }
 .pk-msearch .input { height: 30px; padding-left: 28px; font-size: 12.5px; }
 .pk-list { flex: 1; min-height: 0; overflow: auto; }
-.pk-head, .pk-row { display: grid; grid-template-columns: 18px 96px minmax(0, 1fr) 90px 130px 140px 56px; align-items: center; gap: 0 10px; padding: 0 20px; }
+.pk-head, .pk-row { display: grid; grid-template-columns: 18px 96px minmax(0, 1fr) 90px 130px 140px 56px 26px; align-items: center; gap: 0 10px; padding: 0 20px; }
+.pick-gitlab :is(.pk-head, .pk-row) { grid-template-columns: 18px 60px minmax(0, 1fr) 210px 150px 56px 26px; }
 .pk-head { position: sticky; top: 0; z-index: 1; height: 34px; font-size: 11.5px; font-weight: 550; color: var(--text-muted); border-bottom: 1px solid var(--border); background: var(--surface-overlay); }
 .pk-row { min-height: 40px; font-size: 13px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); cursor: pointer; }
 .pk-row:hover { background: var(--row-hover); }
@@ -1831,12 +1843,13 @@ body.view-stats .boardbar, body.view-stats #banner, body.view-stats .work, body.
 @media (max-width: 720px) {
   .modal.pick { width: 100%; height: 100%; }
   .pk-head { display: none; }
-  .pk-row { grid-template-columns: 18px minmax(0, 1fr) auto; grid-template-rows: auto auto; padding: 8px 14px; gap: 2px 10px; }
+  .pk-row, .pick-gitlab .pk-row { grid-template-columns: 18px minmax(0, 1fr) auto 26px; grid-template-rows: auto auto; padding: 8px 14px; gap: 2px 10px; }
   .pk-row .pk-check { grid-row: 1 / 3; }
   .pk-row .pk-k { grid-column: 2; grid-row: 1; }
   .pk-row .pk-s { grid-column: 2 / 4; grid-row: 2; }
   .pk-row .pk-c:nth-child(5) { grid-column: 3; grid-row: 1; text-align: right; }
   .pk-row .pk-c:nth-child(4), .pk-row .pk-c:nth-child(6), .pk-row .pk-when { display: none; }
+  .pk-row .pk-open { grid-column: 4; grid-row: 1 / 3; }
   .pk-tools, .pk-more, .pk-msg, .pk-note { padding-left: 14px; padding-right: 14px; }
   .pk-jql { display: none; }
   .pk-lane .input { width: 160px; }

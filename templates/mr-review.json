@@ -4,9 +4,7 @@
   "board": {
     "name": "Merge request review",
     "icon": "gitMerge",
-    "sources": [
-      { "id": "review-requests", "who": "reviewer", "projects": [], "labels": [], "drafts": false, "lane": "todo", "runSteps": false, "doneLane": "done" }
-    ],
+    "sources": [],
     "lanes": [
       { "id": "todo", "name": "To review", "statuses": [], "dropStatus": "", "label": "", "actions": [] },
       { "id": "review", "name": "Agent review", "statuses": [], "dropStatus": "", "label": "", "actions": [{ "action": "stage:review", "from": [], "comment": "" }] },

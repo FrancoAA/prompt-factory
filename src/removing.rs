@@ -100,7 +100,8 @@ pub fn remove(sh: &S, board: &str, keys: &[String]) -> Result<Removed> {
             for g in &gone {
                 if let Some((_, t)) = &g.task {
                     store.tasks.retain(|x| x.key != g.key);
-                    if !t.source.is_empty() {
+                    // A source of the board must not add it again.
+                    if t.mr.is_some() {
                         store.dismissed.push(Dismissed { board: board.clone(), key: g.key.clone() });
                     }
                 }

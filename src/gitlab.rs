@@ -17,6 +17,20 @@ pub struct GitLab {
     trains: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, bool>>>,
 }
 
+/// One GitLab list of open merge requests. Empty fields do not filter.
+#[derive(Debug, Clone, Default)]
+pub struct MrQuery {
+    /// Words of the title or the description.
+    pub text: String,
+    pub project: String,
+    pub reviewer: String,
+    pub author: String,
+    pub assignee: String,
+    pub label: String,
+    pub drafts: bool,
+    pub updated_after: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlUser {
@@ -240,7 +254,7 @@ impl GitLab {
                 if let Some(w) = &what {
                     crate::debug::error("gitlab", &format!("{w} failed after {} ms: {}", crate::debug::ms(t0), crate::debug::chain(&e)));
                 }
-                return Err(anyhow::Error::new(e).context("Cannot reach GitLab"));
+                return Err(anyhow::Error::new(e).context("Cannot reach GitLab. Check the network or the VPN."));
             }
         };
         let status = resp.status();
@@ -452,20 +466,82 @@ impl GitLab {
                 if !src.drafts && raw["draft"].as_bool().unwrap_or(false) {
                     continue;
                 }
-                let Some(mr) = list_mrs(&Value::Array(vec![raw.clone()]), |_| true).pop() else { continue };
-                if mr.iid == 0 || mr.project_path.is_empty() || out.iter().any(|x| x.mr.project_path == mr.project_path && x.mr.iid == mr.iid) {
-                    continue;
+                let Some(m) = source_mr(raw) else { continue };
+                if !out.iter().any(|x| x.mr.project_path == m.mr.project_path && x.mr.iid == m.mr.iid) {
+                    out.push(m);
                 }
-                let text = |k: &str| raw[k].as_str().unwrap_or_default().to_string();
-                out.push(SourceMr {
-                    mr,
-                    description: text("description"),
-                    created: text("created_at"),
-                    labels: json_list(&raw["labels"]).filter_map(|l| l.as_str().map(String::from)).collect(),
-                });
             }
         }
         Ok(out)
+    }
+
+    /// The merge requests of one list that `keep` keeps, the newest change
+    /// first, at most `limit`. True: GitLab has more.
+    pub async fn find_mrs(&self, q: &MrQuery, limit: usize, keep: impl Fn(&SourceMr) -> bool) -> Result<(Vec<SourceMr>, bool)> {
+        let mut p: Vec<(&str, &str)> = vec![("state", "opened"), ("scope", "all"), ("order_by", "updated_at"), ("sort", "desc")];
+        for (k, v) in [
+            ("search", &q.text),
+            ("reviewer_username", &q.reviewer),
+            ("author_username", &q.author),
+            ("assignee_username", &q.assignee),
+            ("labels", &q.label),
+            ("updated_after", &q.updated_after),
+        ] {
+            if !v.is_empty() {
+                p.push((k, v));
+            }
+        }
+        if !q.drafts {
+            p.push(("wip", "no"));
+        }
+        let url = if q.project.is_empty() { self.api("merge_requests") } else { self.api(&format!("projects/{}/merge_requests", enc(&q.project))) };
+        let mut out: Vec<SourceMr> = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let v = self.send(self.http.get(&url).query(&p).query(&[("per_page", PER_PAGE), ("page", page)])).await?;
+            let rows = v.as_array().map_or(0, Vec::len);
+            out.extend(json_list(&v).filter_map(source_mr).filter(|m| (q.drafts || !m.mr.draft) && keep(m)));
+            if out.len() > limit {
+                out.truncate(limit);
+                return Ok((out, true));
+            }
+            if rows < PER_PAGE {
+                return Ok((out, false));
+            }
+        }
+        Ok((out, true))
+    }
+
+    /// One merge request with the text for its card. None: GitLab does not have it, or gives no access.
+    pub async fn mr_by_path(&self, project: &str, iid: u64) -> Result<Option<SourceMr>> {
+        let v = self.find(self.http.get(self.api(&format!("projects/{}/merge_requests/{iid}", enc(project))))).await?;
+        Ok(v.as_ref().and_then(source_mr))
+    }
+
+    /// The paths of your projects that match the text, the last active first.
+    pub async fn find_projects(&self, text: &str, limit: usize) -> Result<Vec<String>> {
+        let n = limit.to_string();
+        let mut q = vec![("membership", "true"), ("simple", "true"), ("archived", "false"), ("order_by", "last_activity_at"), ("per_page", &n)];
+        if !text.is_empty() {
+            q.extend([("search", text), ("search_namespaces", "true")]);
+        }
+        let v = self.send(self.http.get(self.api("projects")).query(&q)).await?;
+        Ok(json_list(&v).filter_map(|p| p["path_with_namespace"].as_str().map(String::from)).collect())
+    }
+
+    pub async fn find_users(&self, text: &str) -> Result<Vec<GlUser>> {
+        let v = self.send(self.http.get(self.api("users")).query(&[("search", text), ("active", "true"), ("per_page", "20")])).await?;
+        let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        Ok(json_list(&v).map(|u| GlUser { username: s(&u["username"]), name: s(&u["name"]) }).collect())
+    }
+
+    /// The labels of a project and its groups that match the text.
+    pub async fn project_labels(&self, project: &str, text: &str) -> Result<Vec<String>> {
+        let mut q = vec![("per_page", "50")];
+        if !text.is_empty() {
+            q.push(("search", text));
+        }
+        let v = self.send(self.http.get(self.api(&format!("projects/{}/labels", enc(project)))).query(&q)).await?;
+        Ok(json_list(&v).filter_map(|l| l["name"].as_str().map(String::from)).collect())
     }
 
     /// The MR's API path. An MR that T3 Code reported has no project id yet: use its path.
@@ -686,12 +762,37 @@ pub struct DiffRefs {
 }
 
 /// A merge request that a board source found, with the text for its card.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SourceMr {
     pub mr: MergeRequest,
     pub description: String,
     pub created: String,
+    pub updated: String,
     pub labels: Vec<String>,
+    /// User names. `mr.author` is the full name.
+    pub author: String,
+    pub reviewers: Vec<String>,
+    pub assignees: Vec<String>,
+}
+
+/// A merge request from GitLab's JSON. None: it has no number or no project.
+fn source_mr(raw: &Value) -> Option<SourceMr> {
+    let mr = list_mrs(&Value::Array(vec![raw.clone()]), |_| true).pop()?;
+    if mr.iid == 0 || mr.project_path.is_empty() {
+        return None;
+    }
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let users = |k: &str| json_list(&raw[k]).map(|u| text(&u["username"])).collect();
+    Some(SourceMr {
+        mr,
+        description: text(&raw["description"]),
+        created: text(&raw["created_at"]),
+        updated: text(&raw["updated_at"]),
+        labels: json_list(&raw["labels"]).filter_map(|l| l.as_str().map(String::from)).collect(),
+        author: text(&raw["author"]["username"]),
+        reviewers: users("reviewers"),
+        assignees: users("assignees"),
+    })
 }
 
 /// A job that made a pipeline fail.

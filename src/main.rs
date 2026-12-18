@@ -3,6 +3,7 @@
 
 mod actions;
 mod adding;
+mod adding_mrs;
 mod autopilot;
 mod boardfile;
 mod config;
@@ -308,6 +309,23 @@ commands! {
     /// in the lane (empty: the lane of the Jira status).
     async fn add_jira_tickets(&sh, board: String, text: String, lane: String) -> adding::Added {
         adding::add(&sh, &board, &text, &lane).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// The Add merge requests dialog: the merge requests of the links in the
+    /// text, else a GitLab search of its words and filters.
+    async fn gitlab_find(&sh, board: String, query: adding_mrs::Query, limit: usize) -> adding_mrs::Lookup {
+        adding_mrs::find(&sh, &board, &query, limit).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// GitLab's values for the dialog's Project, people and Label filters.
+    async fn gitlab_suggest(&sh, field: String, text: String, projects: Vec<String>) -> Vec<adding::Choice> {
+        adding_mrs::suggest(&sh, &field, &text, &projects).await.map_err(|e| err(format!("{e:#}")))
+    }
+
+    /// Puts the merge requests of the links in the text on the board, in the
+    /// lane (empty: the first lane).
+    async fn add_merge_requests(&sh, board: String, text: String, lane: String) -> adding::Added {
+        adding_mrs::add(&sh, &board, &text, &lane).await.map_err(|e| err(format!("{e:#}")))
     }
 
     /// Takes cards off the board: the card's ×, the Delete key, Clear done cards.

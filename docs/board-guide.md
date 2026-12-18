@@ -42,7 +42,7 @@ This guide is for people and for agents that write board files.
 | `stages` | The board's agent stages (below). |
 | `sources` | GitLab sources: each open merge request that a source finds is a card (below). |
 
-A board file has no Jira tickets: the user adds them in the app with **Add from Jira**. A `jql` field (from an older version) is not read. Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is always off on an imported board.
+A board file has no cards: the user adds them in the app with **Add from Jira** and **Add merge requests**. A `jql` field (from an older version) is not read. Do not write `id`, `filter` or `autopilot`: the import sets them. Autopilot is always off on an imported board.
 
 ## Lanes
 
@@ -150,7 +150,7 @@ An effect sends one thing for each item of a result `list`:
 
 ## Sources
 
-A source makes a card for each open GitLab merge request that it finds:
+A source makes a card by itself for each open GitLab merge request that it finds. A board does not need one: the user can pick merge requests with **Add merge requests**. Add a source only when the user wants new cards with no click:
 
 ```json
 { "id": "my-reviews", "who": "reviewer", "projects": [], "labels": [], "drafts": false, "lane": "todo", "runSteps": false, "doneLane": "done" }

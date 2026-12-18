@@ -9,6 +9,7 @@ use crate::jira::{Jira, JiraProject, StatusInfo, Ticket};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The most keys that one text adds.
 const MAX_KEYS: usize = 50;
@@ -35,6 +36,8 @@ pub struct Query {
     pub sprint: bool,
     pub updated_days: u32,
     pub created_days: u32,
+    /// The values that a ticket must not have, by the filter's name ("statuses").
+    pub exclude: BTreeMap<String, Vec<String>>,
 }
 
 /// The values of the dialog's filter menus.
@@ -66,6 +69,7 @@ pub struct Found {
     pub priority: String,
     pub assignee: String,
     pub updated: String,
+    pub url: String,
     /// The board has the ticket already.
     pub on_board: bool,
 }
@@ -150,6 +154,40 @@ fn any_of(field: &str, values: &[String]) -> Option<String> {
     (!v.is_empty()).then(|| format!("{field} in ({})", v.join(", ")))
 }
 
+/// A person for JQL: `currentUser()` is a function, the others are values.
+fn person(v: &str) -> String {
+    if v == "currentUser()" { v.to_string() } else { quoted(v) }
+}
+
+/// The JQL that leaves out the values of `exclude`. In Jira, `labels not in
+/// (a)` also leaves out the tickets with no label, so the fields that can be
+/// empty say that they stay.
+fn none_of(exclude: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, field, can_be_empty) in [
+        ("projects", "project", false),
+        ("statuses", "status", false),
+        ("types", "issuetype", false),
+        ("priorities", "priority", true),
+        ("assignees", "assignee", true),
+        ("labels", "labels", true),
+        ("components", "component", true),
+    ] {
+        let values: Vec<&str> = exclude.get(id).into_iter().flatten().map(|v| v.trim()).filter(|v| !v.is_empty()).collect();
+        // Only for the assignee: "Unassigned" is excluded.
+        let no_empty = id == "assignees" && values.contains(&"EMPTY");
+        let list: Vec<String> = values.iter().filter(|v| !(no_empty && **v == "EMPTY")).map(|v| if id == "assignees" { person(v) } else { quoted(v) }).collect();
+        if no_empty {
+            out.push(format!("{field} is not EMPTY"));
+        }
+        if !list.is_empty() {
+            let not = format!("{field} not in ({})", list.join(", "));
+            out.push(if can_be_empty && !no_empty { format!("({field} is EMPTY OR {not})") } else { not });
+        }
+    }
+    out
+}
+
 /// The JQL of the dialog's search, newest change first. Empty when the
 /// search has no words (2 or more letters) and no filter.
 pub fn query_jql(q: &Query) -> String {
@@ -177,9 +215,8 @@ pub fn query_jql(q: &Query) -> String {
         .iter()
         .filter(|a| !a.trim().is_empty())
         .map(|a| match a.as_str() {
-            "currentUser()" => "assignee = currentUser()".to_string(),
             "EMPTY" => "assignee is EMPTY".to_string(),
-            v => format!("assignee = {}", quoted(v)),
+            v => format!("assignee = {}", person(v)),
         })
         .collect();
     match who.len() {
@@ -198,6 +235,7 @@ pub fn query_jql(q: &Query) -> String {
     if q.created_days > 0 {
         parts.push(format!("created >= -{}d", q.created_days));
     }
+    parts.extend(none_of(&q.exclude));
     if parts.is_empty() {
         return String::new();
     }
@@ -230,6 +268,7 @@ fn found(sh: &S, board: &str, t: &Ticket) -> Found {
         priority: t.priority.clone(),
         assignee: t.assignee.clone(),
         updated: t.updated.clone(),
+        url: t.url.clone(),
         on_board: on_board(sh, board, &t.key),
     }
 }
@@ -373,5 +412,20 @@ mod tests {
         let one = Query { assignees: vec!["5b10ac8d82e05b22cc7d4ef5".into()], created_days: 7, ..Query::default() };
         assert_eq!(query_jql(&one), "assignee = \"5b10ac8d82e05b22cc7d4ef5\" AND created >= -7d ORDER BY updated DESC");
         assert_eq!(query_jql(&Query::default()), "", "no words and no filter: no search");
+    }
+
+    #[test]
+    fn excluded_values_become_jql() {
+        let no = |list: &[(&str, &[&str])]| {
+            let exclude = list.iter().map(|(k, v)| (k.to_string(), v.iter().map(|x| x.to_string()).collect())).collect();
+            query_jql(&Query { exclude, ..Query::default() }).replace(" ORDER BY updated DESC", "")
+        };
+        assert_eq!(no(&[("statuses", &["Ready To Test", "Done"])]), "status not in (\"Ready To Test\", \"Done\")");
+        assert_eq!(no(&[("labels", &["x"])]), "(labels is EMPTY OR labels not in (\"x\"))", "tickets with no label stay");
+        assert_eq!(no(&[("assignees", &["currentUser()"])]), "(assignee is EMPTY OR assignee not in (currentUser()))");
+        assert_eq!(no(&[("assignees", &["EMPTY", "ann"])]), "assignee is not EMPTY AND assignee not in (\"ann\")");
+        assert_eq!(no(&[("statuses", &[]), ("nope", &["x"])]), "");
+        let q = Query { not_done: true, exclude: [("statuses".to_string(), vec!["Ready To Test".to_string()])].into(), ..Query::default() };
+        assert_eq!(query_jql(&q), "statusCategory != Done AND status not in (\"Ready To Test\") ORDER BY updated DESC");
     }
 }
