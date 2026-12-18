@@ -90,7 +90,7 @@ Autopilot does not merge. To merge after approval, add the lane step **Merge whe
 | `S` | Start an agent on the card |
 | `Delete` | Remove the card from the board |
 | `N` | New task |
-| `A` | Add from Jira |
+| `A` | Add from Jira, or Add merge requests on a review board |
 | `T` | Open the agent thread of the card, or of the ticket in the panel, in T3 Code |
 | `Esc` | Close the menu, the dialog or the panel |
 | `Ctrl+B` | Hide or show the sidebar |
@@ -160,12 +160,13 @@ The token is kept in the system keyring (Secret Service). If no keyring is avail
 
 ## Choose the tickets of a board
 
-A board shows only the Jira tickets that you add to it, and the tickets that an agent works on there. Nothing comes on the board by itself, so you always know why a card is there. There are four ways to add tickets:
+A board shows only the Jira tickets that you add to it, and the tickets that an agent works on there. No ticket comes on the board by itself, so you always know why a card is there. For GitLab, see [Choose the merge requests of a board](#choose-the-merge-requests-of-a-board). There are four ways to add tickets:
 
 - **Add from Jira** (in the bar over the board, the **A** key, or **Add from Jira…** in a lane's ⋯ menu) opens a large dialog:
   - **The search box**: words search the title and the description of the tickets in all of Jira. **Links or keys** (`AP-123`, `ap-123`, a Jira link, many of them) read those tickets, checked; the filters do not apply to them, and a key that Jira does not give says so.
   - **The filters** search Jira: **Project**, **Status** (also **Not done**: the statuses that are not in Jira's Done category), **Type**, **Priority**, **Assignee** (**Me**, **Unassigned**, or a person), **Label**, **Component**, **Open sprints** (needs Jira Software), **Updated** and **Created**. In Assignee, Label and Component, type to see Jira's values. Values of one filter are joined with OR, and the filters with AND. The dialog keeps your filters for each board. The first time, it shows your tickets that are not done.
-  - **The list**: key, summary, type, status, assignee and last change, newest change first, 50 at a time (**Show 50 more**). Its end shows the JQL of the search. A ticket that the board has says **On the board**; when the search or the project list hides it, **Show** clears them and opens the card. Check the tickets that you want. A check stays when you search again.
+  - **Exclude**: each value in a filter menu has **Exclude**, which leaves out the tickets with that value. For example, **Status: Not done, not Ready To Test**. Click **Excluded** to stop it. A ticket with no label, component, priority or assignee stays when you exclude one of their values.
+  - **The list**: key, summary, type, status, assignee and last change, newest change first, 50 at a time (**Show 50 more**). Its end shows the JQL of the search. A ticket that the board has says **On the board**; when the search or the project list hides it, **Show** clears them and opens the card. Check the tickets that you want. A check stays when you search again. The arrow at the end of a row opens the ticket in Jira.
   - **Lane**: **Same as the Jira status** (the default), or a lane. A card that goes to a lane moves as with a drag: Jira follows by the board's setting, and no lane step starts.
   - Enter searches now. A second Enter adds the checked tickets.
 - **Paste on the board**: Ctrl+V (⌘V) when no text box has the focus. The tickets of the links and keys in the copied text go on the board, in the lane of their Jira status.
@@ -175,6 +176,19 @@ A board shows only the Jira tickets that you add to it, and the tickets that an 
 A ticket stays on the board until you [remove it](#remove-cards-from-the-board), or until it is done and has not changed for 14 days. A ticket with an agent run stays until you remove it. Prompt Factory reads the board's tickets from Jira again every minute. When Jira does not give a ticket (no answer, or no access), the card keeps its last copy.
 
 **Upgrade from 0.12.0 or before:** a board no longer uses a JQL query. After the update, a board keeps only the tickets that you added by hand and the tickets with an agent run. Add the others with **Add from Jira**.
+
+### Choose the merge requests of a board
+
+A review board (a board with a stage that works in a merge request, or with a GitLab source) has **Add merge requests** as its main button. On the other boards it is in a lane's ⋯ menu. It needs GitLab (Settings → Connections → GitLab). The dialog works as Add from Jira:
+
+- **The search box**: words search the title and the description of open merge requests. Links, or `group/app!12`, read those merge requests, also drafts and merged ones.
+- **The filters** search GitLab: **Reviewer**, **Project**, **Author**, **Assignee** (**Me**, or type a name), **Label**, **Updated** and **Include drafts**. Each value can also be excluded. With no chosen project, the Label menu shows the labels of your newest projects; type the name of another one. The first time, the dialog shows the merge requests that wait for your review.
+- **The list** shows the newest change first, 50 at a time. The arrow at the end of a row opens the merge request in GitLab. A merge request has one card: when another board has it, the row says which.
+- **Lane**: the first lane, or the one that you choose. No lane step starts.
+
+You can also paste a merge request link on the board, or drop one on a lane.
+
+A merge request that you add stays until you remove it. Prompt Factory reads it again every minute: merged or closed, its card goes to the done lane; opened again, it goes back to the first lane. A board can also add merge requests by itself: see [Sources](#sources). The bar over a review board says what it adds by itself, and when it last read GitLab. If GitLab does not answer, a banner over the board says why, with **Try again**.
 
 ### Remove cards from the board
 
@@ -187,7 +201,7 @@ There is no question first. The message has **Undo** for 10 seconds: it puts the
 |---|---|
 | Jira ticket | It leaves the board. Jira does not change. **Add from Jira** adds it again |
 | Local task | It is deleted: only Prompt Factory has it |
-| Merge request card | It leaves the board, and the source does not add it again while it finds the merge request |
+| Merge request card | It leaves the board, and a source does not add it again while it finds the merge request. **Add merge requests** adds it again |
 | A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread and the branch stay |
 
 You cannot remove a card while an agent works on it: stop the agent first.
@@ -212,7 +226,7 @@ The sidebar lists your boards. A board has its own sources (the Jira tickets tha
 
 - **New board** in the sidebar starts a board from one of these:
   - **Development**: your Jira tickets, the implementation agent, QA and a merge request.
-  - **Merge request review**: the merge requests that wait for your review. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself until you set the source to put new cards in Agent review and run its steps.
+  - **Merge request review**: the merge requests that you add with **Add merge requests**. Lanes To review → Agent review → Ready for you → Done. Drag a card to Agent review: the Review stage reads the merge request's code and gives findings with file, line, severity and evidence. You choose the findings, then post them as comments (an effect that asks first). Nothing starts by itself. To review each new review request without a click, add a source that puts new cards in Agent review and runs its steps.
   - **Exploratory testing**: no source (add the tickets to test with Add from Jira, or write test charters with New task). Lanes To test → Test plan → Testing → Bugs found / Passed. The Plan stage writes test cases and charters; the Explore stage tests in the browser and gives bug drafts. You choose the bugs, then create them in Jira.
   - **Empty board** (the four lanes, nothing runs, no source), a **copy** of one of your boards, or **From a file**.
   - A template and a file show a preview first: the sources, lanes, stages, effects and actions that you get.
@@ -231,7 +245,8 @@ The sidebar lists your boards. A board has its own sources (the Jira tickets tha
 **Settings → Board → Sources** says where the cards of a board come from. Prompt Factory reads each source again every minute.
 
 - **Jira tickets**: the tickets that you add (see [Choose the tickets of a board](#choose-the-tickets-of-a-board)). A ticket goes to the lane of its Jira status. Here you also choose what a move to another lane does in Jira.
-- **GitLab merge requests**: a card for each open merge request that the source finds. It needs GitLab (Settings → Connections → GitLab). A board can have more than one.
+- **Merge requests that you add**: see [Choose the merge requests of a board](#choose-the-merge-requests-of-a-board).
+- **Automatic merge requests** (off until you add this source): a card for each open merge request that the source finds. It needs GitLab (Settings → Connections → GitLab). A board can have more than one.
   - **Which**: review requested from me, assigned to me, made by me, or "All in these projects" (every open merge request of the projects).
   - **Projects**: GitLab paths (`group/app`) or project links. Empty: all your projects.
   - **Labels**: the merge request must have all of them. **Also draft merge requests**: drafts make cards too.
@@ -363,7 +378,7 @@ Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or 
 
 A ticket with an agent run always stays loaded, so **Needs you** still shows it.
 
-The end of the bar over the board shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
+The end of the bar over the board shows when Prompt Factory last loaded the tickets ("Synced 1m ago"), with a button that loads them again. On a review board it shows the last read of GitLab. The button reads both. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
 
 ## Git
 
@@ -383,7 +398,7 @@ The end of the bar over the board shows when Prompt Factory last loaded the tick
 
 **The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
 
-Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. In Add from Jira, a filter menu opens at the bottom of the screen.
+Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. In Add from Jira and Add merge requests, a filter menu opens at the bottom of the screen.
 
 ## MCP for bots and agents
 
@@ -581,6 +596,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
 | `src/removing.rs` | Takes cards off a board, and puts them back (Undo) |
+| `src/adding_mrs.rs` | Add merge requests: the GitLab search and the cards that the user picks |
 | `src/sources.rs` | Board sources: the cards of GitLab merge requests, read each minute |
 | `src/stages.rs` | Stages: the message, the output schema from the result fields, the run and its outcome |
 | `src/boardfile.rs` | Board files: export, import (with the safety rules and the preview notes), and the built-in templates in `templates/` |

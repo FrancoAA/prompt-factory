@@ -546,8 +546,8 @@ function typeClass(t) {
   return "task";
 }
 const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "check", mr: "gitMerge" };
-/** A card that a GitLab source made: its key is `group/app!12`. */
-const isMrCard = (t) => !!t?.source && String(t.key).includes("!");
+/** A merge request card (the user picked it, or a GitLab source made it): its key is `group/app!12`. */
+const isMrCard = (t) => !!t?.local && String(t.key).includes("!");
 /** A key for tight places: `group/app!12` becomes `app!12`. Other keys stay. */
 const keyLabel = (key) => (String(key).includes("!") ? String(key).split("/").pop() : key);
 /** The short name of an MR card: `!12`, and its project. */
@@ -1379,7 +1379,7 @@ function renderShell() {
   const inScope = count(ui.project);
   const narrowed = shown !== inScope;
   const busy = withRun.filter(([t, r]) => isBusy(r) && (ui.project === "all" || t.projectKey === ui.project)).length;
-  const noun = snap.connected ? "ticket" : "task";
+  const noun = mrBoard() ? "card" : snap.connected ? "ticket" : "task";
   // The number that matters most comes first: tickets that wait for you.
   setHtml(
     $("#topbar"),
@@ -1409,10 +1409,29 @@ function renderShell() {
           }<button class="btn ghost sm" data-open-setup>Open Setup</button></div></div>${closeX("data-hide-t3", snap.t3Installed ? "Hide until T3 Code runs and stops again" : "Hide until T3 Code is installed")}</div>`
         : ""
     ) +
+      gitlabBanner(stats) +
       loadBanner() +
       statusBanner(stats)
   );
   renderBar();
+}
+
+/**
+ * A review board: it has a GitLab source, or a stage that works in a merge
+ * request. Its main button adds merge requests, not Jira tickets.
+ */
+const mrBoard = (b = curBoard()) => !!b.sources?.length || (b.stages || []).some((s) => s.workspace === "mergeRequest");
+/** The last GitLab reads of a board: its sources, and the cards that the user picked (the empty source id). */
+const gitlabReads = (b = curBoard()) => [...(b.sources || []).map((s) => s.id), ""].map((id) => snap.sources?.[`${b.id}|${id}`]).filter(Boolean);
+/** Why the board's merge requests could not be read ("" when they were). */
+const gitlabError = (b = curBoard()) => (!snap.gitlab ? "" : gitlabReads(b).find((x) => x.error)?.error || (mrBoard(b) && snap.gitlab.error) || "");
+/** "review requested from me": what a source adds, for the board bar. */
+const sourceShort = (s) => ({ reviewer: "review requested from me", assignee: "assigned to me", author: "made by me", anyone: "all in" })[s.who] + (s.projects?.length ? `${s.who === "anyone" ? " " : " in "}${s.projects.join(", ")}` : "");
+function gitlabBanner(stats) {
+  const err = stats ? "" : gitlabError();
+  if (!err) ui.gitlabErrorSeen = "";
+  if (!err || ui.gitlabErrorSeen === err) return "";
+  return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read merge requests</b>${esc(err)}<div class="alert-acts"><button class="btn outline sm" data-sync-now ${snap.syncing ? "disabled" : ""}>${ic("refresh")}Try again</button><button class="btn ghost sm" data-open-gitlab>GitLab settings</button></div></div>${closeX("data-hide-gitlab", "Hide until GitLab fails for another reason. The bar over the board still shows GitLab failed.")}</div>`;
 }
 
 /** The close button of a board banner. A closed banner comes back only when its message changes. */
@@ -1452,6 +1471,12 @@ $("#banner").addEventListener("click", (e) => {
     ui.syncErrorSeen = snap.syncError || "";
     render();
   }
+  if (e.target.closest("[data-sync-now]")) syncNow();
+  if (e.target.closest("[data-open-gitlab]")) openSettings("gitlab");
+  if (e.target.closest("[data-hide-gitlab]")) {
+    ui.gitlabErrorSeen = gitlabError();
+    render();
+  }
   if (e.target.closest("[data-hide-t3]")) {
     store.set("hiddenT3", t3State());
     render();
@@ -1470,27 +1495,54 @@ $("#banner").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------ board bar
 
-// The bar over the board: the buttons that add cards, and the Jira sync.
+/** The end of the bar on a review board: what it reads from GitLab, and when. */
+function gitlabBarText() {
+  const err = gitlabError();
+  if (snap.syncing) return "Reading…";
+  if (err) return "GitLab failed";
+  const last = gitlabReads().map((x) => x.checked).sort().at(-1);
+  const when = last ? `read ${ago(last)} ago` : "not read yet";
+  const src = curBoard().sources || [];
+  if (src.length) {
+    const what = sourceShort(src[0]) + (src.length > 1 ? `, and ${src.length - 1} more` : "");
+    return `Adds by itself: <button class="link-btn" data-open-sources title="${esc(`${src.map(sourceShort).join("; ")}. Change it in Settings.`)}">${esc(what)}</button> · ${when}`;
+  }
+  return last ? `GitLab ${when}` : "";
+}
+
+// The bar over the board: the buttons that add cards, and the Jira sync (on a review board, the GitLab reads).
 function renderBar() {
   const bar = $("#boardbar");
   // The bar is drawn again on each change; keep the focus on the same control.
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
-  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.matches("[data-add-jira]") ? "[data-add-jira]" : had.matches("[data-new-task]") ? "[data-new-task]" : null);
+  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.matches("[data-add-cards]") ? "[data-add-cards]" : had.matches("[data-new-task]") ? "[data-new-task]" : null);
   // Jira sync: the time of the last load, and the button that loads again. T3 Code
   // and sync problems show in the banner over the board.
   const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
-  const sync = `<span class="fb-sync ${snap.syncError && !snap.syncing ? "bad" : ""}"${snap.syncError ? ` title="${esc(snap.syncError)}"` : ""}><span class="lbl">${syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="Load the tickets from Jira again" aria-label="Load the tickets from Jira again" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
-  // With Jira, Add from Jira is the main button: the board shows the tickets that the user adds.
-  const add = `<button class="btn ${snap.connected ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(snap.connected ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
-  const addJira = snap.connected ? `<button class="btn primary xs fb-new" data-add-jira title="Add from Jira (A)">${ic("plus")}<span class="fb-text">Add from Jira</span></button>` : "";
-  setHtml(bar, `${addJira}${add}${snap.connected ? sync : ""}`);
+  const review = mrBoard();
+  const err = review ? gitlabError() : snap.syncError;
+  const tip = review ? "Read GitLab again" : "Load the tickets from Jira again";
+  const sync = `<span class="fb-sync ${err && !snap.syncing ? "bad" : ""}"${err ? ` title="${esc(err)}"` : ""}><span class="lbl">${review ? gitlabBarText() : syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="${tip}" aria-label="${tip}" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
+  // The main button adds the cards that the user picks in Jira or GitLab.
+  const main = addCardsBtn("xs fb-new");
+  const add = `<button class="btn ${main ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(main ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
+  setHtml(bar, `${main}${add}${(review ? snap.gitlab : snap.connected) ? sync : ""}`);
   if (keep && bar.querySelector(keep)) bar.querySelector(keep).focus();
 }
 
+/** The board's main button: Add from Jira, Add merge requests, or Connect GitLab. "" with no Jira. */
+function addCardsBtn(cls) {
+  const kind = mainPick();
+  if (!kind) return mrBoard() ? `<button class="btn primary ${cls}" data-open-gitlab>${ic("gitMerge")}<span class="fb-text">Connect GitLab</span></button>` : "";
+  return `<button class="btn primary ${cls}" data-add-cards title="${kind.title} (A)">${ic("plus")}<span class="fb-text">${kind.title}</span></button>`;
+}
+
 $("#boardbar").addEventListener("click", (e) => {
+  if (e.target.closest("[data-open-sources]")) return openSettings("sources");
+  if (e.target.closest("[data-open-gitlab]")) return openSettings("gitlab");
   if (e.target.closest("#btn-sync")) return syncNow();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
-  if (e.target.closest("[data-add-jira]")) return openAddDialog();
+  if (e.target.closest("[data-add-cards]")) return openAddDialog({ kind: mainPick() });
 });
 
 // The narrow window has no sidebar: the top bar picks the board.
@@ -1546,7 +1598,7 @@ document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#board .card") || $("#board-view").classList.contains("hidden")) return;
   if (openAgentThread(ui.drawerKey)) e.preventDefault();
 });
-/** Loads the tickets from Jira again (the button at the end of the board bar). */
+/** Reads Jira and GitLab again (the button at the end of the board bar). */
 async function syncNow() {
   if (snap.syncing) return;
   snap.syncing = true;
@@ -1679,12 +1731,20 @@ function renderBoard() {
     setHtml(board, `<div class="board-empty">${ic("search")}<b>No tickets match “${esc(clip(ui.search, 40))}”</b><span>${boardTickets().length} tickets are on the board.</span><button class="btn outline sm" data-clear-search="1">Clear search</button></div>`);
     return;
   }
-  // No card yet: the board shows the tickets that the user adds.
-  if (!boardTickets().length && snap.connected && snap.lastSync) {
+  // No card yet: the board shows the cards that the user adds. A review board
+  // with sources waits for their first read.
+  const review = mrBoard();
+  const ready = review ? !snap.starting && (!snap.gitlab || !curBoard().sources?.length || gitlabReads().length) : snap.connected && snap.lastSync;
+  if (!boardTickets().length && ready) {
     board.classList.add("is-empty");
+    const [icon, title, text] = !review
+      ? ["kanban", "This board has no tickets yet", "Add the Jira tickets that you want to work on."]
+      : snap.gitlab
+        ? ["gitMerge", "No merge requests yet", "Choose the GitLab merge requests that you want to review."]
+        : ["gitMerge", "GitLab is not connected", "This board shows GitLab merge requests. Connect GitLab to add them."];
     setHtml(
       board,
-      `<div class="board-empty">${ic("kanban")}<b>This board has no tickets yet</b><span>Add the Jira tickets that you want to work on.</span><div class="board-empty-acts"><button class="btn primary sm" data-add-jira>${ic("plus")}Add from Jira</button><button class="btn outline sm" data-new-task>${ic("pencil")}New task</button></div></div>`
+      `<div class="board-empty">${ic(icon)}<b>${title}</b><span>${text}</span><div class="board-empty-acts">${addCardsBtn("sm")}<button class="btn outline sm" data-new-task>${ic("pencil")}New task</button></div></div>`
     );
     return;
   }
@@ -1709,7 +1769,7 @@ function renderBoard() {
             ? ["play", "Drag a ticket here to start an agent"]
             : hasStep(c, "startQa")
               ? ["shield", qaLaneOf(curBoard()) === c.id && laneTarget(curBoard(), curBoard().automation?.afterAgent, agentLaneOf(curBoard())) === c.id ? "Tickets come here when an agent finishes" : "Drag a ticket here to start QA"]
-              : [laneIcon(c), "No tickets"];
+              : [laneIcon(c), review ? "No cards" : "No tickets"];
       empty = `<div class="col-empty">${ic(icon)}<span>${text}</span></div>`;
     }
     const open = ui.laneMenu === c.id;
@@ -1717,7 +1777,7 @@ function renderBoard() {
     const item = (act, icon, label, danger = false) =>
       `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
     const menu = open
-      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${clear ? `${item("clear", "x", `Clear done cards (${clear})`)}<div class="sep"></div>` : ""}${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.gitlab ? item("add-mrs", "gitMerge", "Add merge requests…") : ""}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${clear ? `${item("clear", "x", `Clear done cards (${clear})`)}<div class="sep"></div>` : ""}${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
@@ -2043,7 +2103,8 @@ function agentRowHtml(r, look, l2) {
 
 $("#board").addEventListener("click", (e) => {
   if (e.target.closest("[data-clear-search]")) return setSearch("");
-  if (e.target.closest("[data-add-jira]")) return openAddDialog();
+  if (e.target.closest("[data-open-gitlab]")) return openSettings("gitlab");
+  if (e.target.closest("[data-add-cards]")) return openAddDialog({ kind: mainPick() });
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-lane-add]")) return openSettings("board", { addLane: true });
   const rm = e.target.closest("[data-card-rm]");
@@ -2136,6 +2197,7 @@ async function laneAction(act, id) {
   if (act === "edit") return openSettings("board", { lane: id });
   if (act === "new-task") return openTaskDialog({ lane: id });
   if (act === "add-jira") return openAddDialog({ lane: id });
+  if (act === "add-mrs") return openAddDialog({ kind: PICK.gitlab, lane: id });
   if (act === "clear") return removeCards(clearable(id).map((t) => t.key), (n) => `${plural(n, "done card")} cleared`);
   if (act === "left" || act === "right") {
     const j = act === "left" ? i - 1 : i + 1;
@@ -3427,7 +3489,7 @@ function ticketTab(t, r) {
   return `<dl class="kv">
       <dt>${t.local ? "Lane" : "Status"}</dt><dd>${esc(t.status)}</dd>
       ${isMrCard(t) ? "" : `<dt>Priority</dt><dd>${esc(t.priority || "—")}</dd>`}
-      <dt>Project</dt><dd>${isMrCard(t) ? `${esc(t.projectName)} <span class="aside">· from a GitLab source</span>` : t.local ? 'Local task <span class="aside">· only in Prompt Factory</span>' : esc(t.projectName || t.projectKey)}</dd>
+      <dt>Project</dt><dd>${isMrCard(t) ? `${esc(t.projectName)} <span class="aside">· ${t.source ? "from a GitLab source" : "you added it"}</span>` : t.local ? 'Local task <span class="aside">· only in Prompt Factory</span>' : esc(t.projectName || t.projectKey)}</dd>
       ${(t.components || []).length ? `<dt>Components</dt><dd>${badges(t.components)}</dd>` : ""}
       ${t.labels.length ? `<dt>Labels</dt><dd>${badges(t.labels)}</dd>` : ""}
       ${isMrCard(t) ? `<dt>Author</dt><dd>${esc(t.reporter || "—")}</dd>` : t.local ? "" : `<dt>Reporter</dt><dd>${t.reporter ? esc(t.reporter) : '<span class="aside">None</span>'}</dd>`}
@@ -4737,7 +4799,7 @@ function boardPreviewHtml(imp) {
   const warns = imp.notes.filter((n) => n.warn);
   const infos = imp.notes.filter((n) => !n.warn);
   return `<div class="nb-prev">
-      ${row("Sources", srcs.length ? srcs.join("<br>") : `<span class="muted">None. Add one in Settings → Board → Sources, or make local tasks.</span>`)}
+      ${row("Sources", srcs.length ? srcs.join("<br>") : mrBoard(b) ? "The GitLab merge requests that you add" : `<span class="muted">None. Add one in Settings → Board → Sources, or make local tasks.</span>`)}
       ${row("Lanes", `<div class="nb-lanes">${lanes}</div>`)}
       ${row("Stages", stages.length ? `<ul>${stages.join("")}</ul>` : `<span class="muted">None</span>`)}
       ${effects.length ? row("Effects", `<ul>${effects.join("")}</ul>`) : ""}
@@ -4757,7 +4819,7 @@ function openNewBoard() {
   const st = { from: "dev", copy: curBoard().id, imp: null, file: "", seq: 0, busy: false };
   const TPL = {
     dev: { icon: "kanban", name: "Development", text: "Your Jira tickets → implementation agent → QA → merge request." },
-    mrReview: { icon: "gitMerge", name: "Merge request review", text: "Merge requests that wait for your review → an agent reviews → you post the findings." },
+    mrReview: { icon: "gitMerge", name: "Merge request review", text: "You add merge requests → an agent reviews → you post the findings." },
     exploratory: { icon: "compass", name: "Exploratory testing", text: "Tickets or test charters → a test plan → an agent tests in the browser → you file the bugs." },
     empty: { icon: "plus", name: "Empty board", text: "The four lanes, and nothing runs. No source: add one, or make local tasks." },
     copy: { icon: "copy", name: "Copy a board", text: "The same sources, lanes, stages and Autopilot as one of your boards." },
@@ -4907,7 +4969,7 @@ function openNewBoard() {
         setBoard(made.id);
         if (ui.view === "stats") closeStats();
         else render();
-        toast(`${made.name} is ready`, (made.sources || []).length ? "Its cards load now." : snap.connected ? "Add tickets with Add from Jira, or make local tasks." : "Make local tasks, or connect Jira.", "good");
+        toast(`${made.name} is ready`, (made.sources || []).length ? "Its cards load now." : mrBoard(made) ? (snap.gitlab ? "Add merge requests to review." : "Connect GitLab to add merge requests.") : snap.connected ? "Add tickets with Add from Jira, or make local tasks." : "Make local tasks, or connect Jira.", "good");
       }
     } catch (err) {
       st.busy = false;
@@ -5937,11 +5999,12 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       return `<span class="badge outline">${x.count} now</span>`;
     };
     const jiraNow = (snap.tickets || []).filter((t) => t.board === bd.id && !t.local).length;
+    const mrNow = (snap.tickets || []).filter((t) => t.board === bd.id && isMrCard(t) && !t.source).length;
     const WHO = { reviewer: "Review requested from me", assignee: "Assigned to me", author: "Made by me", anyone: "All in these projects" };
     const gitlabRow = (src, i) => {
       const x = st(src);
       return `<div class="src-row" data-src="${i}">
-        <div class="src-h">${ic("gitMerge")}<b>GitLab merge requests</b><span class="spacer"></span>${badge(src)}<button type="button" class="btn ghost-muted icon-sm" data-src-del="${i}" aria-label="Remove this source" title="Remove this source">${ic("trash")}</button></div>
+        <div class="src-h">${ic("gitMerge")}<b>Automatic merge requests</b><span class="spacer"></span>${badge(src)}<button type="button" class="btn ghost-muted icon-sm" data-src-del="${i}" aria-label="Remove this source" title="Remove this source">${ic("trash")}</button></div>
         ${x?.error ? errorHtml(x.error) : ""}
         <div class="src-grid">
           <label class="field"><span class="field-l">Which</span><select class="input" data-sf="who">${optionsHtml(Object.entries(WHO), src.who)}</select></label>
@@ -5956,6 +6019,13 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
     };
     main.innerHTML = `
       <div><h3>Sources</h3><p class="d">Where the cards of this board come from. They load again every minute.</p></div>
+      ${
+        snap.gitlab
+          ? `<div class="src-row">
+        <div class="src-h">${ic("gitMerge")}<b>Merge requests that you add</b><span class="spacer"></span><span class="badge outline">${mrNow} now</span></div>
+        <p class="help">The ones that you add with Add merge requests. They stay until you remove them.</p></div>`
+          : ""
+      }
       ${
         snap.connected
           ? `<div class="src-row">
@@ -5979,9 +6049,9 @@ async function openSettings(tab, { lane: focusLane = null, addLane = false, acti
       }
       <div class="src-row src-add"><div class="src-h">${ic("plus")}<b>Add a source</b></div>
         <div class="src-adds">
-          <button type="button" class="btn outline sm" data-src-add="gitlab">${ic("gitMerge")}GitLab merge requests</button>
+          <button type="button" class="btn outline sm" data-src-add="gitlab">${ic("gitMerge")}Automatic merge requests</button>
         </div>
-        <p class="help">One card for each merge request. With "Run the steps", a stage of the lane can review each one.</p></div>`;
+        <p class="help">It adds a card for each merge request that it finds. With "Run the steps", a stage of the lane can review each one.</p></div>`;
     const list = (v) => v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
     main.oninput = main.onchange = (e) => {
       if (e.target.id === "s-jmoves") {

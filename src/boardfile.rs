@@ -99,8 +99,8 @@ pub fn template(cfg: &Config, id: &str) -> Result<Imported> {
     out.notes.retain(|n| n.warn);
     out.notes.extend(match id {
         "mrReview" => vec![
-            "Cards are the open merge requests that wait for your review. Change the source in Settings → Board → Sources.".to_string(),
-            "Drag a card to Agent review to start the review. To review each new merge request by itself, set the source to put new cards in Agent review and run its steps.".to_string(),
+            "You choose the merge requests with Add merge requests. To add each new review request by itself, add a source in Settings → Board → Sources.".to_string(),
+            "Drag a card to Agent review to start the review.".to_string(),
             "The review posts nothing. You choose the findings, then click to post them as comments on the merge request.".to_string(),
         ],
         "exploratory" => vec![
@@ -326,8 +326,7 @@ mod tests {
         let cfg = Config::default();
         let mr = template(&cfg, "mrReview").unwrap();
         assert_eq!(mr.board.lanes.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["To review", "Agent review", "Ready for you", "Done"]);
-        assert_eq!(mr.board.sources.len(), 1);
-        assert!(!mr.board.sources[0].run_steps, "nothing runs by itself");
+        assert!(mr.board.sources.is_empty(), "the user picks the merge requests");
         assert_eq!(mr.board.lanes[1].actions[0].action, "stage:review");
         let st = &mr.board.stages[0];
         assert_eq!(st.workspace, Workspace::MergeRequest);
