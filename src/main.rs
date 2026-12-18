@@ -576,11 +576,6 @@ commands! {
         Ok(Settled { text, snapshot: sh.snapshot() })
     }
 
-    sync fn forget_run(&sh, key: String) -> Snapshot {
-        sh.remove_run(&key);
-        Ok(sh.snapshot())
-    }
-
     /// "Use local tasks" on the first screen (setup step 5).
     sync fn use_without_jira(&sh) -> Snapshot {
         snap(&sh, engine::use_without_jira(&sh))

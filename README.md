@@ -190,7 +190,7 @@ There is no question first. The message has **Undo** for 10 seconds: it puts the
 | Merge request card | It leaves the board, and the source does not add it again while it finds the merge request |
 | A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread and the branch stay |
 
-You cannot remove a card while an agent works on it: stop the agent first. To take only the run off a card, use ⋯ → **Forget this run**.
+You cannot remove a card while an agent works on it: stop the agent first.
 
 ## Without Jira: local tasks
 
@@ -491,7 +491,7 @@ The top of the panel shows one card with the current state and the next step:
 | Error | One sentence; the raw error under **Details** | Ask for the result again, Start over |
 | Stopped | When you stopped it | Continue, Start over (QA: Run QA again) |
 
-The links to Jira and to the agent threads in T3 Code are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Settle agent threads, Forget this run) are in the **⋯** menu.
+The links to Jira and to the agent threads in T3 Code are under the title. Click the ticket key to copy it. Actions you use less often (Run QA again, Mark as done, Start over with a new agent, Move to, Settle agent threads, Remove from the board) are in the **⋯** menu.
 
 The message box is in the Thread tab. It shows in full while the agent works, waits for your answer or stopped. In the other states, click **Message the agent…** to send it more work.
 

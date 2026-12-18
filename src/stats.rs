@@ -1,6 +1,6 @@
 //! Stats: real numbers from the runs and from T3 Code.
 //!
-//! - Tasks: the runs (runs.json), the runs that were forgotten or started again
+//! - Tasks: the runs (runs.json), the runs whose card left the board or that started again
 //!   (stats-history.json), and the lane actions (action-runs.json).
 //! - Agent steps: every T3 thread on this machine whose title starts with
 //!   "<KEY> · " (Prompt Factory names its threads so). One step per turn.
@@ -49,7 +49,7 @@ pub struct Task {
     pub done_at: Option<String>,
     pub mr: Option<MrInfo>,
     pub rounds: u32,
-    /// The run was forgotten or started again; its numbers come from the history.
+    /// The run's card left the board, or the run started again; its numbers come from the history.
     pub archived: bool,
     pub steps: Vec<Step>,
 }
@@ -101,7 +101,7 @@ fn load_history() -> Vec<Run> {
     crate::store::load_json(&history_path())
 }
 
-/// Keeps a short copy of a run that goes away (forgotten, or started again),
+/// Keeps a short copy of a run that goes away (its card left the board, or it started again),
 /// so the stats keep its numbers. The tokens stay in T3 Code.
 pub fn archive(run: &Run) {
     let mut r = run.clone();

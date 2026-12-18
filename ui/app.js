@@ -2966,9 +2966,7 @@ function menuItems(t, r) {
     items.push({ act: "edit-task", icon: "pencil", label: "Edit task…", compact: true });
     if (snap.connected && !isBusy(r)) items.push({ act: "to-jira", icon: "upload", label: "Create in Jira…", compact: true });
   }
-  // A ticket that is here only because of its run leaves with it: Remove from the board does that.
-  if (r && !isBusy(r) && (t.added || t.local)) items.push({ act: "forget", icon: "trash", label: "Forget this run", hint: "The card and the T3 Code threads stay.", danger: true });
-  if (!cardWorks(t)) items.push({ act: "remove-card", icon: "x", label: "Remove from the board", hint: t.local && !isMrCard(t) ? "The task is deleted." : "" });
+  if (!cardWorks(t)) items.push({ act: "remove-card", icon: "x", label: "Remove from the board", hint: t.local && !isMrCard(t) ? "The task is deleted." : "", danger: true });
   return items;
 }
 
@@ -4182,11 +4180,6 @@ $("#drawer-head").addEventListener("click", async (e) => {
       },
       { err: `Could not settle the agent threads of ${key}` }
     );
-  if (what === "forget") {
-    const yes = await confirmDialog({ title: `Forget the run of ${key}?`, text: "The T3 Code threads and the branch stay.", ok: "Forget run", danger: true });
-    if (yes) act(() => invoke("forget_run", { key }), { err: `Could not forget the run of ${key}` });
-    return;
-  }
   const spec = ACT[what]?.(key);
   if (spec) await whileBusy(`${key}:${what}`, () => act(spec.fn, spec));
 });
