@@ -174,7 +174,7 @@ pub async fn sync(sh: &S) {
         }
         return;
     };
-    let me = sh.gitlab_user.lock().unwrap().as_ref().map(|u| u.username.clone()).unwrap_or_default();
+    let me = crate::engine::gitlab_me(sh, &gl).await;
 
     // 1. Read each source.
     let mut found: Vec<(String, MrSource, Vec<SourceMr>)> = Vec::new();
@@ -183,10 +183,10 @@ pub async fn sync(sh: &S) {
     for b in &cfg.boards {
         for src in &b.sources {
             let sk = status_key(&b.id, &src.id);
-            let res = if me.is_empty() && src.who != crate::config::MrWho::Anyone {
-                Err(anyhow::anyhow!("Prompt Factory does not know your GitLab user yet."))
-            } else {
-                gl.source_mrs(src, &me).await
+            let res = match &me {
+                // All merge requests of some projects: the user does not matter.
+                Err(e) if src.who != crate::config::MrWho::Anyone => Err(anyhow::anyhow!("{e}")),
+                _ => gl.source_mrs(src, me.as_deref().unwrap_or_default()).await,
             };
             match res {
                 Ok(list) => {

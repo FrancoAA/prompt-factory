@@ -164,10 +164,13 @@ commands! {
     }
 
     async fn refresh(&sh) -> Snapshot {
-        // With no Jira there is nothing to load: the local tasks are in memory.
-        if sh.jira.lock().unwrap().is_some() {
-            engine::sync(&sh).await.map_err(err)?;
-        }
+        // At the same time: a GitLab that does not answer must not hold Jira back.
+        let jira = async {
+            // With no Jira there are no tickets to load: the local tasks are in memory.
+            if sh.jira.lock().unwrap().is_some() { engine::sync(&sh).await } else { Ok(()) }
+        };
+        let (res, ()) = futures_util::future::join(jira, sources::sync(&sh)).await;
+        res.map_err(err)?;
         Ok(sh.snapshot())
     }
 

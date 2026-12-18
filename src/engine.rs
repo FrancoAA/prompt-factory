@@ -1135,10 +1135,29 @@ pub async fn connect_gitlab(sh: &S, url: &str, token: &str) -> Result<()> {
     sh.emit();
     let sh2 = sh.clone();
     tauri::async_runtime::spawn(async move {
+        crate::sources::sync(&sh2).await;
         refresh_mrs(&sh2).await;
         discover_mrs(&sh2).await;
     });
     Ok(())
+}
+
+/// The name of the token's GitLab user. GitLab can be out of reach when the
+/// app starts (for example, the VPN is off), so this asks again until it knows.
+pub async fn gitlab_me(sh: &S, gl: &GitLab) -> Result<String> {
+    if let Some(u) = sh.gitlab_user.lock().unwrap().as_ref() {
+        return Ok(u.username.clone());
+    }
+    let res = gl.user().await;
+    // The user disconnected, or connected another GitLab, while it answered.
+    let same = sh.gitlab.lock().unwrap().as_ref().is_some_and(|g| g.base() == gl.base());
+    if same {
+        *sh.gitlab_error.lock().unwrap() = res.as_ref().err().map(|e| e.to_string());
+        if let Ok(u) = &res {
+            *sh.gitlab_user.lock().unwrap() = Some(u.clone());
+        }
+    }
+    res.map(|u| u.username)
 }
 
 async fn restore_gitlab(sh: &S) {
@@ -3687,7 +3706,10 @@ pub fn start_loops(sh: S) {
         *sh1.starting.lock().unwrap() = false;
         sh1.emit();
         let sh2 = sh1.clone();
-        tauri::async_runtime::spawn(async move { discover_mrs(&sh2).await });
+        tauri::async_runtime::spawn(async move {
+            crate::sources::sync(&sh2).await;
+            discover_mrs(&sh2).await;
+        });
         let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(6)).await;
