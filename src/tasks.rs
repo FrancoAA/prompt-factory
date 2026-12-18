@@ -48,6 +48,24 @@ pub struct Store {
     /// The number of the last task made. Numbers are never used again.
     pub last: u32,
     pub tasks: Vec<Task>,
+    /// Merge request cards that the user removed: their sources do not add them again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<Dismissed>,
+}
+
+/// A merge request card that the user took off its board. It goes from the
+/// list when no source of the board finds the merge request (see sources.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Dismissed {
+    pub board: String,
+    pub key: String,
+}
+
+impl Store {
+    pub fn is_dismissed(&self, board: &str, key: &str) -> bool {
+        self.dismissed.iter().any(|d| d.board == board && d.key == key)
+    }
 }
 
 /// The fields of a new task, or the new fields of a task.
@@ -283,18 +301,6 @@ pub fn set_lane(sh: &S, key: &str, lane: &str) -> Result<()> {
         if t.lane != lane {
             t.lane = lane.to_string();
             t.updated = now();
-        }
-        Ok(())
-    })
-}
-
-/// Deletes a task. Its agent run (if any) is the caller's job.
-pub fn delete(sh: &S, key: &str) -> Result<()> {
-    change(sh, |store| {
-        let before = store.tasks.len();
-        store.tasks.retain(|t| t.key != key);
-        if store.tasks.len() == before {
-            bail!("There is no local task {key}.");
         }
         Ok(())
     })

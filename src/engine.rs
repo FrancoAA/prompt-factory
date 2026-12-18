@@ -844,11 +844,26 @@ impl Shared {
         }
     }
 
+    /// Changes which Jira tickets the user added to the boards, and when, and saves both.
+    pub(crate) fn change_added(&self, f: impl FnOnce(&mut BTreeMap<String, Vec<String>>, &mut BTreeMap<String, String>)) {
+        let mut added = self.added_keys.lock().unwrap();
+        let mut times = self.added_at.lock().unwrap();
+        let before = (added.clone(), times.clone());
+        f(&mut added, &mut times);
+        added.retain(|_, list| !list.is_empty());
+        if *added != before.0 {
+            save_added(&added);
+        }
+        if *times != before.1 {
+            save_json(&added_at_path(), &*times);
+        }
+    }
+
     pub(crate) fn is_live(&self, key: &str) -> bool {
         self.live.lock().unwrap().contains(key)
     }
 
-    fn is_settling(&self, key: &str) -> bool {
+    pub(crate) fn is_settling(&self, key: &str) -> bool {
         self.settling.lock().unwrap().contains(key)
     }
 }
@@ -3916,18 +3931,6 @@ pub async fn set_status_sync(sh: &S, board: &str, key: &str, on: bool) -> Result
         return Ok(());
     }
     place_as(sh, &b.id, key, &h.lane, true).await?;
-    Ok(())
-}
-
-/// Deletes a local task and its agent run.
-pub fn delete_task(sh: &S, key: &str) -> Result<()> {
-    if sh.is_live(key) {
-        bail!("An agent is at work on {key}. Stop it first.");
-    }
-    crate::tasks::delete(sh, key)?;
-    if sh.get_run(key).is_some() {
-        sh.remove_run(key);
-    }
     Ok(())
 }
 

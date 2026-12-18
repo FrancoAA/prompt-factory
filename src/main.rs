@@ -13,6 +13,7 @@ mod gitlab;
 mod jira;
 mod mcp;
 mod prompts;
+mod removing;
 mod settle;
 mod setup;
 mod effects;
@@ -306,8 +307,14 @@ commands! {
         adding::add(&sh, &board, &text, &lane).await.map_err(|e| err(format!("{e:#}")))
     }
 
-    sync fn remove_from_board(&sh, board: String, key: String) -> Snapshot {
-        snap(&sh, adding::remove(&sh, &board, &key))
+    /// Takes cards off the board: the card's ×, the Delete key, Clear done cards.
+    sync fn remove_cards(&sh, board: String, keys: Vec<String>) -> Removed {
+        let r = removing::remove(&sh, &board, &keys).map_err(err)?;
+        Ok(Removed { undo: r.id, keys: r.keys, busy: r.busy, snapshot: sh.snapshot() })
+    }
+
+    sync fn undo_remove(&sh, undo: u64) -> Snapshot {
+        snap(&sh, removing::undo(&sh, undo))
     }
 
     /// The Thread tab: the thread's newest steps.
@@ -588,10 +595,6 @@ commands! {
         snap(&sh, tasks::edit(&sh, &key, &fields))
     }
 
-    sync fn delete_task(&sh, key: String) -> Snapshot {
-        snap(&sh, engine::delete_task(&sh, &key))
-    }
-
     async fn jira_projects(&sh) -> Vec<jira::JiraProject> {
         sh.jira().map_err(err)?.projects().await.map_err(err)
     }
@@ -820,6 +823,18 @@ struct ActionInfo {
     shell_vars: &'static [&'static str],
     /// Actions that have a secret header value saved.
     secrets: Vec<String>,
+}
+
+/// The result of `remove_cards`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Removed {
+    /// The number for `undo_remove`.
+    undo: u64,
+    keys: Vec<String>,
+    /// Cards that stay: an agent works on them.
+    busy: Vec<String>,
+    snapshot: Snapshot,
 }
 
 /// The result of **Settle agent threads**.

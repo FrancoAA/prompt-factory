@@ -329,29 +329,6 @@ pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
     Ok(out)
 }
 
-/// Takes a card that the user added off the board.
-pub fn remove(sh: &S, board: &str, key: &str) -> Result<()> {
-    let board = sh.config().board_or_first(board);
-    if sh.get_run(key).is_some_and(|r| r.board == board) {
-        bail!("{key} has an agent run on this board.");
-    }
-    {
-        let mut added = sh.added_keys.lock().unwrap();
-        let Some(list) = added.get_mut(&board).filter(|l| l.iter().any(|k| k == key)) else {
-            bail!("{key} was not added by hand.");
-        };
-        list.retain(|k| k != key);
-        engine::save_added(&added);
-        sh.added_at.lock().unwrap().remove(&engine::hold_key(&board, key));
-    }
-    if let Some(list) = sh.board_keys.lock().unwrap().get_mut(&board) {
-        list.retain(|k| k != key);
-    }
-    sh.set_hold(&board, key, None);
-    sh.emit();
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
