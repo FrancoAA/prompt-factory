@@ -213,11 +213,17 @@ fn item_title(item: &Value, title_field: &str) -> String {
     }
 }
 
+/// The fields of an item that have a value, as text and without the `skip`
+/// fields. None: the item is not an object.
+fn fields<'a>(item: &'a Value, skip: &[&str]) -> Option<Vec<(&'a String, String)>> {
+    let o = item.as_object()?;
+    Some(o.iter().filter(|(k, _)| !skip.contains(&k.as_str())).map(|(k, v)| (k, text(v))).filter(|(_, v)| !v.is_empty()).collect())
+}
+
 /// The item as Markdown, without the `skip` fields: the short values first
 /// in bold, then the longest text, then the other values with their names.
 fn item_markdown(item: &Value, skip: &[&str]) -> String {
-    let Some(o) = item.as_object() else { return text(item) };
-    let fields: Vec<(&String, String)> = o.iter().filter(|(k, _)| !skip.contains(&k.as_str())).map(|(k, v)| (k, text(v))).filter(|(_, v)| !v.is_empty()).collect();
+    let Some(fields) = fields(item, skip) else { return text(item) };
     // The main line: a field named like the problem, else the longest text.
     let main = MAIN_NAMES
         .iter()
@@ -245,11 +251,9 @@ fn item_markdown(item: &Value, skip: &[&str]) -> String {
 
 /// The item as plain text for a Jira description, without the title field.
 fn item_plain(item: &Value, skip: &[&str]) -> String {
-    let Some(o) = item.as_object() else { return text(item) };
-    o.iter()
-        .filter(|(k, _)| !skip.contains(&k.as_str()))
-        .map(|(k, v)| (k, text(v)))
-        .filter(|(_, v)| !v.is_empty())
+    let Some(fields) = fields(item, skip) else { return text(item) };
+    fields
+        .iter()
         .map(|(k, v)| if v.contains('\n') { format!("{}:\n{v}", label(k)) } else { format!("{}: {v}", label(k)) })
         .collect::<Vec<_>>()
         .join("\n\n")

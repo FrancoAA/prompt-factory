@@ -1,6 +1,6 @@
 // New task dialog: make a local task (only in Prompt Factory) or a Jira issue,
 // edit a local task, and make a Jira issue from a local task.
-// Loaded after app.js; uses its helpers (invoke, openModal, esc, ic, toast…).
+// Uses the helpers of the files before it (invoke, openModal, esc, ic, toast…).
 
 const TASK_TYPES = ["Task", "Bug", "Story"];
 const TASK_PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];

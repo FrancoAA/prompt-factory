@@ -2,7 +2,7 @@
 // from links or keys (typed, pasted on the board or dropped on a lane) or from
 // a search in Jira or GitLab with filters. The board shows only these cards
 // (and the ones that an agent works on there). One dialog does both: see PICK.
-// Loaded after app.js; uses its helpers (invoke, openModal, esc, ic, toast…).
+// Uses the helpers of the files before it (invoke, openModal, esc, ic, toast…).
 
 /** A quick test before the backend reads the keys: the text has something like a Jira key. */
 const HAS_KEY = /(^|[^A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]+-[1-9]\d*(?![A-Za-z0-9_])/;

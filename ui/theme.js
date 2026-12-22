@@ -155,7 +155,6 @@ const Theme = (() => {
     const muted = at(dark ? 0.06 : 0.04, Math.min(0.06, accent.C * 0.35));
     const secondary = at(dark ? 0.1 : 0.06, Math.min(0.09, accent.C * 0.5));
     const accentSurface = at(dark ? 0.13 : 0.08, Math.min(0.11, accent.C * 0.55));
-    const updateSurface = at(dark ? 0.14 : 0.09, Math.min(0.12, accent.C * 0.55));
     return {
       ...statusColors(canvasRgb),
       canvas: rgbStr(canvasRgb),
@@ -173,16 +172,10 @@ const Theme = (() => {
       secondary: fmt(secondary),
       secondaryForeground: fgOn(oklchToRgb(secondary)),
       muted: fmt(muted),
-      mutedForeground: rgbStr(readableText(oklchToRgb(muted), textRgb, 1, 4.6)),
       placeholder: rgbStr(readableText(oklchToRgb(surfaceRaised), textRgb, 1, 4.6)),
       iconMuted: rgbStr(mutedText(canvasRgb, textRgb)),
-      update: rgbStr(accentRgb),
-      updateForeground: fgOn(oklchToRgb(updateSurface)),
-      updateSurface: fmt(updateSurface),
       accentSurface: fmt(accentSurface),
-      accentSurfaceForeground: fgOn(oklchToRgb(accentSurface)),
       messageAction: fmt(action),
-      messageActionForeground: rgbStr(readableFg(oklchToRgb(action))),
       codeBackground: fmt(at(0.035, tintC * 0.8)),
       codeForeground: rgbStr(textRgb),
       sidebar: fmt(sidebar),
@@ -259,7 +252,7 @@ const Theme = (() => {
       out[key] = rgbStr(k > 1 ? mix(c, text, Math.min(0.9, (k - 1) * strength)) : mix(c, canvas, Math.min(0.9, (1 - k) * strength * 1.6)));
     };
     for (const key of ["border", "input", "toolbarBorder", "sidebarBorder"]) shift(key, 0.45);
-    for (const key of ["textMuted", "mutedForeground", "placeholder", "iconMuted", "sidebarMutedForeground"]) shift(key, 0.6);
+    for (const key of ["textMuted", "placeholder", "iconMuted", "sidebarMutedForeground"]) shift(key, 0.6);
     return out;
   }
 
@@ -267,12 +260,11 @@ const Theme = (() => {
     canvas: "--canvas", surface: "--surface", surfaceRaised: "--surface-raised", surfaceOverlay: "--surface-overlay",
     text: "--text", textMuted: "--text-muted", border: "--border", input: "--input", focus: "--focus",
     accent: "--accent", accentForeground: "--accent-fg", secondary: "--secondary", secondaryForeground: "--secondary-fg",
-    muted: "--muted", mutedForeground: "--muted-fg", placeholder: "--placeholder", iconMuted: "--icon-muted",
+    muted: "--muted", placeholder: "--placeholder", iconMuted: "--icon-muted",
     error: "--error", errorForeground: "--error-fg", errorSurface: "--error-surface",
     warning: "--warning", warningForeground: "--warning-fg", warningSurface: "--warning-surface",
-    update: "--info", updateForeground: "--info-fg", updateSurface: "--info-surface",
-    accentSurface: "--accent-surface", accentSurfaceForeground: "--accent-surface-fg",
-    messageAction: "--qa", messageActionForeground: "--qa-fg",
+    accentSurface: "--accent-surface",
+    messageAction: "--qa",
     codeBackground: "--code-bg", codeForeground: "--code-fg",
     sidebar: "--sidebar", sidebarForeground: "--sidebar-fg", sidebarMutedForeground: "--sidebar-muted-fg",
     sidebarControlSurface: "--sidebar-control", sidebarRowHover: "--row-hover", sidebarRowActive: "--row-active",

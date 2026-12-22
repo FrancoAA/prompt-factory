@@ -320,6 +320,18 @@ pub async fn suggest(sh: &S, field: &str, text: &str) -> Result<Vec<Choice>> {
     Ok(jira.suggest(field, text.trim()).await?.into_iter().map(|(value, label)| Choice { value, label }).collect())
 }
 
+/// Moves an added card to the lane. Some: why it did not go there, or what
+/// Jira did not do. An empty lane: the card stays where it is.
+pub async fn place_problem(sh: &S, board: &str, key: &str, lane: &str) -> Option<String> {
+    if lane.is_empty() {
+        return None;
+    }
+    match engine::place(sh, board, key, lane).await {
+        Ok(m) => m.problem.map(|p| format!("{key}: {p}")),
+        Err(e) => Some(format!("{key}: {e:#}")),
+    }
+}
+
 /// Puts the tickets of the keys and links in the text on the board. With a
 /// lane, each card goes to that lane as with a move (`engine::place`: Jira
 /// follows by the board's setting, and no lane step starts). Without one,
@@ -344,25 +356,14 @@ pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
         if out.added.contains(&key) || out.already.contains(&key) {
             continue;
         }
-        {
-            let mut list = sh.tickets.lock().unwrap();
-            match list.iter_mut().find(|x| x.key == key) {
-                Some(x) => *x = t,
-                None => list.push(t),
-            }
-        }
+        sh.put_ticket(&key, t);
         if on_board(sh, &b.id, &key) {
             out.already.push(key.clone());
         } else {
             sh.add_to_board(&b.id, &key);
             out.added.push(key.clone());
         }
-        if !lane.is_empty() {
-            match engine::place(sh, &b.id, &key, lane).await {
-                Ok(m) => out.problems.extend(m.problem.map(|p| format!("{key}: {p}"))),
-                Err(e) => out.problems.push(format!("{key}: {e:#}")),
-            }
-        }
+        out.problems.extend(place_problem(sh, &b.id, &key, lane).await);
     }
     sh.emit();
     Ok(out)

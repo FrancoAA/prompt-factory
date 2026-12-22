@@ -258,7 +258,7 @@ pub fn moved_by_hand(sh: &S, board: &str, key: &str, lane: &str) {
         return;
     }
     if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
-        m.remove(&(b.id.clone(), key.to_string()));
+        m.remove(&(b.id, key.to_string()));
     }
     let sh = sh.clone();
     tauri::async_runtime::spawn(async move { tick(&sh).await });

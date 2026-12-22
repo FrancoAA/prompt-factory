@@ -7,7 +7,7 @@
  * - Steps: each turn of each T3 thread on this machine whose title starts with "<KEY> · ".
  * - Tokens: T3 Code's token numbers of each turn (the sum of its requests).
  * - Prices: T3 Code's price list. A subscription does not pay them.
- * Uses app.js globals: $, esc, ic, ui, setHtml, invoke, openDrawer, ticket, toast, boards, qaLaneOf.
+ * Uses globals of the files before it: $, esc, ic, ui, setHtml, invoke, openDrawer, ticket, toast, boards, qaLaneOf.
  */
 
 const STEP_NAMES = { implement: "Developer", qa: "QA", review: "Finding review", action: "Lane action" };

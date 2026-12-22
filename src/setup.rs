@@ -179,11 +179,10 @@ fn joined(path: &[PathBuf]) -> std::ffi::OsString {
     std::env::join_paths(path).unwrap_or_default()
 }
 
-/// Runs a short command with a time limit. None: it did not start or ran too long.
-async fn quick(bin: &Path, args: &[&str], path: &[PathBuf], secs: u64) -> Option<std::process::Output> {
-    let mut c = Command::new(bin);
-    c.args(args)
-        .env("PATH", joined(path))
+/// Sets a command to run unseen in the home folder: no input, its output goes
+/// to this app, and it ends when the app drops it.
+fn in_background(c: &mut Command, path: &[PathBuf]) {
+    c.env("PATH", joined(path))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -191,6 +190,12 @@ async fn quick(bin: &Path, args: &[&str], path: &[PathBuf], secs: u64) -> Option
     if let Some(home) = dirs::home_dir() {
         c.current_dir(home);
     }
+}
+
+/// Runs a short command with a time limit. None: it did not start or ran too long.
+async fn quick(bin: &Path, args: &[&str], path: &[PathBuf], secs: u64) -> Option<std::process::Output> {
+    let mut c = Command::new(bin);
+    in_background(c.args(args), path);
     tokio::time::timeout(Duration::from_secs(secs), c.output()).await.ok()?.ok()
 }
 
@@ -354,14 +359,7 @@ async fn run_installer(sh: &S, cancel: &tokio::sync::Notify) -> Result<()> {
         c.args(["-c", INSTALL_UNIX]);
         c
     };
-    c.env("PATH", joined(&path))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(home) = dirs::home_dir() {
-        c.current_dir(home);
-    }
+    in_background(&mut c, &path);
     // Its own process group: Stop ends the download and the shell together.
     #[cfg(unix)]
     c.process_group(0);

@@ -593,7 +593,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | File | What it does |
 |---|---|
 | `src/main.rs` | Tauri commands |
-| `src/engine.rs` | Workflow state machine, lanes (status to lane, moves, lane steps), background watcher and sync |
+| `src/engine/` | The workflow. `model.rs` and `state.rs`: the runs and the shared state. `lanes.rs`, `moves.rs`: the lane of a card, its moves and the lane steps. `dispatch.rs`, `turns.rs`, `qa.rs`, `talk.rs`: the agents. `mrs.rs`: merge requests. `connect.rs`, `sync.rs`, `issues.rs`: Jira and GitLab. `watch.rs`: the background loops |
 | `src/actions.rs` | Your own lane actions (agent, shell command, webhook) and their log |
 | `src/removing.rs` | Takes cards off a board, and puts them back (Undo) |
 | `src/adding_mrs.rs` | Add merge requests: the GitLab search and the cards that the user picks |
@@ -613,7 +613,8 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
 | `src/mcp.rs` | MCP for bots and agents at `/mcp`: the token, the sessions and the tools |
 | `src/debug.rs` | Debug mode: the log and its secret masking |
-| `ui/` | Board UI (plain HTML/CSS/JS, no build step) |
+| `src/http.rs` | One request to Jira or GitLab, with its lines in the debug log |
+| `ui/` | Board UI (plain HTML/CSS/JS, no build step). `index.html` loads the scripts in order: they share one global scope, `core.js` is first and `boot.js` is last. A new script also goes in `FILES` in `src/web.rs` (a test checks this) |
 | `themes/` | The stock theme files (JSON) and their format |
 
 ## Limits

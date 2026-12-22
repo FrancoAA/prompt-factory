@@ -68,26 +68,28 @@ fn signal(handle: &str) {
 
 // ---------------------------------------------------------------- MCP
 
+/// Closes the old session, if there is one, and opens a new one.
+async fn reopen(sh: &S, slot: &mut Option<(crate::t3::Mcp, Instant)>) -> Result<()> {
+    if let Some((old, _)) = slot.take() {
+        tauri::async_runtime::spawn(old.close());
+    }
+    *slot = Some((sh.t3.mcp().await.context("Could not open an MCP session with T3 Code")?, Instant::now()));
+    Ok(())
+}
+
 /// Calls a T3 Code tool. One session serves many calls (the panel reads every
 /// few seconds); a call that fails on an old session tries once more on a new one.
 async fn tool(sh: &S, name: &str, args: Value) -> Result<Value> {
     let mut slot = sh.mcp.lock().await;
-    let mut fresh = false;
-    if slot.as_ref().is_none_or(|(_, at)| at.elapsed() > SESSION) {
-        if let Some((old, _)) = slot.take() {
-            tauri::async_runtime::spawn(old.close());
-        }
-        *slot = Some((sh.t3.mcp().await.context("Could not open an MCP session with T3 Code")?, Instant::now()));
-        fresh = true;
+    let fresh = slot.as_ref().is_none_or(|(_, at)| at.elapsed() > SESSION);
+    if fresh {
+        reopen(sh, &mut slot).await?;
     }
     let first = slot.as_mut().unwrap().0.tool(name, args.clone()).await;
     if first.is_ok() || fresh {
         return first;
     }
-    if let Some((old, _)) = slot.take() {
-        tauri::async_runtime::spawn(old.close());
-    }
-    *slot = Some((sh.t3.mcp().await.context("Could not open an MCP session with T3 Code")?, Instant::now()));
+    reopen(sh, &mut slot).await?;
     slot.as_mut().unwrap().0.tool(name, args).await
 }
 
