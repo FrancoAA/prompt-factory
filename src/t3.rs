@@ -506,6 +506,14 @@ impl T3 {
 
     // ---------- threads ----------
 
+    /// The link of a thread. Empty when there is no thread or T3 Code does not know it.
+    pub async fn thread_link(&self, id: &str) -> String {
+        if id.is_empty() {
+            return String::new();
+        }
+        self.thread_show(id).await.map(|t| t.link).unwrap_or_default()
+    }
+
     pub async fn thread_show(&self, id: &str) -> Result<ThreadState> {
         let out = self
             .run(&["thread", "show", "--json", "--messages", "4", id])

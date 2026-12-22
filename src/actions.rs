@@ -145,7 +145,7 @@ pub async fn answer(sh: &S, key: &str, run_id: &str, answers: Vec<String>, check
             if sh.config().git.attribution { " (given in Prompt Factory)" } else { "" },
             pairs.iter().map(|(q, a)| format!("- {q}\n  {a}")).collect::<Vec<_>>().join("\n")
         );
-        crate::engine::add_note(sh, key, &text).await?;
+        engine::add_note(sh, key, &text).await?;
     }
     if check_again {
         run_by_hand(sh, key, &action)?;
@@ -372,7 +372,7 @@ impl Context {
 }
 
 pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
-    let (ticket, comments) = crate::engine::ticket_and_comments(sh, key).await?;
+    let (ticket, comments) = engine::ticket_and_comments(sh, key).await?;
     let run = sh.get_run(key);
     let mut vars = prompts::ticket_vars(&ticket, &comments);
     let r = run.clone().unwrap_or_default();
@@ -384,23 +384,23 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
         ("from_lane", mv.from.clone()),
         ("branch", branch),
         ("base_branch", r.base_branch.clone()),
-        ("worktree", thread.worktree_path.clone()),
+        ("worktree", thread.worktree_path),
         ("repository", r.project_root.clone()),
         (
             "machine",
             if run.is_none() { String::new() } else { "this machine".into() },
         ),
         ("developer_summary", r.impl_summary.clone()),
-        ("qa_summary", r.qa_summary.clone()),
+        ("qa_summary", r.qa_summary),
     ]);
-    let mr = crate::engine::ticket_mr(sh, key);
+    let mr = engine::ticket_mr(sh, key);
     let m = mr.clone().unwrap_or_default();
     vars.extend([
         ("mr_url", m.web_url.clone()),
         ("mr_branch", m.source_branch.clone()),
         ("mr_target", m.target_branch.clone()),
         ("mr_author", m.author.clone()),
-        ("mr_project", m.project_path.clone()),
+        ("mr_project", m.project_path),
     ]);
     let answers = user_answers(sh, key);
     Ok(Context { ticket, run, mr, vars, answers })
@@ -451,7 +451,7 @@ pub async fn run(sh: &S, key: &str, action: &CustomAction, mv: &Moving) {
         };
         let credit = if sh.config().git.attribution { " (Prompt Factory action)" } else { "" };
         let text = format!("{}{credit}\n\n{}{questions}{}", action.name, detail.trim(), if link.is_empty() { String::new() } else { format!("\n\nAgent thread: {link}") });
-        let res = crate::engine::add_note(sh, key, &text).await;
+        let res = engine::add_note(sh, key, &text).await;
         if let Err(e) = res {
             if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
                 r.detail.push_str(&format!("\n\nCould not add the Jira comment: {e}"));
@@ -468,7 +468,7 @@ pub async fn comment(sh: &S, key: &str, text: &str, mv: &Moving) {
     let res: Result<()> = async {
         let ctx = context(sh, key, mv).await?;
         let body = prompts::render(text, &ctx.vars);
-        crate::engine::add_note(sh, key, body.trim()).await
+        engine::add_note(sh, key, body.trim()).await
     }
     .await;
     match res {
@@ -795,11 +795,7 @@ async fn agent(sh: &S, log_id: &str, a: &CustomAction, ctx: &Context) -> (&'stat
         Err(e) => return ("failed", e.to_string(), String::new()),
     };
     let out = res.output.clone().unwrap_or(Value::Null);
-    let link = if res.thread_id.is_empty() {
-        String::new()
-    } else {
-        sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default()
-    };
+    let link = sh.t3.thread_link(&res.thread_id).await;
     if a.readiness
         && res.exit_code == 0
         && let Some(ready) = out["ready"].as_bool()

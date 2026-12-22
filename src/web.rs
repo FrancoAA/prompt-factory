@@ -157,11 +157,16 @@ fn load_or_make_token() -> anyhow::Result<()> {
     new_token()
 }
 
+/// `n` random bytes as hex.
+pub fn random_hex(n: usize) -> anyhow::Result<String> {
+    let mut b = vec![0u8; n];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("No random numbers: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
 /// Makes a new access token. Browsers with the old one must sign in again.
 pub fn new_token() -> anyhow::Result<()> {
-    let mut b = [0u8; 32];
-    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("No random numbers: {e}"))?;
-    let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let t = random_hex(32)?;
     config::store_secret(Vault::Web, TOKEN_ID, &t)?;
     *TOKEN.lock().unwrap() = t;
     epoch().send_modify(|e| *e += 1);
@@ -455,13 +460,17 @@ async fn stream() -> impl IntoResponse {
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
-async fn invoke(State(sh): State<S>, Path(cmd): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
-    // JSON only: a form on another site cannot send it without a CORS check.
-    let json = headers
+/// The body is JSON. Other types are refused: a form on another site cannot
+/// send JSON without a CORS check.
+pub fn is_json(headers: &HeaderMap) -> bool {
+    headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
-    if !json {
+        .is_some_and(|v| v.starts_with("application/json"))
+}
+
+async fn invoke(State(sh): State<S>, Path(cmd): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if !is_json(&headers) {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, Json("Send JSON.")).into_response();
     }
     let args: serde_json::Value = if body.is_empty() {

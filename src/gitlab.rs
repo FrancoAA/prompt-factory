@@ -241,31 +241,11 @@ impl GitLab {
     }
 
     async fn send_with(&self, req: reqwest::RequestBuilder, missing_ok: bool) -> Result<Option<Value>> {
-        let req = req
-            .header("PRIVATE-TOKEN", &self.token)
-            .header("Accept", "application/json")
-            .build()
-            .context("Bad GitLab request")?;
-        let what = crate::debug::on().then(|| format!("{} {}", req.method(), crate::debug::url_text(req.url())));
-        let t0 = std::time::Instant::now();
-        let resp = match self.http.execute(req).await {
-            Ok(r) => r,
-            Err(e) => {
-                if let Some(w) = &what {
-                    crate::debug::error("gitlab", &format!("{w} failed after {} ms: {}", crate::debug::ms(t0), crate::debug::chain(&e)));
-                }
-                return Err(anyhow::Error::new(e).context("Cannot reach GitLab. Check the network or the VPN."));
-            }
-        };
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let req = req.header("PRIVATE-TOKEN", &self.token);
+        let (status, text) = crate::http::fetch(&self.http, req, "GitLab", "Cannot reach GitLab. Check the network or the VPN.", missing_ok).await?;
         if missing_ok && status == reqwest::StatusCode::NOT_FOUND {
-            if let Some(w) = &what {
-                crate::debug::log("gitlab", &format!("{w} → 404 in {} ms (not there)", crate::debug::ms(t0)));
-            }
             return Ok(None);
         }
-        crate::debug::http("gitlab", &what, t0, status, &text);
         if !status.is_success() {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let detail = match (&v["message"], &v["error"]) {
@@ -373,20 +353,17 @@ impl GitLab {
         Ok(self.refresh(&out).await.unwrap_or(out))
     }
 
+    /// The 20 merge requests that changed last, in all projects and states.
+    async fn newest_mrs(&self, filter: &[(&str, &str)]) -> Result<Value> {
+        let all = [("scope", "all"), ("state", "all"), ("order_by", "updated_at"), ("per_page", "20")];
+        self.send(self.http.get(self.api("merge_requests")).query(&all).query(filter)).await
+    }
+
     /// The merge requests that name a Jira key in the title, the description
     /// or the source branch. GitLab searches only the title and the
     /// description, so the branch is checked here. The newest first.
     pub async fn find_mrs_for_key(&self, key: &str) -> Result<Vec<MergeRequest>> {
-        let v = self
-            .send(self.http.get(self.api("merge_requests")).query(&[
-                ("scope", "all"),
-                ("state", "all"),
-                ("search", key),
-                ("in", "title,description"),
-                ("order_by", "updated_at"),
-                ("per_page", "20"),
-            ]))
-            .await?;
+        let v = self.newest_mrs(&[("search", key), ("in", "title,description")]).await?;
         Ok(list_mrs(&v, |m| {
             ["title", "source_branch", "description"]
                 .iter()
@@ -398,15 +375,7 @@ impl GitLab {
     /// see, the newest first. A run knows its branch, and the search by the
     /// key misses an MR whose title and description do not name the key.
     pub async fn find_mrs_for_branch(&self, branch: &str) -> Result<Vec<MergeRequest>> {
-        let v = self
-            .send(self.http.get(self.api("merge_requests")).query(&[
-                ("scope", "all"),
-                ("state", "all"),
-                ("source_branch", branch),
-                ("order_by", "updated_at"),
-                ("per_page", "20"),
-            ]))
-            .await?;
+        let v = self.newest_mrs(&[("source_branch", branch)]).await?;
         Ok(list_mrs(&v, |m| m["source_branch"].as_str() == Some(branch)))
     }
 

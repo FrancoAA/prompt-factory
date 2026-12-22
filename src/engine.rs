@@ -517,6 +517,16 @@ fn runs_path() -> std::path::PathBuf {
 }
 
 impl Shared {
+    /// Puts a Jira ticket in memory, in place of the copy with `key`. Jira gives
+    /// another key when the ticket moved to another project.
+    pub(crate) fn put_ticket(&self, key: &str, t: Ticket) {
+        let mut list = self.tickets.lock().unwrap();
+        match list.iter_mut().find(|x| x.key == key) {
+            Some(x) => *x = t,
+            None => list.push(t),
+        }
+    }
+
     pub fn new(app: AppHandle) -> Self {
         let config = Config::load();
         let first = config.first_board();
@@ -839,7 +849,7 @@ impl Shared {
             list.push(key.to_string());
             save_added(&added);
             let mut times = self.added_at.lock().unwrap();
-            times.insert(hold_key(board, key), crate::actions::now());
+            times.insert(hold_key(board, key), now());
             save_json(&added_at_path(), &*times);
         }
     }
@@ -1301,7 +1311,7 @@ fn wanted_keys(sh: &S, cfg: &Config) -> BTreeMap<String, Vec<String>> {
 /// Reads the tickets from Jira, 100 at a time. When a search fails (for
 /// example a key that Jira no longer has), each ticket is read alone. The
 /// error is set when Jira gave nothing.
-async fn read_tickets(jira: &crate::jira::Jira, keys: &[String]) -> (Vec<Ticket>, Option<String>) {
+async fn read_tickets(jira: &Jira, keys: &[String]) -> (Vec<Ticket>, Option<String>) {
     use futures_util::{StreamExt, stream};
     let mut out = Vec::new();
     let mut error = None;
@@ -1346,11 +1356,7 @@ async fn refresh_ticket(sh: &S, key: &str) {
     }
     let Ok(jira) = sh.jira() else { return };
     if let Ok(t) = jira.issue(key).await {
-        let mut list = sh.tickets.lock().unwrap();
-        match list.iter_mut().find(|x| x.key == key) {
-            Some(x) => *x = t,
-            None => list.push(t),
-        }
+        sh.put_ticket(key, t);
     }
     prune_holds(sh);
     sh.emit();
@@ -1430,7 +1436,7 @@ async fn place_as(sh: &S, board: &str, key: &str, target: &str, jira: bool) -> R
                 None if fits => String::new(),
                 None => format!("Jira has no status for {} after the move.", lane_name(&b, target)),
             };
-            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status.clone(), reason, fits, ..Default::default() }));
+            sh.set_hold(&b.id, key, Some(Hold { lane: target.to_string(), status: t.status, reason, fits, ..Default::default() }));
         }
         None => {}
     }
@@ -1630,7 +1636,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
     let mv = actions::Moving {
         board: b.id.clone(),
         by_hand: false,
-        lane: lane.name.clone(),
+        lane: lane.name,
         from: if from.is_empty() { String::new() } else { lane_name(&b, from) },
     };
     let (sh, key) = (sh.clone(), key.to_string());
@@ -1680,7 +1686,7 @@ fn earlier_findings(sh: &S, board: &str, key: &str) -> Vec<(String, String, Stri
     let start = b.lanes.iter().position(|l| l.id == agent).unwrap_or(usize::MAX);
     let before = |name: &str| b.lanes.iter().position(|l| l.name == name).is_some_and(|i| i < start);
     let log = sh.action_runs.lock().unwrap();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut out: Vec<(String, String, String)> = log
         .iter()
         .rev()
@@ -1748,7 +1754,7 @@ pub async fn draft(sh: &S, board: &str, key: &str) -> Result<Draft> {
     Ok(Draft {
         prompt: prompts::implement_brief(&ticket, &comments, &sh.config().prompts.implement)
             + &prompts::earlier_findings(&earlier_findings(sh, board, key))
-            + &prompts::answers_block(&crate::actions::user_answers(sh, key)),
+            + &prompts::answers_block(&actions::user_answers(sh, key)),
         branch,
     })
 }
@@ -2863,17 +2869,21 @@ async fn send_back_in(sh: &S, key: &str, lane: &str) {
 
 // ---------------------------------------------------------------- merge requests
 
+fn mr_failed(sh: &S, key: &str, e: &anyhow::Error) {
+    sh.update(key, |r| {
+        r.mr_step = "error".into();
+        r.mr_error = e.to_string();
+        r.event("error", "Could not open the merge request").detail = e.to_string();
+    });
+}
+
 /// Opens a merge request for the run's branch. With GitLab connected, the
 /// agent pushes and Prompt Factory opens it; else the agent opens it. Errors go on the run.
 async fn request_mr(sh: &S, key: &str) {
     let Some(run) = sh.get_run(key) else { return };
     if sh.gitlab.lock().unwrap().is_some() {
         if let Err(e) = open_mr(sh, key).await {
-            sh.update(key, |r| {
-                r.mr_step = "error".into();
-                r.mr_error = e.to_string();
-                r.event("error", "Could not open the merge request").detail = e.to_string();
-            });
+            mr_failed(sh, key, &e);
         }
     } else if let Some(t) = run.impl_thread.as_ref().filter(|t| !t.id.is_empty()) {
         let res = sh.t3.send_no_wait(&t.id, &prompts::pr_message(key)).await;
@@ -3023,13 +3033,7 @@ pub async fn open_mr(sh: &S, key: &str) -> Result<()> {
                 }
             }
         }
-        Err(e) => {
-            sh.update(key, |r| {
-                r.mr_step = "error".into();
-                r.mr_error = e.to_string();
-                r.event("error", "Could not open the merge request").detail = e.to_string();
-            });
-        }
+        Err(e) => mr_failed(sh, key, &e),
     }
     Ok(())
 }
@@ -3230,7 +3234,7 @@ pub async fn discover_mrs(sh: &S) {
                 (None, false) => 3 * 60,
                 (None, true) => 10 * 60,
             };
-            !f.searched || f.checked.elapsed() > std::time::Duration::from_secs(wait)
+            !f.searched || f.checked.elapsed() > Duration::from_secs(wait)
         });
         let mut pick: Option<MergeRequest> = None;
         if let Some(g) = gl.as_ref().filter(|_| due) {
@@ -3417,7 +3421,7 @@ pub async fn mr_action_at(sh: &S, key: &str, action: &str, who: &str, head: &str
             if !new.rebase_in_progress {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
             new = gl.refresh(&mr).await.unwrap_or(new);
         }
         if !new.merge_error.is_empty() && new.sha == mr.sha {
@@ -3699,7 +3703,7 @@ fn apply_thread_state(sh: &S, run: &Run, agent: Agent, s: &ThreadState) {
 
 /// Starts the background loops: thread watcher and Jira sync.
 pub fn start_loops(sh: S) {
-    let sh1 = sh.clone();
+    let sh1 = sh;
     tauri::async_runtime::spawn(async move {
         restore(&sh1).await;
         restore_gitlab(&sh1).await;
@@ -3988,7 +3992,7 @@ mod tests {
         x.updated = "2020-01-01T10:00:00.000+0000".into();
         assert!(added_card_is_old(&x, long_ago), "done and not changed for years");
         assert!(added_card_is_old(&x, None), "added before the time was kept");
-        let today = crate::actions::now();
+        let today = now();
         assert!(!added_card_is_old(&x, Some(&today)), "added today: it stays for now");
         x.updated = chrono::Utc::now().to_rfc3339();
         assert!(!added_card_is_old(&x, long_ago), "done today: it stays for now");
@@ -4143,7 +4147,7 @@ mod tests {
     #[test]
     fn in_progress_fits_a_middle_lane_with_no_status() {
         let b: Board = serde_json::from_str(include_str!("../templates/exploratory-testing.json"))
-            .map(|v: serde_json::Value| serde_json::from_value(v["board"].clone()).unwrap())
+            .map(|v: Value| serde_json::from_value(v["board"].clone()).unwrap())
             .unwrap();
         // Plan, Testing and Bugs found list no status: Jira's In Progress fits them.
         for lane in ["plan", "testing", "bugs"] {
@@ -4160,7 +4164,7 @@ mod tests {
         assert!(!status_fits(&placed, "bugs", "Blocked", "indeterminate"));
         assert!(!status_fits(&placed, "bugs", "On Hold", "indeterminate"));
         // A lane that lists a status, or has a label, wants its own.
-        let mut b2 = b.clone();
+        let mut b2 = b;
         b2.lanes[3].statuses.push("Bugs open".into());
         assert!(!status_fits(&b2, "bugs", "In Progress", "indeterminate"));
         // The Development board's QA lane has a label.

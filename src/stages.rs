@@ -47,7 +47,7 @@ fn object_schema(fields: &[ResultField], mut props: Map<String, Value>, mut requ
 pub fn schema(st: &Stage) -> Value {
     let names: Vec<&str> = st.outcomes.iter().map(|o| o.name.as_str()).collect();
     let mut props = Map::new();
-    props.insert("summary".into(), json!({ "type": "string", "description": crate::prompts::summary_text("What you did and the result.") }));
+    props.insert("summary".into(), json!({ "type": "string", "description": prompts::summary_text("What you did and the result.") }));
     props.insert("outcome".into(), json!({ "type": "string", "enum": names, "description": "How the stage ended. See the outcomes in the message." }));
     object_schema(&st.fields, props, vec!["summary".into(), "outcome".into()])
 }
@@ -158,10 +158,18 @@ pub(crate) fn message(st: &Stage, ctx: &Context, earlier: &[(String, String, Str
 
 // ---------------------------------------------------------------- running
 
+/// A new thread in a project, with what `target` gives for it.
+fn start(p: crate::t3::Project, base: String, branch: String, title: &str, harness: crate::config::Harness) -> (TurnTarget, String, String, String) {
+    let t = TurnTarget::Start { project_id: p.id.clone(), title: title.into(), harness, worktree_base: base, branch: branch.clone() };
+    (t, p.id, p.title, branch)
+}
+
 /// Where the turn starts, and the project and branch names for the message.
 async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnTarget, String, String, String)> {
     let cfg = sh.config();
     let harness = if st.harness.provider.is_empty() { cfg.agents.implement.clone() } else { st.harness.clone() };
+    // A new branch for this run: the prefix, what it is for, the stage and the time.
+    let new_branch = |what: &str| format!("{}-{}-{}", prompts::branch_name(&cfg.git.branch_prefix, what, ""), st.id, chrono::Local::now().format("%m%d-%H%M"));
     match st.workspace {
         Workspace::None | Workspace::Ticket => {
             if st.workspace == Workspace::Ticket && ctx.run.is_none() {
@@ -178,15 +186,11 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
                 .find(|p| p.id == st.project_id)
                 .ok_or_else(|| anyhow!("The stage has no T3 Code project, or the project is gone. Choose one in Settings → Stages."))?;
             let (base, branch) = if st.workspace == Workspace::Branch {
-                let base = sh.t3.branches(&p.root).await?.default;
-                let stamp = chrono::Local::now().format("%m%d-%H%M");
-                let branch = format!("{}-{}-{stamp}", prompts::branch_name(&cfg.git.branch_prefix, ctx.get("key"), ""), st.id);
-                (base, branch)
+                (sh.t3.branches(&p.root).await?.default, new_branch(ctx.get("key")))
             } else {
                 (String::new(), String::new())
             };
-            let t = TurnTarget::Start { project_id: p.id.clone(), title: title.into(), harness, worktree_base: base, branch: branch.clone() };
-            Ok((t, p.id, p.title, branch))
+            Ok(start(p, base, branch, title, harness))
         }
         Workspace::MergeRequest => {
             let Some(mr) = ctx.mr.as_ref() else { bail!("The card has no merge request. Choose another \"Works in\" for the stage, or link a merge request first.") };
@@ -200,10 +204,7 @@ async fn target(sh: &S, st: &Stage, ctx: &Context, title: &str) -> Result<(TurnT
                 return Ok((t, project_id, String::new(), String::new()));
             };
             let base = sh.t3.branches(&p.root).await?.default;
-            let stamp = chrono::Local::now().format("%m%d-%H%M");
-            let branch = format!("{}-{}-{stamp}", prompts::branch_name(&cfg.git.branch_prefix, &format!("mr-{}", mr.iid), ""), st.id);
-            let t = TurnTarget::Start { project_id: p.id.clone(), title: title.into(), harness, worktree_base: base, branch: branch.clone() };
-            Ok((t, p.id, p.title, branch))
+            Ok(start(p, base, new_branch(&format!("mr-{}", mr.iid)), title, harness))
         }
     }
 }
@@ -329,7 +330,7 @@ async fn go(sh: &S, log_id: &str, st: &Stage, key: &str, mv: &Moving) -> Result<
     let schema = schema(st);
     let res = actions::logged_turn(sh, log_id, &target, project_id, &msg, &schema).await?;
     let out = res.output.clone().unwrap_or(Value::Null);
-    let link = if res.thread_id.is_empty() { String::new() } else { sh.t3.thread_show(&res.thread_id).await.map(|t| t.link).unwrap_or_default() };
+    let link = sh.t3.thread_link(&res.thread_id).await;
     let (state, summary) = actions::turn_state(res, &out);
     if state != "ok" {
         return Ok((state, summary, link, String::new()));

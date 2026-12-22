@@ -8,22 +8,23 @@ mod autopilot;
 mod boardfile;
 mod config;
 mod debug;
+mod effects;
 mod engine;
 mod files;
 mod gitlab;
+mod http;
 mod jira;
 mod mcp;
 mod prompts;
 mod removing;
 mod settle;
 mod setup;
-mod effects;
 mod sources;
 mod stages;
 mod stats;
 mod store;
-mod tasks;
 mod t3;
+mod tasks;
 mod themes;
 mod threads;
 mod web;
@@ -735,7 +736,7 @@ fn set_zoom(app: tauri::AppHandle, scale: f64) -> Res<()> {
 async fn open_attachment(app: tauri::AppHandle, sh: State<'_, S>, id: String) -> Res<String> {
     let jira = sh.jira().map_err(err)?;
     let (path, safe) = files::local_copy(&jira, &id).await.map_err(err)?;
-    let target = if safe { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) };
+    let target = if safe { path } else { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) };
     app.opener()
         .open_path(target.to_string_lossy(), None::<&str>)
         .map_err(err)?;
@@ -1206,7 +1207,7 @@ fn board_cli(args: &[String]) -> Option<i32> {
                 eprintln!("Not valid: The board file is empty.");
                 return Some(1);
             }
-            match boardfile::import(&config::Config::load(), &text) {
+            match boardfile::import(&Config::load(), &text) {
                 Ok(imp) => {
                     let b = &imp.board;
                     println!("OK: \"{}\" with {} lanes, {} stages and {} sources.", b.name, b.lanes.len(), b.stages.len(), b.sources.len());

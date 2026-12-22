@@ -9,7 +9,7 @@
 //! minute, and moves it to the done lane when it is merged or closed.
 
 use crate::actions::now;
-use crate::adding::{Added, Choice};
+use crate::adding::{Added, Choice, place_problem};
 use crate::engine::S;
 use crate::gitlab::{GitLab, MrQuery, SourceMr};
 use crate::sources::key_of;
@@ -335,12 +335,7 @@ pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
         Ok(())
     })?;
     for key in again {
-        if !lane.is_empty() {
-            match crate::engine::place(sh, &b.id, &key, lane).await {
-                Ok(m) => out.problems.extend(m.problem.map(|p| format!("{key}: {p}"))),
-                Err(e) => out.problems.push(format!("{key}: {e:#}")),
-            }
-        }
+        out.problems.extend(place_problem(sh, &b.id, &key, lane).await);
         out.already.push(key);
     }
     for m in &got {

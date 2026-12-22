@@ -17,6 +17,7 @@
 
 use crate::config::{self, Board, Config, Vault};
 use crate::engine::{BoardTicket, Phase, Run, S, Snapshot};
+use crate::web::{is_json, random_hex};
 use axum::{
     Json,
     body::Bytes,
@@ -72,12 +73,6 @@ pub fn new_token() -> anyhow::Result<()> {
     *TOKEN.lock().unwrap() = t;
     SESSIONS.lock().unwrap().take();
     Ok(())
-}
-
-fn random_hex(n: usize) -> anyhow::Result<String> {
-    let mut b = vec![0u8; n];
-    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("No random numbers: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// What Settings shows: the bots that called in the last 24 hours, and the last call.
@@ -174,12 +169,7 @@ pub async fn post(State(sh): State<S>, headers: HeaderMap, body: Bytes) -> Respo
     if !allowed(&headers) {
         return unauthorized();
     }
-    // JSON only: a form on another site cannot send it without a CORS check.
-    let json = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/json"));
-    if !json {
+    if !is_json(&headers) {
         return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send JSON.").into_response();
     }
     let msg: Value = match serde_json::from_slice(&body) {

@@ -2871,14 +2871,13 @@ function stateCard(t, r) {
     }
     case "needsInput": {
       const thread = talkThread(r);
+      const question = { title: runLine(r), html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "", sum: clip(r.question || "", 90) };
       // The code already does what the ticket asks: no QA, no merge request.
       if (r.noChange)
         return {
+          ...question,
           tone: "wait",
           icon: st("help"),
-          title: runLine(r),
-          html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
-          sum: clip(r.question || "", 90),
           tip: "The agent changed nothing. Mark the ticket done, or reply to ask for a change.",
           actions: [{ act: "done", label: "Mark as done", icon: "checkCircle" }],
         };
@@ -2892,11 +2891,9 @@ function stateCard(t, r) {
           actions: thread?.link ? [{ url: thread.link, label: "T3 Code", icon: "external", tip: "Open the agent's thread in T3 Code" }] : [],
         };
       return {
+        ...question,
         tone: "wait",
         icon: st("help"),
-        title: runLine(r),
-        html: r.question ? `<div class="state-q">${esc(r.question)}</div>` : "",
-        sum: clip(r.question || "", 90),
         meta: r.question ? "" : "See the last step below",
         tip: "Answer in the box at the bottom of the panel.",
         actions: [],

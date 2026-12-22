@@ -167,25 +167,8 @@ impl Jira {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
-        let req = req
-            .header("Authorization", &self.auth)
-            .header("Accept", "application/json")
-            .build()
-            .context("Bad Jira request")?;
-        let what = crate::debug::on().then(|| format!("{} {}", req.method(), crate::debug::url_text(req.url())));
-        let t0 = std::time::Instant::now();
-        let resp = match self.http.execute(req).await {
-            Ok(r) => r,
-            Err(e) => {
-                if let Some(w) = &what {
-                    crate::debug::error("jira", &format!("{w} failed after {} ms: {}", crate::debug::ms(t0), crate::debug::chain(&e)));
-                }
-                return Err(anyhow::Error::new(e).context("Cannot reach Jira"));
-            }
-        };
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        crate::debug::http("jira", &what, t0, status, &text);
+        let req = req.header("Authorization", &self.auth);
+        let (status, text) = crate::http::fetch(&self.http, req, "Jira", "Cannot reach Jira", false).await?;
         if !status.is_success() {
             let detail = serde_json::from_str::<Value>(&text)
                 .ok()
