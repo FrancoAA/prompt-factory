@@ -285,10 +285,6 @@ commands! {
         snap(&sh, engine::dispatch(&sh, req).await)
     }
 
-    async fn answer_agent(&sh, key: String, text: String) -> Snapshot {
-        snap(&sh, engine::answer(&sh, &key, &text).await)
-    }
-
     /// The Add from Jira dialog: the tickets of the keys and links in the
     /// text, else a Jira search of its words and filters.
     async fn jira_find(&sh, board: String, query: adding::Query, limit: usize) -> adding::Lookup {

@@ -57,7 +57,6 @@ pub struct ModelInfo {
 pub struct HarnessInfo {
     pub id: String,
     pub name: String,
-    pub driver: String,
     pub enabled: bool,
     pub default_model: String,
     pub models: Vec<ModelInfo>,
@@ -941,7 +940,7 @@ fn harness_list(manifest: &Value, settings: &Value, cache_of: &dyn Fn(&str) -> V
                 .or_else(|| models.first().map(|m| m.slug.clone()))
                 .unwrap_or_default();
         }
-        out.push(HarnessInfo { id, name, driver, enabled, default_model, models });
+        out.push(HarnessInfo { id, name, enabled, default_model, models });
     }
     out.sort_by_key(|h| !h.enabled);
     out

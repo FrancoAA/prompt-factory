@@ -363,8 +363,6 @@ const ICONS = {
   settings:
     '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-  palette:
-    '<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -412,7 +410,6 @@ const ICONS = {
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   calendarPlus: '<path d="M8 2v4"/><path d="M16 2v4"/><path d="M21 13V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8"/><path d="M3 10h18"/><path d="M16 19h6"/><path d="M19 16v6"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
-  repo: '<path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><path d="M18 19c-2.8 0-5-2.2-5-5v8"/><circle cx="20" cy="19" r="2"/>',
   sprint: '<path d="M20 10c0-4.4-3.6-8-8-8s-8 3.6-8 8 3.6 8 8 8h8"/><path d="m16 14 4 4-4 4"/>',
   tag: '<path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
   box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
@@ -2309,7 +2306,7 @@ $("#board").addEventListener("pointermove", (e) => {
     const moved = Math.hypot(e.clientX - d.x, e.clientY - d.y);
     // A finger that moves before the hold is a scroll, not a drag.
     if (d.touch) {
-      if (moved > TOUCH_SLOP) endDrag(e, true);
+      if (moved > TOUCH_SLOP) endDrag(true);
       return;
     }
     if (moved < 6) return;
@@ -2322,7 +2319,7 @@ $("#board").addEventListener("touchmove", (e) => ui.drag?.active && e.cancelable
 // A long press must not open the browser's menu on a card.
 $("#board").addEventListener("contextmenu", (e) => ui.drag?.touch && e.preventDefault());
 
-function endDrag(e, cancelled) {
+function endDrag(cancelled) {
   const d = ui.drag;
   if (!d) return;
   ui.drag = null;
@@ -2342,8 +2339,8 @@ function endDrag(e, cancelled) {
   if (!cancelled && d.over && d.over !== d.from) onDrop(d.key, d.from, d.over);
   else renderBoard();
 }
-$("#board").addEventListener("pointerup", (e) => endDrag(e, false));
-$("#board").addEventListener("pointercancel", (e) => endDrag(e, true));
+$("#board").addEventListener("pointerup", () => endDrag(false));
+$("#board").addEventListener("pointercancel", () => endDrag(true));
 
 // ---- keyboard: move between cards, open, start
 
@@ -4629,7 +4626,7 @@ async function openDispatch(key, { note = null, lane: dropLane = null } = {}) {
     ${already}${notReady}
     <div id="d-offline"></div>
     <div id="d-impl"></div>
-    <div class="row2" id="d-repo-row">
+    <div class="row2">
       <div class="field"><label>Repository</label>
         <select class="input" id="d-project">
           <option value="">Agent finds it</option>

@@ -21,7 +21,6 @@ pub struct Me {
     pub display_name: String,
     pub account_id: String,
     pub email: String,
-    pub avatar_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -219,7 +218,6 @@ impl Jira {
                 s(&v["name"])
             },
             email: s(&v["emailAddress"]),
-            avatar_url: s(&v["avatarUrls"]["48x48"]),
         })
     }
 
