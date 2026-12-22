@@ -221,7 +221,7 @@ function afterAgentText(b) {
 }
 /** A lane status as Jira writes it: the statuses in a lane are lower case. */
 const statusName = (k) => (snap?.tickets || []).find((t) => t.status?.toLowerCase() === k.toLowerCase())?.status || k;
-/** The Jira status that a move into lane `l` sets, for a text ("" = none). Same order as pick_transition in engine.rs. */
+/** The Jira status that a move into lane `l` sets, for a text ("" = none). Same order as pick_transition in engine/lanes.rs. */
 function laneSetsText(l) {
   const can = (s) => !!s && !(l.viewOnly || []).some((v) => v.toLowerCase() === s.toLowerCase());
   if (can(l.dropStatus)) return statusName(l.dropStatus);
