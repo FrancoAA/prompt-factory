@@ -1,5 +1,5 @@
 // The setup checklist: the first screen, and Settings → Connections → Setup.
-// Loaded after app.js; uses its helpers (invoke, openModal, esc, ic, toast…).
+// Uses the helpers of the files before it (invoke, openModal, esc, ic, toast…).
 //
 // Steps: 1 install T3 Code, 2 run it (the background service), 3 an agent
 // that is signed in, 4 T3 Code projects, 5 where the tickets come from.

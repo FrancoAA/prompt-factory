@@ -1,6 +1,6 @@
 // Autopilot: the button in the top bar, its panel, the full log, and
 // Settings → Autopilot. The backend is src/autopilot.rs.
-// Loaded after app.js; uses its helpers (invoke, openModal, esc, ic, toast…).
+// Uses the helpers of the files before it (invoke, openModal, esc, ic, toast…).
 
 const apUi = { open: false };
 

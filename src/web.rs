@@ -528,34 +528,57 @@ async fn file(State(sh): State<S>, Path((id, kind)): Path<(String, String)>) -> 
     }
 }
 
-/// The UI files, built into the binary.
-const FILES: &[(&str, &str, &[u8])] = &[
-    ("index.html", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
-    ("app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
-    ("theme.js", "text/javascript; charset=utf-8", include_bytes!("../ui/theme.js")),
-    ("stats.js", "text/javascript; charset=utf-8", include_bytes!("../ui/stats.js")),
-    ("tasks.js", "text/javascript; charset=utf-8", include_bytes!("../ui/tasks.js")),
-    ("adding.js", "text/javascript; charset=utf-8", include_bytes!("../ui/adding.js")),
-    ("setup.js", "text/javascript; charset=utf-8", include_bytes!("../ui/setup.js")),
-    ("autopilot.js", "text/javascript; charset=utf-8", include_bytes!("../ui/autopilot.js")),
-    ("styles.css", "text/css; charset=utf-8", include_bytes!("../ui/styles.css")),
-    ("logo.png", "image/png", include_bytes!("../ui/logo.png")),
-    ("board-logo.png", "image/png", include_bytes!("../ui/board-logo.png")),
-    ("avatar.png", "image/png", include_bytes!("../ui/avatar.png")),
-    ("favicon.png", "image/png", include_bytes!("../ui/favicon.png")),
-    ("fonts/inter-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-wght-normal.woff2")),
-    ("fonts/inter-latin-ext-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/inter-latin-ext-wght-normal.woff2")),
-    ("fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2", include_bytes!("../ui/fonts/jetbrains-mono-latin-wght-normal.woff2")),
-    (
-        "fonts/jetbrains-mono-latin-ext-wght-normal.woff2",
-        "font/woff2",
-        include_bytes!("../ui/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"),
-    ),
+/// The UI files with their contents, built into the binary.
+macro_rules! ui_files {
+    ($($name:literal),* $(,)?) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),*] };
+}
+const FILES: &[(&str, &[u8])] = ui_files![
+    "index.html",
+    "theme.js",
+    "core.js",
+    "icons.js",
+    "helpers.js",
+    "state.js",
+    "shell.js",
+    "board.js",
+    "drawer.js",
+    "results.js",
+    "thread.js",
+    "details.js",
+    "modals.js",
+    "dispatch.js",
+    "newboard.js",
+    "settings.js",
+    "stats.js",
+    "tasks.js",
+    "adding.js",
+    "setup.js",
+    "autopilot.js",
+    "boot.js",
+    "styles.css",
+    "logo.png",
+    "board-logo.png",
+    "avatar.png",
+    "favicon.png",
+    "fonts/inter-latin-wght-normal.woff2",
+    "fonts/inter-latin-ext-wght-normal.woff2",
+    "fonts/jetbrains-mono-latin-wght-normal.woff2",
+    "fonts/jetbrains-mono-latin-ext-wght-normal.woff2",
 ];
+
+fn mime(name: &str) -> &'static str {
+    match name.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        _ => "image/png",
+    }
+}
 
 fn asset_named(name: &str) -> Response {
     match FILES.iter().find(|f| f.0 == name) {
-        Some((_, mime, bytes)) => ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *bytes).into_response(),
+        Some((_, bytes)) => ([(header::CONTENT_TYPE, mime(name)), (header::CACHE_CONTROL, "no-cache")], *bytes).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -593,11 +616,24 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_gets_each_script_of_the_page() {
+        let page = include_str!("../ui/index.html");
+        let on_page: Vec<&str> = page.split("<script src=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        let served: Vec<&str> = FILES.iter().map(|f| f.0).filter(|n| n.ends_with(".js")).collect();
+        assert_eq!(on_page, served);
+        let mut on_disk: Vec<String> = std::fs::read_dir("ui").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".js")).collect();
+        on_disk.sort();
+        let mut served = served;
+        served.sort();
+        assert_eq!(on_disk, served);
+    }
+
+    #[test]
     fn the_logo_is_public_and_nothing_else_is() {
         for p in ["/", "/login", "/logo.png", "/favicon.png"] {
             assert!(needs_no_sign_in(p), "{p}");
         }
-        for p in ["/app.js", "/styles.css", "/api/events", "/files/1", "/logo.png/x", "/LOGO.png"] {
+        for p in ["/core.js", "/styles.css", "/api/events", "/files/1", "/logo.png/x", "/LOGO.png"] {
             assert!(!needs_no_sign_in(p), "{p}");
         }
         for f in ["logo.png", "favicon.png"] {
