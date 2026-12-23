@@ -319,6 +319,7 @@ impl Shared {
         let snap = self.snapshot();
         crate::web::publish(&snap);
         let _ = self.app.emit("snapshot", snap);
+        crate::notices::changed();
     }
 
     /// Where `board` holds the card of the ticket.

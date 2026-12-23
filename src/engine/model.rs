@@ -229,6 +229,11 @@ impl Default for Run {
 }
 
 impl Run {
+    /// The user marked the ticket done (`engine::mark_done`): QA did not pass it.
+    pub fn done_by_user(&self) -> bool {
+        self.phase == Phase::Passed && self.events.iter().rev().find(|e| e.kind == "pass").is_some_and(|e| e.text.starts_with("Marked done by you"))
+    }
+
     pub(crate) fn set_phase(&mut self, p: Phase) {
         if self.phase != p {
             self.phase = p;

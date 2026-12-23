@@ -55,7 +55,7 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
       id: "app",
       label: "App",
       icon: "monitor",
-      parts: [["appearance", "Appearance"], ...(WEB ? [] : [["web", "Web access"]]), ["about", "About"], ...(DEBUG?.on ? [["debug", "Debug"]] : [])],
+      parts: [["appearance", "Appearance"], ...(WEB ? [] : [["system", "System"], ["web", "Web access"]]), ["about", "About"], ...(DEBUG?.on ? [["debug", "Debug"]] : [])],
     },
   ];
   const pageOf = (part) => PAGES.find((p) => p.parts.some(([id]) => id === part)) || PAGES[0];
@@ -98,9 +98,9 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
     first?.classList.toggle("sp-dup", names.includes(first.textContent.trim().toLowerCase()));
   }).observe(spage, { childList: true, subtree: true });
 
-  // The parts of the config that this page saves. The connections and web
-  // access have their own commands (save_settings keeps them).
-  const OWN = new Set(["jira", "gitlab", "web"]);
+  // The parts of the config that this page saves. The connections, web access
+  // and System have their own commands (save_settings keeps them).
+  const OWN = new Set(["jira", "gitlab", "web", "system"]);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   /** The number of changed settings: each top-level part, each part of a board, each secret. */
   const changeCount = () => {
@@ -214,8 +214,8 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
       .map(([id, label]) => `<button role="tab" data-part="${id}" aria-selected="${id === name}" class="${id === name ? "on" : ""}">${label}</button>`)
       .join("");
     main.scrollTop = 0;
-    // Setup, GitLab and Web access act at once (Connect); they have nothing to save.
-    $("#s-instant", spage).classList.toggle("hidden", !["setup", "gitlab", "web"].includes(name));
+    // Setup, GitLab, System and Web access act at once; they have nothing to save.
+    $("#s-instant", spage).classList.toggle("hidden", !["setup", "gitlab", "system", "web"].includes(name));
     const pages = {
       setup: () => showSetupPage(main, () => ctx.tab === "setup"),
       about: () => showAbout(ctx),
@@ -238,6 +238,7 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
       },
       actions: () => showActions(ctx),
       git: () => showGit(ctx),
+      system: () => showSystem(ctx),
       web: () => showWeb(ctx),
       gitlab: () => showGitLab(ctx),
     };

@@ -296,20 +296,22 @@ function linkLabels(root) {
  */
 /**
  * Asks a question. Resolves true for `ok`, false for Cancel (or `no`), and
- * "alt" for the optional third button `alt`.
+ * "alt" for the optional third button `alt`. With `check` (the text of a check
+ * box) it resolves { choice, checked }.
  */
-function confirmDialog({ title, text = "", ok = "OK", danger = false, alt = "", no = "Cancel" }) {
+function confirmDialog({ title, text = "", ok = "OK", danger = false, alt = "", no = "Cancel", check = "" }) {
   return new Promise((resolve) => {
     const back = document.activeElement;
     const layer = document.createElement("div");
     layer.className = "scrim confirm-layer";
     layer.innerHTML = `<div class="modal confirm" role="alertdialog" aria-modal="true" aria-labelledby="cf-t" aria-describedby="cf-p">
-      <div class="mh"><div><h2 id="cf-t">${esc(title)}</h2>${text ? `<p id="cf-p">${esc(text)}</p>` : ""}</div></div>
+      <div class="mh"><div><h2 id="cf-t">${esc(title)}</h2>${text ? `<p id="cf-p">${esc(text)}</p>` : ""}</div></div>${check ? `<label class="check cf-check"><input type="checkbox" data-cf-check><span>${esc(check)}</span></label>` : ""}
       <div class="mf"><span class="spacer"></span><button class="btn ghost" data-cf="no">${esc(no)}</button>${alt ? `<button class="btn danger-outline" data-cf="alt">${esc(alt)}</button>` : ""}<button class="btn ${danger ? "danger-outline" : "primary"}" data-cf="yes">${esc(ok)}</button></div></div>`;
     const done = (v) => {
+      const checked = layer.querySelector("[data-cf-check]")?.checked;
       layer.remove();
       back?.focus?.();
-      resolve(v);
+      resolve(check ? { choice: v, checked } : v);
     };
     layer.addEventListener("pointerdown", (e) => e.target === layer && done(false));
     layer.addEventListener("click", (e) => {

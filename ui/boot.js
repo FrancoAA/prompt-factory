@@ -68,6 +68,7 @@ PHONE?.addEventListener?.("change", () => applyAppearance());
     await T.event.listen("snapshot", (e) => applySnapshot(e.payload));
     // A click on a desktop notification opens its ticket.
     await T.event.listen("open-ticket", (e) => openTicket(e.payload));
+    await T.event.listen("ask-close", (e) => askClose(e.payload));
     loadHarnesses().catch(() => {});
     applySnapshot(await invoke("get_state"));
     // A reload keeps the Settings page that was open. The address without it goes
