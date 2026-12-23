@@ -618,11 +618,13 @@ pub struct SystemSettings {
     pub notify_done: bool,
     /// The custom action (a webhook or a command) that each notification runs. Empty: none.
     pub notify_action: String,
+    /// Look for new versions (updates.rs). On the About page.
+    pub check_updates: bool,
 }
 
 impl Default for SystemSettings {
     fn default() -> Self {
-        Self { on_close: OnClose::Ask, notify_needs: true, notify_done: false, notify_action: String::new() }
+        Self { on_close: OnClose::Ask, notify_needs: true, notify_done: false, notify_action: String::new(), check_updates: true }
     }
 }
 

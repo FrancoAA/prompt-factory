@@ -29,6 +29,7 @@ mod t3;
 mod tasks;
 mod themes;
 mod threads;
+mod updates;
 mod web;
 
 use config::Config;
@@ -454,6 +455,12 @@ commands! {
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         })
+    }
+
+    /// Asks GitHub now for a newer version.
+    async fn check_updates(&sh) -> Snapshot {
+        updates::check(&sh).await;
+        Ok(sh.snapshot())
     }
 
     async fn move_ticket(&sh, key: String, lane: String, board: Option<String>) -> Snapshot {
@@ -1304,6 +1311,7 @@ fn main() {
             tauri::async_runtime::spawn(async move { web::apply(&web).await });
             background::init_tray(app.handle());
             tauri::async_runtime::spawn(notices::watch(shared.clone()));
+            tauri::async_runtime::spawn(updates::watch(shared.clone()));
             engine::start_loops(shared);
             Ok(())
         })

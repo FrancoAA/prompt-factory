@@ -158,7 +158,7 @@ async function showSystem(ctx) {
       <div class="th-acts"><button type="button" class="btn outline sm" id="sy-test">${ic("send")}Send a test</button></div>
       ${err ? errorHtml(err, "Could not do this") : ""}</div>`;
     const apply = async () => {
-      const settings = { onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyAction: $("#sy-action", main).value };
+      const settings = { ...st.settings, onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyAction: $("#sy-action", main).value };
       try {
         st = await invoke("set_system", { settings, autostart: $("#sy-auto", main)?.checked ?? null });
       } catch (e) {
@@ -307,6 +307,7 @@ async function showAbout(ctx) {
   const summary = `Prompt Factory ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
   main.innerHTML = `
     <div class="about-head"><span class="brand-mark lg" aria-hidden="true"></span><div><h3>Prompt Factory</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
+    <div class="ap-rows" id="s-updates"></div>
     <dl class="kv about">
       <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
       <dt>Built</dt><dd>${esc(builtText)}</dd>
@@ -319,6 +320,38 @@ async function showAbout(ctx) {
     </dl>
     <div><button class="btn outline sm" id="s-copy-info">${ic("copy")}Copy build information</button></div>
     <p class="help">Data holds your settings, the agent runs and the harness lists. Cache holds the Jira attachments you opened.</p>`;
+  const updates = () => {
+    const u = snap.updates;
+    const [title, help] = u.version
+      ? [`Version ${esc(u.version)} is available`, u.download ? "Quit Prompt Factory before you install it." : "The release page says how to install it."]
+      : u.error
+        ? ["Could not look for a new version", esc(u.error)]
+        : u.checked
+          ? ["You have the newest version", `Checked ${ago(u.checked)} ago.`]
+          : ["Not checked yet", ""];
+    $("#s-updates", main).innerHTML =
+      settingRow(title, help, u.version ? updateActs(u) : `<button class="btn outline sm" id="s-check">${ic("refresh")}Check now</button>`) +
+      (WEB ? "" : settingRow("Look for new versions", "Prompt Factory asks GitHub one time a day.", `<input type="checkbox" class="switch" id="s-look" aria-label="Look for new versions" ${snap.config.system.checkUpdates ? "checked" : ""}>`));
+    const check = async (btn) => {
+      await act(() => invoke("check_updates"), { err: "Could not look for a new version", btn });
+      if (ctx.tab === "about") updates();
+    };
+    const now = $("#s-check", main);
+    if (now) now.onclick = () => check(now);
+    const look = $("#s-look", main);
+    if (look)
+      look.onchange = async () => {
+        const on = look.checked;
+        try {
+          await invoke("set_system", { settings: { ...snap.config.system, checkUpdates: on }, autostart: null });
+          if (on) await check(null);
+        } catch (e) {
+          look.checked = !on;
+          toast("Could not save this", e, "error");
+        }
+      };
+  };
+  updates();
   $("#s-copy-info", main).onclick = () => copyText(summary, "Build information copied");
   pathButtons(ctx, (e) => (WEB ? e : "It does not exist yet."));
 }

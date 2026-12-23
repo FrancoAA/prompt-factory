@@ -57,6 +57,8 @@ pub struct Shared {
     pub source_status: Mutex<BTreeMap<String, crate::sources::SourceStatus>>,
     /// The MCP session for the Thread tab (threads.rs), with its start time.
     pub mcp: tokio::sync::Mutex<Option<(crate::t3::Mcp, std::time::Instant)>>,
+    /// The newest release on GitHub.
+    pub updates: Mutex<crate::updates::Updates>,
 }
 
 /// The result of a GitLab search for a ticket's merge request.
@@ -215,6 +217,7 @@ impl Shared {
             found_mrs: Mutex::new(BTreeMap::new()),
             source_status: Mutex::new(BTreeMap::new()),
             mcp: tokio::sync::Mutex::new(None),
+            updates: Mutex::default(),
         }
     }
 
@@ -312,6 +315,7 @@ impl Shared {
             },
             action_runs: self.action_runs.lock().unwrap().clone(),
             sources: self.source_status.lock().unwrap().clone(),
+            updates: self.updates.lock().unwrap().clone(),
         }
     }
 
