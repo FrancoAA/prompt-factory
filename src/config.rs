@@ -630,6 +630,15 @@ impl Default for SystemSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorktreeSettings {
+    /// Remove an agent's worktree and local branch after GitLab merged its merge request.
+    pub remove_after_merge: bool,
+    /// When the user turned it on: older merges do not count.
+    pub since: String,
+}
+
 /// What a click on the window's close button does.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -773,6 +782,8 @@ pub struct Config {
     pub web: WebSettings,
     /// Settings → App → System.
     pub system: SystemSettings,
+    /// Settings → App → Worktrees.
+    pub worktrees: WorktreeSettings,
     /// Prompt templates from Settings → Agents → Prompts.
     pub prompts: PromptTemplates,
     /// Settings → App → Appearance.
@@ -1269,6 +1280,7 @@ impl Default for Config {
             git: GitSettings::default(),
             web: WebSettings::default(),
             system: SystemSettings::default(),
+            worktrees: WorktreeSettings::default(),
             prompts: PromptTemplates::default(),
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),

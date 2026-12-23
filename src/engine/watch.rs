@@ -190,6 +190,7 @@ pub fn start_loops(sh: S) {
                 refresh_mrs(&sh1).await;
                 discover_mrs(&sh1).await;
                 read_reviews(&sh1).await;
+                crate::worktrees::after_merge(&sh1);
             }
             // Jira every 60 s.
             if tick.is_multiple_of(10) && sh1.jira.lock().unwrap().is_some() {

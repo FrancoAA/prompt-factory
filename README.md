@@ -226,7 +226,7 @@ There is no question first. The message has **Undo** for 10 seconds: it puts the
 | Jira ticket | It leaves the board. Jira does not change. **Add from Jira** adds it again |
 | Local task | It is deleted: only Prompt Factory has it |
 | Merge request card | It leaves the board, and a source does not add it again while it finds the merge request. **Add merge requests** adds it again |
-| A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread and the branch stay |
+| A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread, the branch and the [worktree](#worktrees) stay |
 
 You cannot remove a card while an agent works on it: stop the agent first.
 
@@ -410,6 +410,23 @@ The end of the bar over the board shows when Prompt Factory last loaded the tick
 
 - **Branch prefix** (default `factory/`; settings from before the new name keep `handoff/`). The name of a new agent branch is the prefix, the ticket key and the start of the summary, for example `factory/pay-12-fix-refund-retries`. Leave it empty for no prefix. A prefix that ends in a letter or a digit gets a `/`, and characters that git does not allow become `-`. The page shows the next branch name. You can still change the name in the start dialog. Branches that exist keep their names.
 - **Add attribution** (off by default). On: Prompt Factory names itself in its Jira comments ("QA passed (Prompt Factory, round 1)", "Merge request (Prompt Factory)") and in the merge request description ("Opened by Prompt Factory"), and the agents can add their usual credit lines to commits and pull requests. Off: Prompt Factory leaves its name out, and the implementation agent's instructions say not to add `Co-Authored-By` trailers, "Generated with" lines or agent names to commits and pull request text. The rule also applies to the fix turns in the same thread.
+
+## Worktrees
+
+T3 Code makes a git worktree for each agent, and it stays on the disk after the merge. **Settings → App → Worktrees** lists the worktrees of the agents that Prompt Factory started, with the branch, the size and the state. The worktrees of cards that left the board are in the list too. Your own worktrees are not.
+
+| State | What you can do |
+|---|---|
+| **Merged** | **Remove** takes away the folder and the local branch. **Remove N merged** does it for all of them |
+| **Not merged**, **Merge request closed**, **No new commits** | **Remove** takes away the folder. The branch stays |
+| **An agent works**, **Waits for your answer** | It stays |
+| **N changes not committed**, **N commits not pushed** | It stays: this work is only on this computer. In a repository with no remote, the commits that the main checkout does not have count |
+| **A T3 Code project uses it** | It stays |
+
+- Prompt Factory checks each worktree again before it removes it, and git does its own check too. Files that git ignores (`node_modules`, `.env`) do not count as changes, and they go with the folder.
+- **Remove after the merge** (off by default) does the same by itself about 5 minutes after GitLab merged the merge request. It takes only merges after you turned it on, and it needs a [GitLab](#gitlab) connection. The ticket's timeline shows each removal.
+- When you write in the T3 Code thread again, T3 Code makes the worktree again: from the branch, or from the default branch when the branch is gone.
+- The size is the space that you get back. Files that a package manager shares with other folders (hard links) do not count.
 
 ## Web access
 
@@ -642,6 +659,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches |
 | `src/notices.rs` | What waits for you: the window title, the desktop notifications and the action that they run |
 | `src/background.rs` | The tray icon, the close button and the start with no window |
+| `src/worktrees.rs` | The list of the agents' worktrees, the checks before a removal, and the removal after the merge |
 | `src/updates.rs` | New versions: the daily question to GitHub, and the installer for this system |
 | `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
@@ -663,5 +681,4 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 - An effect that sends to GitLab or Jira and loses the answer (the comment or issue was made, but the network failed) shows as failed. A send again can make that item twice. Check the merge request or the Jira project first.
 - An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waiting for approval".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.
-- In *Agent finds it* mode, the agent's worktree stays in its scratch folder after the work. Remove it with `git worktree remove` when you merged or dropped the branch.
 - GitLab: Prompt Factory opens merge requests only for repositories whose `origin` is on the connected GitLab. For other remotes, the panel shows an error and the branch stays pushed.

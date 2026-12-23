@@ -1410,6 +1410,31 @@ input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor
   .th-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ---------- Settings → Worktrees ---------- */
+.wt-wait { display: flex; align-items: center; gap: 8px; }
+.wt-head { display: flex; align-items: center; gap: 10px; min-height: 32px; margin-bottom: 10px; }
+.wt-head h3 { margin: 0; font-size: 14px; }
+.wt-head .btn { margin-left: auto; }
+.wt-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; }
+.wt-list li { display: grid; grid-template-columns: minmax(0, 1fr) 64px 168px 92px; align-items: center; gap: 4px 12px; padding: 10px 14px; }
+.wt-list li + li { border-top: 1px solid var(--border); }
+.wt-name { display: grid; gap: 2px; min-width: 0; }
+.wt-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-name b { font-size: 13px; font-weight: 500; }
+.wt-name .mono { color: var(--text-muted); font-size: 12px; }
+.wt-size { color: var(--text-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.wt-list .wt-size { text-align: right; }
+.wt-state { font-size: 12.5px; }
+.wt-state:not([class*="tone-"]) { color: var(--text-muted); }
+.wt-act { display: flex; justify-content: flex-end; }
+.wt-stays { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+@media (max-width: 640px) {
+  .wt-head { flex-wrap: wrap; }
+  .wt-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .wt-name { grid-column: 1 / -1; }
+  .wt-list .wt-size { text-align: left; }
+}
+
 /* ---------- debug mode (prompt-factory --debug) ---------- */
 .debug-pill {
   display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; flex: none; cursor: pointer;
