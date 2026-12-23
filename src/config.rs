@@ -606,6 +606,38 @@ impl Default for WebSettings {
     }
 }
 
+/// Settings → App → System: work in the background, and notifications (see
+/// background.rs and notices.rs). "Start when I sign in" is the system's own list.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SystemSettings {
+    pub on_close: OnClose,
+    /// Notify when a ticket needs the user.
+    pub notify_needs: bool,
+    /// Notify when an agent finished and nothing waits for the user.
+    pub notify_done: bool,
+    /// The custom action (a webhook or a command) that each notification runs. Empty: none.
+    pub notify_action: String,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self { on_close: OnClose::Ask, notify_needs: true, notify_done: false, notify_action: String::new() }
+    }
+}
+
+/// What a click on the window's close button does.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum OnClose {
+    /// Ask while something works; else quit.
+    #[default]
+    Ask,
+    /// Hide the window and continue.
+    Background,
+    Quit,
+}
+
 /// Branch names and credit lines. Settings → Connections → Git.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -735,6 +767,8 @@ pub struct Config {
     pub gitlab: GitLabConfig,
     pub git: GitSettings,
     pub web: WebSettings,
+    /// Settings → App → System.
+    pub system: SystemSettings,
     /// Prompt templates from Settings → Agents → Prompts.
     pub prompts: PromptTemplates,
     /// Settings → App → Appearance.
@@ -1225,6 +1259,7 @@ impl Default for Config {
             gitlab: GitLabConfig::default(),
             git: GitSettings::default(),
             web: WebSettings::default(),
+            system: SystemSettings::default(),
             prompts: PromptTemplates::default(),
             appearance: Appearance::default(),
             tasks: TaskSettings::default(),

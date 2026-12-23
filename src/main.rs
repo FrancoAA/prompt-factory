@@ -5,6 +5,7 @@ mod actions;
 mod adding;
 mod adding_mrs;
 mod autopilot;
+mod background;
 mod boardfile;
 mod config;
 mod debug;
@@ -15,6 +16,7 @@ mod gitlab;
 mod http;
 mod jira;
 mod mcp;
+mod notices;
 mod prompts;
 mod removing;
 mod settle;
@@ -129,8 +131,10 @@ commands! {
     window: [
         open_attachment,
         open_path,
-        set_attention,
-        notify,
+        system_status,
+        set_system,
+        test_notification,
+        close_answer,
         open_themes_folder,
         set_zoom,
         board_export_save,
@@ -198,8 +202,8 @@ commands! {
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
             // The Jira and GitLab connections have their own commands.
-            // Web access too (Settings → App → Web access applies at once).
-            let (jira, gitlab, web) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone());
+            // Web access and System too (their pages apply at once).
+            let (jira, gitlab, web, system) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone(), cur.system.clone());
             // A deleted action's secret goes too.
             for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
                 config::delete_secret(config::Vault::Action, &gone.id);
@@ -208,6 +212,7 @@ commands! {
             cur.jira = jira;
             cur.gitlab = gitlab;
             cur.web = web;
+            cur.system = system;
             cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
             // A template equal to the default is saved as "default".
             let same = |a: &str, b: &str| a.trim() == b.trim();
@@ -922,48 +927,62 @@ fn open_path(app: tauri::AppHandle, path: String) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(err)
 }
 
-/// "(2) Prompt Factory" when tickets wait for the user; the task bar shows it.
-#[tauri::command]
-fn set_attention(app: tauri::AppHandle, count: u32, urgent: bool) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_title(&if count > 0 {
-            format!("({count}) Prompt Factory")
-        } else {
-            "Prompt Factory".into()
-        });
-        if urgent && !w.is_focused().unwrap_or(true) {
-            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
-        }
-    }
+/// Settings → App → System.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemStatus {
+    settings: config::SystemSettings,
+    /// Prompt Factory starts when the user signs in. None: this system does not say.
+    autostart: Option<bool>,
+    /// False: this desktop shows no tray icon.
+    tray: bool,
 }
 
-/// A desktop notification. A click on it shows the window and opens the
-/// ticket (event `open-ticket`). Linux: libnotify's notify-send.
 #[tauri::command]
-fn notify(app: tauri::AppHandle, key: String, title: String, body: String) {
-    tauri::async_runtime::spawn(async move {
-        let out = tokio::process::Command::new("notify-send")
-            .args([
-                "--app-name=Prompt Factory",
-                "--icon=dialog-information",
-                "--action=default=Open ticket",
-                "--wait",
-                &title,
-                &body,
-            ])
-            .output()
-            .await;
-        let Ok(out) = out else { return };
-        if String::from_utf8_lossy(&out.stdout).trim() == "default"
-            && let Some(w) = app.get_webview_window("main")
-        {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-            use tauri::Emitter;
-            let _ = w.emit("open-ticket", key);
+fn system_status(app: tauri::AppHandle, sh: State<'_, S>) -> SystemStatus {
+    use tauri_plugin_autostart::ManagerExt;
+    SystemStatus { settings: sh.config().system, autostart: app.autolaunch().is_enabled().ok(), tray: background::has_tray() }
+}
+
+/// Saves the page. `autostart` changes the system's own list of apps to start.
+#[tauri::command]
+fn set_system(app: tauri::AppHandle, sh: State<'_, S>, settings: config::SystemSettings, autostart: Option<bool>) -> Res<SystemStatus> {
+    use tauri_plugin_autostart::ManagerExt;
+    if let Some(on) = autostart {
+        let list = app.autolaunch();
+        if list.is_enabled().ok() != Some(on) {
+            if on { list.enable() } else { list.disable() }.map_err(|e| format!("Could not change the start at sign-in: {e}"))?;
         }
-    });
+    }
+    {
+        let mut c = sh.config.lock().unwrap();
+        c.system = settings;
+        c.save().map_err(err)?;
+    }
+    sh.emit();
+    Ok(system_status(app, sh))
+}
+
+#[tauri::command]
+async fn test_notification(app: tauri::AppHandle) -> Res<()> {
+    notices::test(&app).await.map_err(|e| format!("{e:#}"))
+}
+
+/// The answer to "Keep Prompt Factory running?". `remember`: do not ask again.
+#[tauri::command]
+fn close_answer(app: tauri::AppHandle, sh: State<'_, S>, answer: String, remember: bool) -> Res<()> {
+    let choice = match answer.as_str() {
+        "background" => Some(config::OnClose::Background),
+        "quit" => Some(config::OnClose::Quit),
+        _ => None,
+    };
+    if let Some(on_close) = choice.filter(|_| remember) {
+        let mut c = sh.config.lock().unwrap();
+        c.system.on_close = on_close;
+        c.save().map_err(err)?;
+    }
+    background::close_answer(&app, &answer);
+    Ok(())
 }
 
 /// Settings → App → Web access. Only the window can change it, not a browser.
@@ -1189,7 +1208,7 @@ fn setup_open_terminal(sh: State<'_, S>, agent: String) -> Res<()> {
 /// `prompt-factory board guide` and `prompt-factory board check <file>`: for
 /// people and agents that write board files (see docs/board-guide.md).
 fn board_cli(args: &[String]) -> Option<i32> {
-    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| *a != "--debug").collect();
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|a| *a != "--debug" && *a != background::FLAG).collect();
     match rest.as_slice() {
         ["board", "guide"] => {
             print!("{}", include_str!("../docs/board-guide.md"));
@@ -1243,7 +1262,19 @@ fn main() {
         std::process::exit(code);
     }
     debug::init();
-    tauri::Builder::default()
+    let hidden = args.iter().any(|a| a == background::FLAG);
+    let mut builder = tauri::Builder::default();
+    // A second start shows the window of the first one. Debug mode has its own
+    // data, so it runs next to the normal app.
+    if !debug::on() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|a| a == background::FLAG) {
+                background::show_window(app);
+            }
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_autostart::Builder::new().arg(background::FLAG).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // Jira attachments for <img>: the backend adds the Jira credentials (see files.rs).
@@ -1254,12 +1285,13 @@ fn main() {
                 responder.respond(files::respond(sh.jira(), &path).await);
             });
         })
-        .setup(|app| {
+        .setup(move |app| {
             // The window: made here, so debug mode can change it. The inspector
             // is on in debug mode and in debug builds. Debug mode keeps its
             // own web storage, next to its other data.
             if let Some(conf) = app.config().app.windows.first() {
                 let mut b = tauri::WebviewWindowBuilder::from_config(app.handle(), conf)?
+                    .visible(!hidden)
                     .devtools(debug::on() || cfg!(debug_assertions));
                 if debug::on() {
                     b = b.title("Prompt Factory (debug)").data_directory(config::app_data_dir().join("webview"));
@@ -1270,10 +1302,26 @@ fn main() {
             app.manage(shared.clone());
             let web = shared.clone();
             tauri::async_runtime::spawn(async move { web::apply(&web).await });
+            background::init_tray(app.handle());
+            tauri::async_runtime::spawn(notices::watch(shared.clone()));
             engine::start_loops(shared);
             Ok(())
         })
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e
+                && background::close_requested(w.app_handle())
+            {
+                api.prevent_close();
+            }
+        })
         .invoke_handler(handler())
-        .run(tauri::generate_context!())
-        .expect("error while running Prompt Factory");
+        .build(tauri::generate_context!())
+        .expect("error while running Prompt Factory")
+        .run(|_app, _event| {
+            // macOS: a click on the Dock icon while the window is hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+                background::show_window(_app);
+            }
+        });
 }

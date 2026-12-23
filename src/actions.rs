@@ -292,6 +292,8 @@ pub struct Moving {
     pub from: String,
     /// Run from the ticket panel, not by a move.
     pub by_hand: bool,
+    /// A notification runs it (notices.rs): what happened. Else empty.
+    pub message: String,
 }
 
 impl Moving {
@@ -299,7 +301,7 @@ impl Moving {
     pub fn by_hand(sh: &S, board: &crate::config::Board, key: &str) -> Moving {
         let lane_id = engine::ticket_lane(sh, &board.id, key);
         let name = board.lane(&lane_id).map(|l| l.name.clone()).unwrap_or_default();
-        Moving { board: board.id.clone(), lane: name.clone(), from: name, by_hand: true }
+        Moving { board: board.id.clone(), lane: name.clone(), from: name, by_hand: true, message: String::new() }
     }
 }
 
@@ -308,6 +310,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("status", "The Jira status after the move."),
     ("lane", "The lane the card entered."),
     ("from_lane", "The lane the card came from."),
+    ("message", "What happened. Only when a notification runs the action, else empty."),
     ("branch", "The agent's branch. Empty when no agent worked on the ticket."),
     ("base_branch", "The branch the agent's work started from."),
     ("worktree", "The folder of the agent's worktree."),
@@ -342,7 +345,8 @@ impl Context {
     fn payload(&self, action: &str) -> Value {
         let v = |k: &str| self.get(k).to_string();
         json!({
-            "event": "lane.enter",
+            "event": if self.get("message").is_empty() { "lane.enter" } else { "notification" },
+            "message": v("message"),
             "action": action,
             "ticket": {
                 "key": self.ticket.key,
@@ -382,6 +386,7 @@ pub(crate) async fn context(sh: &S, key: &str, mv: &Moving) -> Result<Context> {
         ("status", ticket.status.clone()),
         ("lane", mv.lane.clone()),
         ("from_lane", mv.from.clone()),
+        ("message", mv.message.clone()),
         ("branch", branch),
         ("base_branch", r.base_branch.clone()),
         ("worktree", thread.worktree_path),
@@ -481,7 +486,7 @@ pub async fn comment(sh: &S, key: &str, text: &str, mv: &Moving) {
 fn env_vars(ctx: &Context, action: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = [
         "key", "summary", "url", "status", "type", "priority", "project", "labels", "components",
-        "lane", "from_lane", "branch", "base_branch", "worktree", "repository", "machine", "mr_url",
+        "lane", "from_lane", "branch", "base_branch", "worktree", "repository", "machine", "mr_url", "message",
     ]
     .iter()
     .map(|k| (format!("HANDOFF_{}", k.to_uppercase()), ctx.get(k).to_string()))
@@ -494,7 +499,7 @@ pub const SHELL_VARS: &[&str] = &[
     "HANDOFF_KEY", "HANDOFF_SUMMARY", "HANDOFF_URL", "HANDOFF_STATUS", "HANDOFF_TYPE", "HANDOFF_PRIORITY",
     "HANDOFF_PROJECT", "HANDOFF_LABELS", "HANDOFF_COMPONENTS", "HANDOFF_LANE", "HANDOFF_FROM_LANE",
     "HANDOFF_BRANCH", "HANDOFF_BASE_BRANCH", "HANDOFF_WORKTREE", "HANDOFF_REPOSITORY", "HANDOFF_MACHINE",
-    "HANDOFF_MR_URL", "HANDOFF_JSON",
+    "HANDOFF_MR_URL", "HANDOFF_MESSAGE", "HANDOFF_JSON",
 ];
 
 fn expand_home(p: &str) -> std::path::PathBuf {

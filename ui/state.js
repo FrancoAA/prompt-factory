@@ -13,15 +13,11 @@ function applySnapshot(next) {
 
 /**
  * Tells the user what changed. A ticket that now waits for the user gets a
- * toast that stays, and a desktop notification when the window is not in focus.
+ * toast that stays. The desktop notifications come from the backend (src/notices.rs).
  */
 function notifyChanges(prev, next) {
   if (!prev) return;
-  const away = !document.hasFocus();
-  const say = (key, title, body, kind, needsYou = false) => {
-    toast(title, body, kind, needsYou ? { key } : {});
-    if (needsYou && away) invoke("notify", { key, title, body: String(body || "") }).catch(() => {});
-  };
+  const say = (key, title, body, kind, needsYou = false) => toast(title, body, kind, needsYou ? { key } : {});
   for (const [key, r] of Object.entries(next.runs || {})) {
     const pm = prev.runs?.[key]?.mr;
     if (r.mr && !pm) say(key, `${key}: merge request !${r.mr.iid}`, mrLine(r.mr), "good");
@@ -84,13 +80,10 @@ function needsYouList() {
     .filter(([t]) => t);
   return [...runCards().filter(([, r]) => needsYou(r)), ...stages].sort((a, b) => String(a[1].phaseSince).localeCompare(String(b[1].phaseSince)));
 }
-/** The window title shows the count: "(2) Prompt Factory". */
-function syncAttention() {
+/** The title of the browser tab shows the count: "(2) Prompt Factory". The backend does it for the window. */
+function syncTabTitle() {
   const n = snap?.board ? needsYouList().length : 0;
-  if (n === ui.lastAttention) return;
-  const urgent = n > ui.lastAttention && ui.lastAttention >= 0;
-  ui.lastAttention = n;
-  invoke("set_attention", { count: n, urgent }).catch(() => {});
+  document.title = n ? `(${n}) Prompt Factory` : "Prompt Factory";
 }
 
 function render() {
@@ -105,7 +98,7 @@ function render() {
   $("#connect-view").classList.toggle("hidden", !setup);
   $("#board-view").classList.toggle("hidden", !onBoard);
   if (loading) return;
-  syncAttention();
+  if (WEB) syncTabTitle();
   if (setup) return renderConnect();
   renderShell();
   if (!ui.drag) renderBoard();

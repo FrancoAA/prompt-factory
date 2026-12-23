@@ -47,7 +47,8 @@ A ticket waits for you when its agent asks a question or an approval, when QA fa
 - The card is amber and moves to the top of its column. It shows how long it waits.
 - The top bar shows **N need you**. A click opens the ticket that waits longest.
 - A toast stays until you click it. The click opens the ticket.
-- When the Prompt Factory window is not in focus, you also get a desktop notification (`notify-send`). Click **Open ticket** in it to open the ticket. The window title shows the count, for example `(2) Prompt Factory`.
+- When the Prompt Factory window is not in focus, you also get a desktop notification. Click it (Linux: **Open ticket**) to open the ticket. See [Work in the background](#work-in-the-background).
+- The window title and the menu of the tray icon show the count, for example `(2) Prompt Factory`.
 
 ## Autopilot
 
@@ -121,7 +122,7 @@ The [releases](https://github.com/FrancoAA/prompt-factory/releases) have a `.dmg
 - macOS: if macOS says that the app "is damaged" or "cannot be opened", move it to Applications, run `xattr -cr "/Applications/Prompt Factory.app"` in Terminal, and open it again.
 - Windows: if SmartScreen stops the installer, click **More info**, then **Run anyway**.
 
-Prompt Factory finds the `t3` CLI in `~/.t3/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or (Windows) `%APPDATA%\npm`. If it is somewhere else, set `T3CODE_CLI_PATH`. On Windows, shell actions run in `cmd.exe`, so use `%HANDOFF_KEY%` in place of `$HANDOFF_KEY`. Desktop notifications work only on Linux; on macOS and Windows the window title and the task bar still show the tickets that wait for you.
+Prompt Factory finds the `t3` CLI in `~/.t3/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or (Windows) `%APPDATA%\npm`. If it is somewhere else, set `T3CODE_CLI_PATH`. On Windows, shell actions run in `cmd.exe`, so use `%HANDOFF_KEY%` in place of `$HANDOFF_KEY`. The first notification makes macOS ask if Prompt Factory can show notifications.
 
 ### Make a release
 
@@ -389,7 +390,7 @@ The end of the bar over the board shows when Prompt Factory last loaded the tick
 
 ## Web access
 
-**Settings → App → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to the Prompt Factory window, so the window must stay open. The same server can also take tasks from bots and AI agents: see [MCP for bots and agents](#mcp-for-bots-and-agents).
+**Settings → App → Web access** serves the board to browsers, for example on a laptop or a phone. The browser gets the same board, ticket panel, start dialog and settings as the window, and it updates live. The browser talks to Prompt Factory, so the app must keep running (its window can be [hidden](#work-in-the-background)). The same server can also take tasks from bots and AI agents: see [MCP for bots and agents](#mcp-for-bots-and-agents).
 
 - **Serve the board to browsers** turns the browser part on or off. Changes on this page apply at once, and Prompt Factory starts the server again when it starts.
 - **Who can connect**: *This computer only* (`127.0.0.1`, the default) or *All networks of this computer* (`0.0.0.0`). **Port**: default 7437.
@@ -398,7 +399,19 @@ The end of the bar over the board shows when Prompt Factory last loaded the tick
 
 **The access link gives full control.** A person with the link can do all that you can do in the window: start agents, run your shell actions, comment in Jira and merge in GitLab. The server uses plain HTTP, so use it only on a network that you trust, or through Tailscale, a VPN or an HTTPS reverse proxy. Each request needs the token, requests from other sites are refused, and the page cannot be put in a frame on another site.
 
-Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. In Add from Jira and Add merge requests, a filter menu opens at the bottom of the screen.
+Some things work only in the window: opening a worktree folder, desktop notifications, and Settings → App → System and Web access. In a browser, links open in a new tab, attachments download, and the tab title shows the needs-you count. On a touch screen, a swipe scrolls the board and a tap opens a card. To drag a card, hold it still for a moment until it lifts, then move it. Near the edge of the board, the board scrolls, so you can reach a lane that is off the screen. The **⋯** menu of a ticket also has **Move to**. On a phone (and in windows narrower than 720 px), dialogs and the ticket panel fill the screen, and their content is in one column, so nothing scrolls sideways. A confirmation stays a small card. On a phone (narrower than 560 px), the layout is tighter: smaller type, padding and cards, so more of the board shows. In Add from Jira and Add merge requests, a filter menu opens at the bottom of the screen.
+
+## Work in the background
+
+Agents, Autopilot and web access need Prompt Factory to run, but not its window. **Settings → App → System** has these settings. They apply at once.
+
+- **When I close the window**: **Ask while something works** (the default), **Keep running in the background**, or **Quit**. With the default, Prompt Factory asks when an agent works, Autopilot is on or web access is on. In all other cases it quits.
+- **Start when I sign in**: it starts with no window (`prompt-factory --background`). Linux gets a file in `~/.config/autostart`, macOS a launch agent, and Windows an entry in its startup apps.
+- **A ticket needs you** (on by default) and **An agent finished** (off by default): the desktop notifications. The window that has the focus shows only its toast.
+- **Also run an action**: each notification also runs one of your webhooks or shell commands, for example to send it to Slack or to your phone. It runs also when the window has the focus. Use `{{message}}` in the webhook's body (`{"text": "{{message}}"}` for Slack), or `$HANDOFF_MESSAGE` in a command.
+- **Send a test** shows a notification now. If you do not see it, look at the notification settings of your system.
+
+The icon in the tray (the menu bar on macOS) opens the window, lists the tickets that wait for you, and pauses Autopilot on all boards. A second start of Prompt Factory shows the window of the first one. On a Linux desktop with no tray, that is the way back to a hidden window. The icon on Linux needs `libayatana-appindicator`.
 
 ## MCP for bots and agents
 
@@ -604,6 +617,8 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/jira.rs` | Jira REST client (Cloud and Data Center), ADF to text, comments and attachments |
 | `src/files.rs` | Jira attachments: the `jira-file://` address for images, the image cache, local copies to open |
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches |
+| `src/notices.rs` | What waits for you: the window title, the desktop notifications and the action that they run |
+| `src/background.rs` | The tray icon, the close button and the start with no window |
 | `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |

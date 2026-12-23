@@ -11,7 +11,7 @@ const T = window.__TAURI__ || webBridge();
  */
 let DEBUG = null;
 // Frequent calls that say nothing about a problem when they work.
-const QUIET_CMDS = new Set(["get_state", "set_attention", "notify"]);
+const QUIET_CMDS = new Set(["get_state"]);
 // Commands about a card or a setting of one board. They act on the board the
 // viewer looks at, unless the call names another board.
 const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "autopilot_pause", "draft_dispatch"]);
@@ -80,8 +80,6 @@ function webBridge() {
   const fire = (name, payload) => (handlers[name] || []).forEach((f) => f({ payload }));
   // Desktop-only commands: the browser does them itself, or cannot.
   const local = {
-    set_attention: ({ count }) => void (document.title = count > 0 ? `(${count}) Prompt Factory` : "Prompt Factory"),
-    notify: () => {},
     open_path: () => Promise.reject("Folders open only in the Prompt Factory window, on the computer that runs Prompt Factory."),
   };
   async function call(cmd, args) {
@@ -117,7 +115,7 @@ function webBridge() {
     es.onerror = () => {
       if (!lost) {
         lost = true;
-        toast("Lost the connection to Prompt Factory", "The page tries again. The Prompt Factory window must stay open.", "warn");
+        toast("Lost the connection to Prompt Factory", "The page tries again. Prompt Factory must run on its computer.", "warn");
       }
       // A stream that the server ended (stop, new token) does not come back by itself.
       if (es.readyState !== EventSource.CLOSED) return;
@@ -332,7 +330,6 @@ const ui = {
   /** The long messages that the user opened in the Thread tab, by item id. */
   threadOpen: new Set(),
   moreOpen: false, // start dialog: the "More" section
-  lastAttention: -1,
   busy: new Set(), // "KEY:act" while a panel action runs
   drawerReturn: null, // the card to focus when the panel closes
   /** Comments, attachments and the marked-up description, by ticket: { at, data, error, loading }. */

@@ -238,7 +238,7 @@ Badges 4px, controls 8px (`--control-radius`), cards 10px (`--radius`), status c
 
 ## State names
 
-One name per state, in every place: card, sidebar, panel title, toasts, desktop notifications and the timeline (`runLine` in `ui/shell.js`).
+One name per state, in every place: card, sidebar, panel title, toasts, desktop notifications and the timeline (`runLine` in `ui/shell.js`, and `run_need` in `src/notices.rs` for the desktop notifications and the tray menu).
 
 | State | Name |
 |---|---|

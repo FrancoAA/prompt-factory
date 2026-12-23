@@ -1,5 +1,5 @@
 "use strict";
-// Settings of the app: appearance, web access, about and debug.
+// Settings of the app: appearance, system, web access, about and debug.
 // Each page is a function that gets `ctx` from openSettings (settings.js).
 
 /**
@@ -49,7 +49,6 @@ async function showAppearance(ctx) {
     `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<button type="button" role="radio" data-ap="${key}" data-v="${v}" class="${a[key] === v ? "on" : ""}" aria-checked="${a[key] === v}" ${disabled ? "disabled" : ""}>${l}</button>`).join("")}</div>`;
   const range = (key, min, max, step, unit) =>
     `<output class="ap-out" id="ap-${key}-out">${a[key]}${unit}</output><input type="range" class="ap-range" data-ap="${key}" data-unit="${unit}" min="${min}" max="${max}" step="${step}" value="${a[key]}" aria-label="${key}">`;
-  const row = (title, help, ctl) => `<div class="ap-row"><div><b>${title}</b>${help ? `<p class="help">${help}</p>` : ""}</div><div class="ap-ctl">${ctl}</div></div>`;
   const fontHint = (theirs, stockName) => (theirs ? `T3 Code: ${theirs}` : stockName);
 
   main.innerHTML = `
@@ -61,22 +60,22 @@ async function showAppearance(ctx) {
       <div class="th-acts">${WEB ? "" : `<button type="button" class="btn outline sm" id="ap-folder">${ic("folder")}Open themes folder</button>`}<button type="button" class="btn ghost-muted sm" id="ap-reload">${ic("rotate")}Read the files again</button></div>
       <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. T3 Code theme files also work.</p></div>
     <div class="ap-rows">
-      ${row("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
-      ${row("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
+      ${settingRow("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
+      ${settingRow("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
     </div>
     <div><h3>Layout</h3>
       <div class="ap-rows">
-      ${row("Compact view", "Smaller text and controls, so more of the board fits.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
-      ${row("Panel animation", "How long the ticket panel and dialogs take to open. 0 turns it off.", range("panelAnimationMs", 0, 400, 20, " ms"))}
+      ${settingRow("Compact view", "Smaller text and controls, so more of the board fits.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
+      ${settingRow("Panel animation", "How long the ticket panel and dialogs take to open. 0 turns it off.", range("panelAnimationMs", 0, 400, 20, " ms"))}
       </div></div>
     <div><h3>Text</h3>
       <div class="ap-rows">
-      ${row("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
-      ${row("Interface size", WEB ? "In the desktop app. In a browser, use the browser's zoom." : "16 is the normal size. The whole window grows or shrinks.", range("fontSize", 12, 20, 1, " px"))}
-      ${row("Code font", "Ticket keys, branches, paths and code. Empty: T3 Code's font.", `<input class="input" data-ap="fontMono" value="${esc(a.fontMono)}" placeholder="${esc(fontHint(t3.fontMono, "JetBrains Mono"))}" spellcheck="false" autocomplete="off" aria-label="Code font">`)}
-      ${row("Code size", "13 is the normal size.", range("fontSizeMono", 10, 18, 1, " px"))}
-      ${row("Font smoothing", "Thinner text. It changes the text on macOS only.", `<input type="checkbox" class="switch" data-ap="fontSmoothing" aria-label="Font smoothing" ${a.fontSmoothing ? "checked" : ""}>`)}
-      ${row("Timestamp format", "The time in the timeline and the comments.", `<select class="input" data-ap="timestampFormat" aria-label="Timestamp format">${optionsHtml([["locale", "System default"], ["12-hour", "12-hour"], ["24-hour", "24-hour"]], a.timestampFormat)}</select>`)}
+      ${settingRow("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
+      ${settingRow("Interface size", WEB ? "In the desktop app. In a browser, use the browser's zoom." : "16 is the normal size. The whole window grows or shrinks.", range("fontSize", 12, 20, 1, " px"))}
+      ${settingRow("Code font", "Ticket keys, branches, paths and code. Empty: T3 Code's font.", `<input class="input" data-ap="fontMono" value="${esc(a.fontMono)}" placeholder="${esc(fontHint(t3.fontMono, "JetBrains Mono"))}" spellcheck="false" autocomplete="off" aria-label="Code font">`)}
+      ${settingRow("Code size", "13 is the normal size.", range("fontSizeMono", 10, 18, 1, " px"))}
+      ${settingRow("Font smoothing", "Thinner text. It changes the text on macOS only.", `<input type="checkbox" class="switch" data-ap="fontSmoothing" aria-label="Font smoothing" ${a.fontSmoothing ? "checked" : ""}>`)}
+      ${settingRow("Timestamp format", "The time in the timeline and the comments.", `<select class="input" data-ap="timestampFormat" aria-label="Timestamp format">${optionsHtml([["locale", "System default"], ["12-hour", "12-hour"], ["24-hour", "24-hour"]], a.timestampFormat)}</select>`)}
       </div>
       <div class="th-acts"><button type="button" class="btn ghost-muted sm" id="ap-reset">${ic("rotate")}Reset all to default</button></div></div>`;
 
@@ -122,6 +121,75 @@ async function showAppearance(ctx) {
     applyAppearance();
   };
   main.onchange = main.oninput;
+}
+
+/** The rows of a page: a title, one sentence of help, and a control. */
+const settingRow = (title, help, ctl) => `<div class="ap-row"><div><b>${title}</b>${help ? `<p class="help">${help}</p>` : ""}</div><div class="ap-ctl">${ctl}</div></div>`;
+
+/** Settings → App → System: work in the background, and notifications. Applies at once. Not shown in a browser. */
+async function showSystem(ctx) {
+  const { main } = ctx;
+  let st = await loadInto(ctx, invoke("system_status"));
+  if (!st || ctx.tab !== "system") return;
+  const actions = (snap.config.actions || []).filter((a) => a.kind !== "agent");
+  const render = (err = "") => {
+    if (ctx.tab !== "system") return;
+    const s = st.settings;
+    const sw = (id, label, on) => `<input type="checkbox" class="switch" id="${id}" aria-label="${label}" ${on ? "checked" : ""}>`;
+    const chosen = actions.some((a) => a.id === s.notifyAction) ? s.notifyAction : "";
+    main.innerHTML = `
+      <div><h3>Background</h3><div class="ap-rows">
+        ${settingRow(
+          "When I close the window",
+          st.tray ? "Agents, Autopilot and web access need Prompt Factory to run." : "This desktop has no tray icon. To show the window again, start Prompt Factory again.",
+          `<select class="input sys-pick" id="sy-close" aria-label="When I close the window">${optionsHtml([["ask", "Ask while something works"], ["background", "Keep running in the background"], ["quit", "Quit"]], s.onClose)}</select>`
+        )}
+        ${st.autostart == null ? "" : settingRow("Start when I sign in", "It starts in the background, with no window.", sw("sy-auto", "Start when I sign in", st.autostart))}
+      </div></div>
+      <div><h3>Notifications</h3><div class="ap-rows">
+        ${settingRow("A ticket needs you", "A question, an approval, failed QA, a failed pipeline or an error.", sw("sy-needs", "Notify when a ticket needs you", s.notifyNeeds))}
+        ${settingRow("An agent finished", "The work is complete, or QA passed.", sw("sy-done", "Notify when an agent finished", s.notifyDone))}
+        ${settingRow(
+          "Also run an action",
+          actions.length ? "For example, a webhook to Slack or to your phone." : "First make a webhook or a command in Settings → Actions.",
+          `<select class="input sys-pick" id="sy-action" aria-label="Also run an action" ${actions.length ? "" : "disabled"}>${optionsHtml([["", "None"], ...actions.map((a) => [a.id, esc(a.name)])], chosen)}</select>`
+        )}
+      </div>
+      <div class="th-acts"><button type="button" class="btn outline sm" id="sy-test">${ic("send")}Send a test</button></div>
+      ${err ? errorHtml(err, "Could not do this") : ""}</div>`;
+    const apply = async () => {
+      const settings = { onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyAction: $("#sy-action", main).value };
+      try {
+        st = await invoke("set_system", { settings, autostart: $("#sy-auto", main)?.checked ?? null });
+      } catch (e) {
+        st = await invoke("system_status").catch(() => st);
+        render(String(e));
+      }
+    };
+    for (const id of ["#sy-close", "#sy-auto", "#sy-needs", "#sy-done", "#sy-action"]) $(id, main)?.addEventListener("change", apply);
+    $("#sy-test", main).onclick = async () => {
+      try {
+        await invoke("test_notification");
+        toast("Test sent", "If you do not see it, check the notification settings of your system.");
+      } catch (e) {
+        render(String(e));
+      }
+    };
+  };
+  render();
+}
+
+/** The close button while something works (src/background.rs): continue with no window, or quit. */
+async function askClose(what) {
+  const { choice, checked } = await confirmDialog({
+    title: "Keep Prompt Factory running?",
+    text: `${what}. When you quit, agents continue in T3 Code, but QA and the next steps wait.`,
+    ok: "Keep running",
+    alt: "Quit",
+    check: "Do not ask again",
+  });
+  const answer = choice === "alt" ? "quit" : choice ? "background" : "stay";
+  invoke("close_answer", { answer, remember: checked }).catch((e) => toast("Could not close the window", e, "error"));
 }
 
 /** Settings → App → Web access: serve the board to browsers, and MCP to bots. Applies at once. Not shown in a browser. */
@@ -178,7 +246,7 @@ async function showWeb(ctx) {
     }
     if (st.error && (st.enabled || st.mcp)) state = errorHtml(st.error, "The web server did not start");
     main.innerHTML = `
-      <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone, or let bots add tasks. This window must stay open.</p>
+      <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone, or let bots add tasks. Prompt Factory must keep running.</p>
         <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here. The connection is plain HTTP: use it only on a network that you trust, or through a VPN.</div></div></div>
       <div class="stack">
         <label class="check"><input type="checkbox" id="w-on" ${st.enabled ? "checked" : ""}><span>Serve the board to browsers</span></label>

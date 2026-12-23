@@ -285,6 +285,7 @@ pub fn after_steps(sh: &S, board: &str, key: &str, lane_id: &str, from: &str) {
     let mv = actions::Moving {
         board: b.id.clone(),
         by_hand: false,
+        message: String::new(),
         lane: lane.name,
         from: if from.is_empty() { String::new() } else { lane_name(&b, from) },
     };
