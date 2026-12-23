@@ -3,6 +3,7 @@
 use super::connect::{restore, restore_gitlab};
 use super::model::{Agent, Phase, Run, ThreadRef};
 use super::mrs::{discover_mrs, refresh_mrs};
+use super::reviews::read_reviews;
 use super::state::S;
 use super::sync::sync;
 use super::talk::recover;
@@ -148,6 +149,7 @@ pub fn start_loops(sh: S) {
         tauri::async_runtime::spawn(async move {
             crate::sources::sync(&sh2).await;
             discover_mrs(&sh2).await;
+            read_reviews(&sh2).await;
         });
         let mut tick: u64 = 0;
         loop {
@@ -187,6 +189,7 @@ pub fn start_loops(sh: S) {
                 crate::sources::sync(&sh1).await;
                 refresh_mrs(&sh1).await;
                 discover_mrs(&sh1).await;
+                read_reviews(&sh1).await;
             }
             // Jira every 60 s.
             if tick.is_multiple_of(10) && sh1.jira.lock().unwrap().is_some() {

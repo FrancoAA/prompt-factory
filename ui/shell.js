@@ -80,7 +80,7 @@ function notesHtml(r) {
 function runLine(r) {
   switch (r.phase) {
     case "implementing":
-      if (r.fixing) return r.fixing === "conflicts" ? "Fixing merge conflicts" : "Fixing the pipeline";
+      if (r.fixing) return { conflicts: "Fixing merge conflicts", review: "Fixing review comments" }[r.fixing] || "Fixing the pipeline";
       return r.round > 1 ? `Fixing QA findings · round ${r.round}` : "Working";
     case "qa":
       return `QA checking${r.round > 1 ? ` · round ${r.round}` : ""}`;
@@ -214,7 +214,7 @@ function mrBoxHtml(t, r, mr) {
     const blocker = mrBlocker(mr, canFix);
     const running = PIPE_RUNNING.includes(p);
     const onTrain = !!mr.trainStatus;
-    if (r?.fixing && isBusy(r)) why = r.fixing === "conflicts" ? "The developer agent is fixing the merge conflicts." : "The developer agent is fixing the pipeline.";
+    if (r?.fixing && isBusy(r)) why = { conflicts: "The developer agent is fixing the merge conflicts.", pipeline: "The developer agent is fixing the pipeline." }[r.fixing] || "";
     if (canFix && mr.hasConflicts) acts.push({ act: "fix-conflicts", label: "Fix the conflicts", icon: "bot" });
     if (canFix && p === "failed" && !mr.hasConflicts) acts.push({ act: "fix-pipeline", label: "Fix the pipeline", icon: "bot" });
     if (p === "failed" && mr.pipelineId && !(r?.fixing && isBusy(r))) acts.push({ act: "retry", label: "Retry the pipeline", icon: "refresh" });
@@ -235,8 +235,10 @@ function mrBoxHtml(t, r, mr) {
     if (mr.mergeError && !mr.rebaseInProgress) why = [why, `Last GitLab error: ${mr.mergeError}`].filter(Boolean).join(" ");
   }
   const busy = (a) => ui.busy.has(`${t.key}:mr:${a}`);
+  // One main button: with review comments that wait, it is the one that sends them.
+  const main = open && r ? !openReviews(t.key) : true;
   const btn = (a, i) =>
-    `<button class="btn sm ${i === 0 && !["ready", "cancel", "retry"].includes(a.act) ? "primary" : "outline"}" data-mr-act="${a.act}" ${busy(a.act) ? "disabled" : ""}>${busy(a.act) ? spinner() : ic(a.icon)}${esc(a.label)}</button>`;
+    `<button class="btn sm ${main && i === 0 && !["ready", "cancel", "retry"].includes(a.act) ? "primary" : "outline"}" data-mr-act="${a.act}" ${busy(a.act) ? "disabled" : ""}>${busy(a.act) ? spinner() : ic(a.icon)}${esc(a.label)}</button>`;
   if (basic && !snap.gitlab) acts.push({ act: "connect", label: "Connect GitLab", icon: "gitMerge" });
   const title = mr.title.replace(/^(draft:|\[draft\]|\(draft\))\s*/i, "");
   return `<section class="mr-tab" aria-label="Merge request !${mr.iid}">
@@ -244,6 +246,7 @@ function mrBoxHtml(t, r, mr) {
       <button class="btn ghost xs" data-url="${esc(mr.webUrl)}">${ic("gitMerge")}Open in GitLab${ic("external")}</button></div>
     ${title ? `<h3 class="mr-title">${esc(title)}</h3>` : ""}
     ${rows.length ? `<dl class="kv">${rows.join("")}</dl>` : ""}
+    ${open ? reviewsHtml(t.key, r) : ""}
     ${why || acts.length ? `<div class="mr-do">${why ? `<p class="mr-why">${esc(why)}</p>` : ""}${acts.length ? `<div class="mr-acts">${acts.map(btn).join("")}</div>` : ""}</div>` : ""}
   </section>`;
 }

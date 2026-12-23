@@ -6,9 +6,9 @@ const apUi = { open: false };
 
 /** What each preset switches on. The other settings stay as they are. */
 const AP_PRESETS = {
-  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false, questions: "wait" },
-  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "wait" },
-  full: { title: "Full", text: "A stand-in also answers questions. You merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, questions: "standin" },
+  assist: { title: "Assist", text: "You start each ticket. As before.", pickUp: false, qaFail: "stop", retries: 0, fixPipeline: false, fixConflicts: false, fixReview: false, questions: "wait" },
+  supervised: { title: "Supervised", text: "Tickets flow. You answer questions and merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, fixReview: false, questions: "wait" },
+  full: { title: "Full", text: "A stand-in also answers questions. You merge.", pickUp: true, qaFail: "lane", retries: 2, fixPipeline: true, fixConflicts: true, fixReview: false, questions: "standin" },
 };
 // Merges are not here: the "Merge when approved" lane step does them (Settings → Lanes).
 
@@ -28,6 +28,7 @@ function apApplyPreset(cfg, name) {
   ap.retries = p.retries;
   ap.fixPipeline = p.fixPipeline;
   ap.fixConflicts = p.fixConflicts;
+  ap.fixReview = p.fixReview;
   ap.questions = p.questions;
   if (p.qaFail === "lane") {
     ap.qaFailLane = cfg.lanes.some((l) => l.id === ap.qaFailLane) ? ap.qaFailLane : apGuessLane(cfg);
@@ -68,6 +69,7 @@ function apChanges(cfg) {
   else if (ap.retries !== p.retries) out.push(`tries ${ap.retries} time${ap.retries === 1 ? "" : "s"}, not ${p.retries}`);
   if (!!ap.fixPipeline !== p.fixPipeline) out.push(ap.fixPipeline ? "fixes failed pipelines" : "does not fix failed pipelines");
   if (!!ap.fixConflicts !== p.fixConflicts) out.push(ap.fixConflicts ? "fixes merge conflicts" : "does not fix merge conflicts");
+  if (ap.fixReview) out.push("sends review comments to the agent");
   if ((ap.questions || "wait") !== p.questions) out.push(ap.questions === "standin" ? "lets a stand-in answer questions" : "leaves questions to you");
   return out;
 }
@@ -371,6 +373,11 @@ function showAutopilotPage(main, cfg, b, changed) {
             "Fix merge conflicts",
             "The developer agent rebases and fixes the conflicts, at most 2 times for a ticket.",
             sw("fixConflicts", ap.fixConflicts, "Fix merge conflicts")
+          )}
+          ${row(
+            "Answer review comments",
+            "The developer agent gets the open threads after 10 minutes with no new comment, at most 3 times for a ticket.",
+            sw("fixReview", ap.fixReview, "Answer review comments")
           )}
         </div>
       </div>

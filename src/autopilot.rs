@@ -558,17 +558,22 @@ async fn tick_board(sh: &S, b: &Board, snap: &engine::Snapshot, working: &mut u3
     }
 
     // Merge request fixes: before new starts, so that work ends first.
-    if ap.fix_pipeline || ap.fix_conflicts {
+    if ap.fix_pipeline || ap.fix_conflicts || ap.fix_review {
         for r in runs.iter() {
-            let fix = mr_fix(&ap, r);
+            let ids = snap.reviews.get(&r.key).map(|l| engine::ready(r, l, REVIEW_QUIET_MIN, chrono::Utc::now())).unwrap_or_default();
+            let fix = mr_fix(&ap, r, !ids.is_empty());
             if fix == MrFix::None {
                 continue;
             }
-            let gives_up = matches!(fix, MrFix::StopPipeline | MrFix::StopConflicts);
+            let gives_up = matches!(fix, MrFix::StopPipeline | MrFix::StopConflicts | MrFix::StopReview);
             if !gives_up && gate(&ap, t3, *working, spent_today(), now) != Gate::Open {
                 continue;
             }
-            if fix_mr(sh, &ap, r, fix).await {
+            let sent = match fix {
+                MrFix::Review | MrFix::StopReview => send_review(sh, r, &ids, fix == MrFix::Review).await,
+                _ => fix_mr(sh, &ap, r, fix).await,
+            };
+            if sent {
                 *working += 1;
             }
         }
@@ -680,20 +685,27 @@ async fn try_again(sh: &S, r: &Run) {
 
 /// Conflict fixes for one run, at most.
 pub const CONFLICT_TRIES: u32 = 2;
+/// The times that review comments go to the agent of one run, at most.
+pub const REVIEW_TRIES: u32 = 3;
+/// The minutes with no new comment before Autopilot sends the review threads.
+pub const REVIEW_QUIET_MIN: i64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MrFix {
     None,
     Pipeline,
     Conflicts,
+    Review,
     /// The tries are used: say so once.
     StopPipeline,
     StopConflicts,
+    StopReview,
 }
 
 /// What Autopilot does now with the merge request of a run whose work is
 /// complete. Conflicts come first: the rebase starts a new pipeline.
-pub fn mr_fix(ap: &Autopilot, r: &Run) -> MrFix {
+/// `comments`: review comments are ready to go to the agent.
+pub fn mr_fix(ap: &Autopilot, r: &Run, comments: bool) -> MrFix {
     if r.live || !r.fixing.is_empty() || !matches!(r.phase, Phase::Passed | Phase::ImplDone) {
         return MrFix::None;
     }
@@ -707,7 +719,47 @@ pub fn mr_fix(ap: &Autopilot, r: &Run) -> MrFix {
     if ap.fix_pipeline && mr.pipeline_status == "failed" && mr.pipeline_id != 0 && mr.pipeline_id != r.auto_pipeline_id {
         return if r.auto_pipeline_fixes < ap.pipeline_tries { MrFix::Pipeline } else { MrFix::StopPipeline };
     }
+    // One more than the tries: Autopilot said that it stops.
+    if ap.fix_review && comments && r.auto_reviews <= REVIEW_TRIES {
+        return if r.auto_reviews < REVIEW_TRIES { MrFix::Review } else { MrFix::StopReview };
+    }
     MrFix::None
+}
+
+/// Sends the review comments to the run's agent, or says that it does so no
+/// more. True when an agent turn started.
+async fn send_review(sh: &S, r: &Run, ids: &[String], send: bool) -> bool {
+    let key = &r.key;
+    let i = r.auto_reviews + 1;
+    let newest = sh.reviews.lock().unwrap().get(key).and_then(|l| l.iter().map(|c| c.note).max()).unwrap_or(0);
+    let n = r.mr.as_ref().map_or(0, |m| m.iid);
+    let (text, detail) = if send {
+        (format!("Autopilot sent the review comments ({i} of {REVIEW_TRIES})"), String::new())
+    } else {
+        (format!("Autopilot stopped sending the review comments of !{n}"), format!("It sent them {REVIEW_TRIES} times already. Send them on the Merge request tab."))
+    };
+    sh.update(key, |x| {
+        x.auto_reviews = i;
+        x.auto_review_note = newest;
+        x.event("autopilot", text).detail = detail.clone();
+    });
+    if !send {
+        log("stop", key, format!("Stopped sending the review comments of {key}"), detail);
+        return false;
+    }
+    match engine::send_review(sh, key, ids, "").await {
+        Ok(()) => {
+            let detail = format!("{} comment{} of !{n}", ids.len(), if ids.len() == 1 { "" } else { "s" });
+            log("fix", key, format!("Sent the review comments of {key} to its agent ({i} of {REVIEW_TRIES})"), detail);
+            true
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            sh.event_detail(key, "error", "Autopilot could not send the review comments", msg.clone());
+            log("error", key, format!("Could not send the review comments of {key}"), msg);
+            false
+        }
+    }
 }
 
 /// Does `fix` for the run. True when an agent turn started.
@@ -784,7 +836,7 @@ async fn fix_mr(sh: &S, ap: &Autopilot, r: &Run, fix: MrFix) -> bool {
                 }
             }
         }
-        MrFix::None => false,
+        MrFix::None | MrFix::Review | MrFix::StopReview => false,
     }
 }
 
@@ -1169,27 +1221,39 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(mr_fix(&ap, &r), MrFix::Pipeline);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::Pipeline);
         // The same pipeline is sent once.
         r.auto_pipeline_id = 100;
         r.auto_pipeline_fixes = 1;
-        assert_eq!(mr_fix(&ap, &r), MrFix::None);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::None);
         // A new pipeline failed: the second fix, then Autopilot stops.
         r.mr.as_mut().unwrap().pipeline_id = 101;
-        assert_eq!(mr_fix(&ap, &r), MrFix::Pipeline);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::Pipeline);
         r.auto_pipeline_fixes = 2;
-        assert_eq!(mr_fix(&ap, &r), MrFix::StopPipeline);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::StopPipeline);
         // Conflicts come first.
         r.mr.as_mut().unwrap().has_conflicts = true;
-        assert_eq!(mr_fix(&ap, &r), MrFix::Conflicts);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::Conflicts);
         r.auto_conflict_sha = "abc".into();
-        assert_eq!(mr_fix(&ap, &r), MrFix::StopPipeline);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::StopPipeline);
         // Not while the work goes on, and not when it is off.
         r.phase = Phase::Qa;
-        assert_eq!(mr_fix(&ap, &r), MrFix::None);
+        assert_eq!(mr_fix(&ap, &r, false), MrFix::None);
         r.phase = Phase::Passed;
+        // The review comments come after both, three times.
+        assert_eq!(mr_fix(&ap, &r, true), MrFix::StopPipeline);
+        r.auto_pipeline_id = 101;
+        assert_eq!(mr_fix(&ap, &r, true), MrFix::None, "the switch is off");
+        let review = Autopilot { fix_review: true, ..Default::default() };
+        assert_eq!(mr_fix(&review, &r, false), MrFix::None);
+        assert_eq!(mr_fix(&review, &r, true), MrFix::Review);
+        r.auto_reviews = REVIEW_TRIES;
+        assert_eq!(mr_fix(&review, &r, true), MrFix::StopReview);
+        r.auto_reviews += 1;
+        assert_eq!(mr_fix(&review, &r, true), MrFix::None, "it says so one time");
+        r.auto_reviews = 0;
         let off = Autopilot::default();
-        assert_eq!(mr_fix(&off, &r), MrFix::None);
+        assert_eq!(mr_fix(&off, &r, true), MrFix::None);
     }
 
     #[test]

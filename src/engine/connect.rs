@@ -1,6 +1,7 @@
 //! The connections to Jira and GitLab: sign in, restore at the start, sign out.
 
 use super::mrs::{discover_mrs, refresh_mrs};
+use super::reviews::read_reviews;
 use super::state::{S, added_at_path, save_added};
 use super::sync::sync;
 use crate::config::Vault;
@@ -103,12 +104,14 @@ pub async fn connect_gitlab(sh: &S, url: &str, token: &str) -> Result<()> {
     *sh.gitlab_user.lock().unwrap() = Some(user);
     *sh.gitlab_error.lock().unwrap() = None;
     sh.found_mrs.lock().unwrap().clear();
+    sh.reviews.lock().unwrap().clear();
     sh.emit();
     let sh2 = sh.clone();
     tauri::async_runtime::spawn(async move {
         crate::sources::sync(&sh2).await;
         refresh_mrs(&sh2).await;
         discover_mrs(&sh2).await;
+        read_reviews(&sh2).await;
     });
     Ok(())
 }
@@ -162,6 +165,7 @@ pub fn disconnect_gitlab(sh: &S) {
     *sh.gitlab_user.lock().unwrap() = None;
     *sh.gitlab_error.lock().unwrap() = None;
     sh.found_mrs.lock().unwrap().clear();
+    sh.reviews.lock().unwrap().clear();
     sh.emit();
 }
 

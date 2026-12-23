@@ -455,7 +455,8 @@ async function mrAct(key, action) {
   const mr = ticketMr(key);
   if (!mr) return;
   const r = run(key);
-  const qaNote = r && r.phase !== "passed" ? " QA did not pass on this ticket." : "";
+  const waits = openReviews(key);
+  const qaNote = `${r && r.phase !== "passed" ? " QA did not pass on this ticket." : ""}${waits ? ` ${waits} review comment${waits === 1 ? " is" : "s are"} not answered.` : ""}`;
   const ask = {
     merge: { title: `Merge !${mr.iid} into ${mr.targetBranch}?`, text: `GitLab merges ${mr.sourceBranch} now. You cannot undo a merge.${qaNote}`, ok: "Merge" },
     auto: { title: `Merge !${mr.iid} when its pipeline passes?`, text: `GitLab merges it into ${mr.targetBranch} without asking again.${qaNote}`, ok: "Set auto-merge" },

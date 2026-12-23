@@ -105,6 +105,68 @@ pub struct MergeRequest {
     pub merge_trains: bool,
     /// The MR's car on the merge train: idle | stale | fresh | merging | merged ("" = not on the train).
     pub train_status: String,
+    /// The comments of people on the MR, resolved ones included.
+    pub comments: u32,
+}
+
+/// A comment on a merge request with its replies: a review thread that is not
+/// resolved, or a single comment.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewComment {
+    /// The id of the GitLab discussion.
+    pub id: String,
+    /// The number of its first note, and of the newest one: a reply changes it.
+    pub first: u64,
+    pub note: u64,
+    pub author: String,
+    pub username: String,
+    pub body: String,
+    /// The file and the line. Empty and 0: the comment is not on a line.
+    pub path: String,
+    pub line: u64,
+    /// The line is one that the MR removes.
+    pub removed: bool,
+    /// The head commit that the reviewer saw.
+    pub commit: String,
+    pub url: String,
+    pub created: String,
+    /// When the newest note came.
+    pub updated: String,
+    /// True: a thread that GitLab can resolve. False: a single comment.
+    pub thread: bool,
+    pub replies: Vec<ReviewReply>,
+    /// From the run (engine/reviews.rs): when it went to the agent. Empty: not
+    /// sent, or a reply came after it.
+    pub sent: String,
+    /// The agent's answer.
+    pub answer: String,
+    /// It waits for the agent: ticked in the panel, and Autopilot can send it.
+    pub open: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewReply {
+    pub note: u64,
+    pub author: String,
+    pub username: String,
+    pub body: String,
+    pub created: String,
+}
+
+impl ReviewComment {
+    /// `src/a.rs:12`, `src/a.rs`, or empty.
+    pub fn place(&self) -> String {
+        match self.line {
+            0 => self.path.clone(),
+            n => format!("{}:{n}", self.path),
+        }
+    }
+    /// The user name of the person who wrote the newest note.
+    pub fn last_user(&self) -> &str {
+        self.replies.last().map_or(&self.username, |r| &r.username)
+    }
 }
 
 pub fn normalize_url(url: &str) -> Result<String> {
@@ -620,6 +682,20 @@ impl GitLab {
         Ok(log_tail(&resp.text().await.unwrap_or_default(), 60, 5000))
     }
 
+    /// The comments on the MR that are not resolved, the oldest first.
+    pub async fn review_comments(&self, mr: &MergeRequest) -> Result<Vec<ReviewComment>> {
+        let url = self.mr_api(mr, "/discussions");
+        let mut out = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let v = self.send(self.http.get(&url).query(&[("per_page", PER_PAGE), ("page", page)])).await?;
+            out.extend(json_list(&v).filter_map(|d| review_comment(d, &mr.web_url)));
+            if v.as_array().map_or(0, Vec::len) < PER_PAGE {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Stops auto-merge (and a wait for the merge train).
     pub async fn cancel_auto_merge(&self, mr: &MergeRequest) -> Result<()> {
         self.send(self.http.post(self.mr_api(mr, "/cancel_merge_when_pipeline_succeeds")))
@@ -857,6 +933,48 @@ fn merge_error(e: anyhow::Error, what: &str) -> anyhow::Error {
     }
 }
 
+/// One GitLab discussion. None: it is resolved, or GitLab wrote it ("added 2 commits").
+fn review_comment(d: &Value, web_url: &str) -> Option<ReviewComment> {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let notes: Vec<&Value> = json_list(&d["notes"]).filter(|n| n["system"].as_bool() != Some(true)).collect();
+    let (first, last) = (*notes.first()?, *notes.last()?);
+    let thread = first["resolvable"].as_bool().unwrap_or(false);
+    if thread && first["resolved"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let id = |n: &Value| n["id"].as_u64().unwrap_or(0);
+    let pos = &first["position"];
+    let removed = pos["new_line"].is_null() && pos["old_line"].is_u64();
+    let (path, line) = if removed { ("old_path", "old_line") } else { ("new_path", "new_line") };
+    Some(ReviewComment {
+        id: s(&d["id"]),
+        first: id(first),
+        note: id(last),
+        author: s(&first["author"]["name"]),
+        username: s(&first["author"]["username"]),
+        body: s(&first["body"]),
+        path: s(&pos[path]),
+        line: pos[line].as_u64().unwrap_or(0),
+        removed,
+        commit: s(&pos["head_sha"]),
+        url: format!("{web_url}#note_{}", id(first)),
+        created: s(&first["created_at"]),
+        updated: s(&last["created_at"]),
+        thread,
+        replies: notes[1..]
+            .iter()
+            .map(|n| ReviewReply {
+                note: id(n),
+                author: s(&n["author"]["name"]),
+                username: s(&n["author"]["username"]),
+                body: s(&n["body"]),
+                created: s(&n["created_at"]),
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
 fn mr_from(v: &Value, project_id: u64, project_path: &str) -> MergeRequest {
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let pipe = if v["head_pipeline"].is_object() {
@@ -896,12 +1014,41 @@ fn mr_from(v: &Value, project_id: u64, project_path: &str) -> MergeRequest {
         author: v["author"]["name"].as_str().unwrap_or_default().to_string(),
         merge_trains: false,
         train_status: String::new(),
+        comments: v["user_notes_count"].as_u64().unwrap_or(0) as u32,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_discussion_is_one_review_comment() {
+        let note = |id: u64, who: &str, body: &str| json!({ "id": id, "body": body, "system": false, "resolvable": true, "resolved": false,
+            "created_at": format!("2026-12-23T10:00:{id:02}Z"), "author": { "name": who, "username": who.to_lowercase() } });
+        let mut first = note(5, "Dana", "Add a test.");
+        first["position"] = json!({ "new_path": "src/a.rs", "old_path": "src/a.rs", "new_line": 12, "old_line": null, "head_sha": "abc" });
+        let d = json!({ "id": "d1", "individual_note": false, "notes": [first.clone(), note(9, "Lee", "Also for no date.")] });
+        let c = review_comment(&d, "https://gl/x/-/merge_requests/1").unwrap();
+        assert_eq!((c.place().as_str(), c.first, c.note, c.thread, c.removed), ("src/a.rs:12", 5, 9, true, false));
+        assert_eq!(c.url, "https://gl/x/-/merge_requests/1#note_5");
+        assert_eq!((c.replies.len(), c.last_user(), c.updated.as_str()), (1, "lee", "2026-12-23T10:00:09Z"));
+        // A line that the MR removes has only the old line.
+        first["position"] = json!({ "new_path": "b.rs", "old_path": "a.rs", "new_line": null, "old_line": 3, "head_sha": "abc" });
+        let c = review_comment(&json!({ "id": "d2", "notes": [first.clone()] }), "").unwrap();
+        assert_eq!((c.place().as_str(), c.removed), ("a.rs:3", true));
+        // Not on a line, and nobody can resolve it.
+        let mut single = note(6, "Lee", "Nice.");
+        single["resolvable"] = json!(false);
+        let c = review_comment(&json!({ "id": "d3", "notes": [single] }), "").unwrap();
+        assert_eq!((c.place().as_str(), c.thread), ("", false));
+        // Resolved threads and the notes of GitLab are not there.
+        first["resolved"] = json!(true);
+        assert!(review_comment(&json!({ "id": "d4", "notes": [first] }), "").is_none());
+        let mut sys = note(7, "Lee", "added 2 commits");
+        sys["system"] = json!(true);
+        assert!(review_comment(&json!({ "id": "d5", "notes": [sys] }), "").is_none());
+    }
 
     #[test]
     fn remote_to_project_path() {

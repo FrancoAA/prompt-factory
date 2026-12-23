@@ -3,7 +3,7 @@
 use super::state::Hold;
 use crate::actions::{ActionRun, now};
 use crate::config::{Config, Harness};
-use crate::gitlab::{GlUser, MergeRequest};
+use crate::gitlab::{GlUser, MergeRequest, ReviewComment};
 use crate::jira::{Me, Ticket};
 use crate::prompts;
 use serde::{Deserialize, Serialize};
@@ -127,10 +127,17 @@ pub struct Run {
     /// The agent found that the code already does what the ticket asks and
     /// committed nothing. The run waits for the user; no QA and no merge request.
     pub no_change: bool,
-    /// The developer agent fixes the merge request: `pipeline` or `conflicts`. Empty: no fix.
+    /// The developer agent fixes the merge request: `pipeline`, `conflicts` or
+    /// `review` (the review comments). Empty: no fix.
     pub fixing: String,
     /// The phase to go back to when the fix is done. QA does not run again.
     pub fix_from: Option<Phase>,
+    /// The review comments that went to the developer agent, by the id of their discussion.
+    pub review_sent: BTreeMap<String, SentReview>,
+    /// The discussions in the agent's current turn: its replies have their numbers (1, 2 …).
+    pub fix_comments: Vec<String>,
+    /// The newest review comment that the timeline tells about.
+    pub review_seen: u64,
     pub events: Vec<Event>,
     pub pending: Option<Pending>,
     /// T3 `latestRunId` when the app last read a result from the waiting thread.
@@ -157,6 +164,10 @@ pub struct Run {
     /// Conflict fixes that Autopilot sent, and the head commit it sent one for.
     pub auto_conflict_fixes: u32,
     pub auto_conflict_sha: String,
+    /// The times Autopilot sent review comments (one more after it said that it
+    /// stops), and the newest comment it handled.
+    pub auto_reviews: u32,
+    pub auto_review_note: u64,
     /// Answers of the stand-in agent, and the last question it took.
     pub standin_answers: u32,
     pub standin_question: String,
@@ -204,6 +215,9 @@ impl Default for Run {
             no_change: false,
             fixing: String::new(),
             fix_from: None,
+            review_sent: BTreeMap::new(),
+            fix_comments: vec![],
+            review_seen: 0,
             events: vec![],
             pending: None,
             seen_run_id: String::new(),
@@ -219,6 +233,8 @@ impl Default for Run {
             auto_pipeline_id: 0,
             auto_conflict_fixes: 0,
             auto_conflict_sha: String::new(),
+            auto_reviews: 0,
+            auto_review_note: 0,
             standin_answers: 0,
             standin_question: String::new(),
             auto_merge_sha: String::new(),
@@ -228,10 +244,19 @@ impl Default for Run {
     }
 }
 
+/// The timeline's words for the end of the work on the ticket.
+pub(super) const WORK_DONE: &str = "Implementation finished";
+
 impl Run {
     /// The user marked the ticket done (`engine::mark_done`): QA did not pass it.
     pub fn done_by_user(&self) -> bool {
         self.phase == Phase::Passed && self.events.iter().rev().find(|e| e.kind == "pass").is_some_and(|e| e.text.starts_with("Marked done by you"))
+    }
+
+    /// The run's newest result, when that is a fix of its merge request: the
+    /// run went back to its old state, and QA did not run again.
+    pub fn last_fix(&self) -> Option<&Event> {
+        self.events.iter().rfind(|e| matches!(e.kind.as_str(), "start" | "qa" | "pass" | "done")).filter(|e| e.kind == "done" && e.text != WORK_DONE)
     }
 
     pub(crate) fn set_phase(&mut self, p: Phase) {
@@ -286,6 +311,17 @@ impl Run {
     }
 }
 
+/// A review comment that the developer agent got.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SentReview {
+    /// The newest note at that time: a later reply opens the comment again.
+    pub note: u64,
+    pub at: String,
+    /// The agent's answer. Empty: none yet.
+    pub answer: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardTicket {
@@ -335,6 +371,8 @@ pub struct Snapshot {
     pub action_runs: Vec<ActionRun>,
     /// Ticket key → its merge request: the run's, else one that GitLab search found.
     pub mrs: BTreeMap<String, MergeRequest>,
+    /// Ticket key → the comments on its open merge request that are not resolved.
+    pub reviews: BTreeMap<String, Vec<ReviewComment>>,
     /// The Autopilot button in the top bar, by board id.
     pub autopilot: BTreeMap<String, crate::autopilot::Status>,
     /// The last read of each board source, by `board|source`.

@@ -192,9 +192,9 @@ const TOAST_ICON = { error: "xCircle", good: "checkCircle", warn: "alert", "": "
 const MAX_TOASTS = 3;
 /**
  * A toast. `key`: a ticket that waits for the user. Such a toast stays until
- * a click, and the click opens the ticket.
+ * a click, and the click opens the ticket (on `tab`).
  */
-function toast(title, body = "", kind = "", { key = null, action = null } = {}) {
+function toast(title, body = "", kind = "", { key = null, tab = null, action = null } = {}) {
   const el = document.createElement("div");
   el.className = `toast ${kind} ${key ? "sticky" : ""}`;
   el.setAttribute("role", kind === "error" || key ? "alert" : "status");
@@ -206,7 +206,10 @@ function toast(title, body = "", kind = "", { key = null, action = null } = {}) 
   el.onclick = (e) => {
     el.remove();
     if (action && e.target.closest(".t-act")) return action.run();
-    if (key && !e.target.closest(".x")) openTicket(key);
+    if (key && !e.target.closest(".x")) {
+      openTicket(key);
+      if (tab && ui.drawerKey === key) showTab(tab);
+    }
   };
   const box = $("#toasts");
   // A ticket toast replaces the old toast of the same ticket.

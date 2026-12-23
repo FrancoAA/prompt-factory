@@ -17,12 +17,17 @@ function applySnapshot(next) {
  */
 function notifyChanges(prev, next) {
   if (!prev) return;
-  const say = (key, title, body, kind, needsYou = false) => toast(title, body, kind, needsYou ? { key } : {});
+  const say = (key, title, body, kind, needsYou = false, tab = null) => toast(title, body, kind, needsYou ? { key, tab } : {});
+  const lastReview = (r) => r?.events.findLast((e) => e.kind === "review");
   for (const [key, r] of Object.entries(next.runs || {})) {
     const pm = prev.runs?.[key]?.mr;
     if (r.mr && !pm) say(key, `${key}: merge request !${r.mr.iid}`, mrLine(r.mr), "good");
     else if (r.mr && pm && r.mr.pipelineStatus !== pm.pipelineStatus && r.mr.pipelineStatus === "failed") say(key, `${key}: pipeline failed`, `Merge request !${r.mr.iid}`, "error", true);
     else if (r.mr && pm && r.mr.state === "merged" && pm.state !== "merged") say(key, `${key}: merge request !${r.mr.iid} merged`, "", "good");
+    const rev = lastReview(r);
+    // The toast stays until a click, but not over the tab that shows the comments.
+    if (rev && prev.runs?.[key] && rev.at !== lastReview(prev.runs[key])?.at)
+      say(key, `${keyLabel(key)}: ${rev.text}`, clip(rev.detail || rev.items.join("\n"), 160), "warn", !(ui.drawerKey === key && ui.drawerTab === "mr"), "mr");
     if (r.mrStep === "error" && prev.runs?.[key]?.mrStep !== "error") say(key, `${key}: could not open the merge request`, clip(r.mrError, 160), "error", true);
   }
   const before = new Map((prev.actionRuns || []).map((x) => [x.id, x.state]));
@@ -42,7 +47,10 @@ function notifyChanges(prev, next) {
     const p = prev.runs?.[key];
     if (!p || (p.phase === r.phase && p.pendingRequests === r.pendingRequests)) continue;
     const title = `${key}: ${runLine(r)}`;
-    if (r.phase === "needsInput") say(key, title, r.pendingRequests > 0 ? "Answer the approval in T3 Code." : clip(r.question, 140), "warn", true);
+    // A fix of the merge request ended: the run is in its old state again, and QA did not run.
+    const fixed = p.fixing && !r.fixing && r.events.findLast((e) => e.kind === "done");
+    if (fixed) say(key, `${key}: ${fixed.text}`, clip(fixed.detail, 140), "good");
+    else if (r.phase === "needsInput") say(key, title, r.pendingRequests > 0 ? "Answer the approval in T3 Code." : clip(r.question, 140), "warn", true);
     else if (r.phase === "implDone") {
       if (boardHasQa(r)) say(key, title, "Automatic QA is off for this run. Start QA from the ticket.", "warn", true);
       else say(key, title, r.implThread?.branch || r.branch || "", "good");
