@@ -124,6 +124,12 @@ The [releases](https://github.com/FrancoAA/prompt-factory/releases) have a `.dmg
 
 Prompt Factory finds the `t3` CLI in `~/.t3/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or (Windows) `%APPDATA%\npm`. If it is somewhere else, set `T3CODE_CLI_PATH`. On Windows, shell actions run in `cmd.exe`, so use `%HANDOFF_KEY%` in place of `$HANDOFF_KEY`. The first notification makes macOS ask if Prompt Factory can show notifications.
 
+### New versions
+
+Prompt Factory asks GitHub one time a day for the newest release. When there is one, a message over the board shows its version, with **Download** (the `.dmg` or the `-setup.exe`) and **What is new** (the release page). The × hides the message until the next version. Nothing installs by itself: quit Prompt Factory, then install the file. On Linux there is no file: get the new source and run `scripts/install.sh` again.
+
+**Settings → App → About** shows the same, with **Check now** and the switch **Look for new versions**. The question to GitHub has no data about you, your boards or your version. A browser (web access) shows the new version only in About.
+
 ### Make a release
 
 The workflow `.github/workflows/release.yml` builds the macOS and Windows apps:
@@ -557,7 +563,7 @@ Prompt Factory adds the rules that the workflow needs after the template: for th
 
 ## About
 
-**Settings → App → About** shows the version, the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
+**Settings → App → About** shows the version, if there is a [newer one](#new-versions), the build time, the build type (release or debug), the git commit of the build, the Tauri version, and the data and cache folders. **Copy build information** copies all of it in one line for a bug report.
 
 ## Debug mode
 
@@ -619,6 +625,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/t3.rs` | T3 Code CLI client, projects, harnesses, branches |
 | `src/notices.rs` | What waits for you: the window title, the desktop notifications and the action that they run |
 | `src/background.rs` | The tray icon, the close button and the start with no window |
+| `src/updates.rs` | New versions: the daily question to GitHub, and the installer for this system |
 | `src/autopilot.rs` | Autopilot: ticket pick-up, tries after a failure, the move after failed QA, the limits and the log |
 | `src/setup.rs` | The setup checklist: install T3 Code, its service, agent sign-in checks, the repository scan, `t3 doctor` |
 | `src/gitlab.rs` | GitLab REST client: projects, merge requests, pipelines, approvals |
@@ -628,7 +635,7 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 | `src/web.rs` | Web access: the HTTP server, sign-in, commands and live updates for browsers |
 | `src/mcp.rs` | MCP for bots and agents at `/mcp`: the token, the sessions and the tools |
 | `src/debug.rs` | Debug mode: the log and its secret masking |
-| `src/http.rs` | One request to Jira or GitLab, with its lines in the debug log |
+| `src/http.rs` | One request to Jira, GitLab or GitHub, with its lines in the debug log |
 | `ui/` | Board UI (plain HTML/CSS/JS, no build step). `index.html` loads the scripts in order: they share one global scope, `core.js` is first and `boot.js` is last. A new script also goes in `FILES` in `src/web.rs` (a test checks this) |
 | `themes/` | The stock theme files (JSON) and their format |
 

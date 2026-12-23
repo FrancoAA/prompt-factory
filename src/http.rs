@@ -1,4 +1,4 @@
-//! One request to Jira or GitLab, with its lines in the debug log.
+//! One request to Jira, GitLab or GitHub, with its lines in the debug log.
 
 use crate::debug;
 use anyhow::{Context, Result};

@@ -391,7 +391,8 @@ function renderShell() {
     ) +
       gitlabBanner(stats) +
       loadBanner() +
-      statusBanner(stats)
+      statusBanner(stats) +
+      updateBanner()
   );
   renderBar();
 }
@@ -437,6 +438,15 @@ function statusBanner(stats) {
     loose.length > 6 ? ", …" : ""
   }. Until you choose, ${one ? "it shows" : "they show"} by Jira's category, and a move does not set ${one ? "it" : "them"}.<div class="alert-acts"><button class="btn outline sm" data-open-lanes>${ic("columns")}Choose lanes</button></div></div>${closeX("data-hide-statuses", "Hide until another status has no lane")}</div>`;
 }
+/** The buttons for a newer version: its installer for this system (Linux has none) and its page. */
+const updateActs = (u) =>
+  `${u.download ? `<button class="btn primary sm" data-url="${esc(u.download)}">${ic("download")}Download</button>` : ""}<button class="btn outline sm" data-url="${esc(u.url)}">What is new${ic("external")}</button>`;
+/** A newer version of the app (src/updates.rs). Only in the window: a browser cannot install it. */
+function updateBanner() {
+  const u = snap.updates;
+  if (WEB || !u?.version || !snap.config.system.checkUpdates || store.get("hiddenUpdate", "") === u.version) return "";
+  return `<div class="alert new">${ic("download")}<div class="alert-body"><b>Prompt Factory ${esc(u.version)} is available</b><div class="alert-acts">${updateActs(u)}</div></div>${closeX("data-hide-update", "Hide until the next version")}</div>`;
+}
 const hiddenStatuses = (board) => {
   try {
     const v = JSON.parse(store.get(`hiddenStatuses.${board}`, "[]"));
@@ -464,6 +474,10 @@ $("#banner").addEventListener("click", (e) => {
   if (e.target.closest("[data-hide-load]")) {
     // Hidden until another file cannot be read.
     ui.loadProblemsSeen = (snap.loadProblems || []).length;
+    render();
+  }
+  if (e.target.closest("[data-hide-update]")) {
+    store.set("hiddenUpdate", snap.updates.version);
     render();
   }
   if (e.target.closest("[data-hide-statuses]")) {

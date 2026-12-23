@@ -342,6 +342,8 @@ pub struct Snapshot {
     /// Saved files that could not be read since the app started (store.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub load_problems: Vec<String>,
+    /// A newer version of the app, and the last look for one.
+    pub updates: crate::updates::Updates,
 }
 
 #[derive(Debug, Clone, Serialize)]

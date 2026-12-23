@@ -221,6 +221,10 @@ select.input option, select.input optgroup { background: var(--surface-overlay);
 .alert svg.i { margin-top: 1px; }
 .alert.error { background: var(--error-surface); color: var(--error-fg); border-color: color-mix(in srgb, var(--error) 28%, transparent); }
 .alert.warning { background: var(--warning-surface); color: var(--warning-fg); border-color: color-mix(in srgb, var(--warning) 28%, transparent); }
+.alert.new { align-items: center; background: var(--surface); border-color: var(--border); color: var(--icon-muted); }
+.alert.new .alert-body { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.alert.new .alert-acts { margin: 0; }
+.alert.new .alert-x { margin: 0 -4px 0 0; }
 .alert .alert-body { color: var(--text); flex: 1; min-width: 0; }
 .alert .alert-body b { display: block; font-weight: 600; }
 .alert .alert-x { flex: none; height: 26px; margin: -4px -6px -4px 0; }
