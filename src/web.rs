@@ -541,6 +541,7 @@ const FILES: &[(&str, &[u8])] = ui_files![
     "state.js",
     "shell.js",
     "board.js",
+    "many.js",
     "drawer.js",
     "results.js",
     "thread.js",

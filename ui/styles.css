@@ -435,6 +435,8 @@ body.sb-hidden .tb-tools { display: flex; }
  * a dashed line between two lanes separates them.
  */
 .board { --board-pt: 14px; --board-pb: 20px; --lane-gap: 16px; display: grid; grid-template-columns: repeat(var(--lanes, 4), minmax(248px, 1fr)) calc(30px + var(--lane-gap) / 2); gap: 0; padding: var(--board-pt) calc(20px - var(--lane-gap) / 2) var(--board-pb); min-height: 100%; align-items: stretch; }
+/* The app's webview (WebKit) needs its own prefix: without it, a drag selects the text of the cards that it goes over. */
+.board { -webkit-user-select: none; }
 .col {
   display: flex; flex-direction: column; min-width: 0;
   /* The whole height of the board, over its top and bottom padding; the head stays where the padding ends. */
@@ -487,7 +489,7 @@ body.sb-hidden .tb-tools { display: flex; }
 @media (prefers-reduced-motion: reduce) { .card.holding { scale: none; } }
 .card.drag-clone { position: fixed; z-index: 50; pointer-events: none; rotate: -1.5deg; box-shadow: var(--shadow-pop); border-color: var(--focus); cursor: grabbing; margin: 0; }
 .card-top { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--text-muted); font-size: 11.5px; }
-.card-top .key { font-weight: 500; font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: 0.01em; }
+.card-top .key { white-space: nowrap; font-weight: 500; font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: 0.01em; }
 .card-top .prio { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
 /* The card's way into its agent thread. Always there while the agent works or
    waits; for an idle thread only on hover or focus, so done cards stay calm. */
@@ -506,7 +508,33 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-rm svg.i { width: 14px; height: 14px; }
 @media (hover: hover) { .card:hover .card-rm, .card:focus-visible .card-rm { display: inline-grid; } }
 .card-rm:hover { background: var(--accent-surface); color: var(--text); }
-.card.drag-clone .card-rm { display: none; }
+.card.drag-clone .card-rm, .board.picking .card-rm { display: none; }
+/* The number of cards that a drag takes, and the line at their new place in Autopilot's lane. */
+.drag-n { position: absolute; top: -9px; right: -9px; min-width: 22px; height: 22px; padding: 0 6px; display: grid; place-items: center; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ap-lane .col-list { position: relative; }
+/* The place tag takes space in the card's top row: the × must still fit. */
+.ap-lane .card-top { gap: 5px; }
+.ins { position: absolute; left: 4px; right: 0; height: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+/* The card under the pointer lets the line show. */
+.card.drag-clone.placing { opacity: 0.6; }
+.ins::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+/* Selected cards: a round mark takes the place of the type icon (a check box looks like the icon of a task). */
+.pick { width: 16px; height: 16px; flex: none; display: inline-grid; place-items: center; border: 1.5px solid var(--icon-muted); border-radius: 50%; color: var(--accent-fg); }
+.pick.on { background: var(--accent); border-color: var(--accent); }
+.pick svg.i { width: 10px; height: 10px; stroke-width: 3; }
+.card.picked, .card.needs.picked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+.board.picking { --board-pb: 76px; }
+.board.picking .card { cursor: pointer; }
+/* The bar of the selection: at the bottom of the board, in the part that the ticket panel leaves free. */
+#pickbar { position: absolute; left: 12px; right: 12px; bottom: 16px; z-index: 5; display: flex; justify-content: center; pointer-events: none; }
+.main:has(> .drawer:not(.hidden)) #pickbar { right: calc(var(--drawer-w, 520px) + 12px); }
+.pickbar { pointer-events: auto; display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 6px 6px 6px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-overlay); box-shadow: var(--shadow-pop); animation: toast-in 0.18s var(--ease-drawer); }
+.pickbar b { display: flex; align-items: center; gap: 7px; margin-right: 8px; font-size: 13px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pickbar .menu-wrap { position: relative; }
+/* The bar must not cover the place of a drop. */
+.board-scroll.drag-on + #pickbar { visibility: hidden; }
+.menu.pick-menu { top: auto; bottom: calc(100% + 12px); left: 0; right: auto; width: 216px; max-height: min(360px, 60vh); overflow: auto; transform-origin: bottom left; }
+.pick-menu button[disabled] { opacity: 0.45; cursor: default; background: none; }
 .card.drag-clone .card-thread { opacity: 0; }
 /* A local task: only Prompt Factory has it. Quiet, like the key. */
 .tag-local { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
@@ -1300,6 +1328,10 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .board { grid-template-columns: repeat(var(--lanes, 4), 88%) calc(30px + var(--lane-gap) / 2); }
   .board-scroll { scroll-padding-left: 10px; }
   #toasts { right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); max-width: calc(100% - 16px); }
+  #pickbar { left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); }
+  .pickbar { gap: 0; padding-left: 10px; }
+  .pickbar .btn.sm { padding: 0 8px; }
+  .pickbar .btn.sm svg.i { display: none; }
   /* The top bar: the spinner says that agents work, and the search takes the rest of the row. */
   .topbar .live { flex: none; overflow: visible; }
   .topbar .live .live-txt { display: none; }

@@ -1123,7 +1123,8 @@ pub struct Autopilot {
     /// tickets an "Up next" lane.
     #[serde(skip_serializing, rename = "only")]
     pub old_rules: Option<serde_json::Value>,
-    /// priority (then oldest) | oldest
+    /// priority (then oldest) | oldest | manual (the user's own: the first drag
+    /// in the lane sets it; the order is in `queue-order.json`)
     pub order: String,
     /// When QA fails the last round: stop (wait in the lane) | lane (move it).
     pub qa_fail: String,

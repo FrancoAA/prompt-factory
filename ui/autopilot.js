@@ -331,7 +331,7 @@ function showAutopilotPage(main, cfg, b, changed) {
                   )}</select>`,
                   "sub"
                 )}
-                 ${row("Order", "", `<select class="input" data-apk="order" aria-label="Order" style="width:190px"><option value="priority" ${ap.order !== "oldest" ? "selected" : ""}>Priority, then oldest</option><option value="oldest" ${ap.order === "oldest" ? "selected" : ""}>Oldest first</option></select>`, "sub")}
+                 ${row("Order", ap.order === "manual" ? "Drag the cards up and down in the lane." : "", `<select class="input" data-apk="order" aria-label="Order" style="width:190px">${optionsHtml([["priority", "Priority, then oldest"], ["oldest", "Oldest first"], ["manual", "My order"]], ap.order)}</select>`, "sub")}
                  ${row("Agent", `${agentText}. Change it on the Agents page.`, `<button type="button" class="btn ghost sm" data-goto="agents">${ic("bot")}Agents</button>`, "sub")}`
               : ""
           }

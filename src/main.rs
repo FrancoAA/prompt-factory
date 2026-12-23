@@ -463,14 +463,32 @@ commands! {
         Ok(sh.snapshot())
     }
 
-    async fn move_ticket(&sh, key: String, lane: String, board: Option<String>) -> Snapshot {
+    /// `before`: the card's place in Autopilot's lane (see `order_cards`).
+    async fn move_ticket(&sh, key: String, lane: String, board: Option<String>, before: Option<String>) -> Snapshot {
         // When Jira does not follow, the card's `hold` says why.
         let board = board.unwrap_or_else(|| sh.board_of(&key));
         let res = engine::enter_lane(&sh, &board, &key, &lane).await;
         if res.is_ok() {
-            autopilot::moved_by_hand(&sh, &board, &key, &lane);
+            autopilot::moved_by_hand(&sh, &board, &key, &lane, &before.unwrap_or_default());
         }
         snap(&sh, res)
+    }
+
+    /// Cards of Autopilot's lane, put before the card `before` (empty: at the end).
+    sync fn order_cards(&sh, keys: Vec<String>, before: String, board: String) -> Snapshot {
+        snap(&sh, autopilot::order_by_hand(&sh, &board, &keys, &before))
+    }
+
+    /// Starts an agent with no start dialog, for one of many cards. A ticket that
+    /// had an agent needs the dialog.
+    async fn start_agent(&sh, key: String, lane: Option<String>, board: String) -> Snapshot {
+        if sh.get_run(&key).is_some() {
+            return Err(format!("{key} had an agent. Start it from its card."));
+        }
+        if !sh.t3.server_running() {
+            return Err("T3 Code is not running.".into());
+        }
+        snap(&sh, engine::dispatch_default(&sh, &board, &key, lane).await)
     }
 
     /// "Try Jira again" for a card that the board holds in a lane.

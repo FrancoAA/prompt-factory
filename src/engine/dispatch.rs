@@ -157,6 +157,33 @@ impl<K: PartialEq + Clone + 'static> Drop for Claim<K> {
     }
 }
 
+/// Starts the agent with no start dialog: the agents of Settings → Agents, and
+/// the agent finds the repository. `lane`: see `DispatchRequest`.
+pub async fn dispatch_default(sh: &S, board: &str, key: &str, lane: Option<String>) -> Result<()> {
+    let d = draft(sh, board, key).await?;
+    let cfg = sh.config();
+    // The start dialog remembers the user's last choices: keep them.
+    let keep = (cfg.last_project_id.clone(), cfg.last_mr_early);
+    let req = DispatchRequest {
+        key: key.to_string(),
+        project_id: None,
+        base_branch: String::new(),
+        branch: d.branch,
+        implement: cfg.agents.implement,
+        qa: cfg.agents.qa,
+        qa_enabled: true,
+        mr_early: cfg.last_mr_early,
+        prompt: d.prompt,
+        lane,
+        board: Some(board.to_string()),
+    };
+    let res = dispatch(sh, req).await;
+    let mut c = sh.config.lock().unwrap();
+    (c.last_project_id, c.last_mr_early) = keep;
+    let _ = c.save();
+    res
+}
+
 pub async fn dispatch(sh: &S, req: DispatchRequest) -> Result<()> {
     let board = match req.board.as_deref().map(str::trim) {
         Some(b) if !b.is_empty() => sh.config().board_or_first(b),

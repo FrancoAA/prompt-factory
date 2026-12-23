@@ -60,7 +60,7 @@ Autopilot does steps that otherwise wait for you. It is off until you turn it on
 
 What Autopilot can do:
 
-- **Pick up tickets.** When an agent slot is free, Autopilot starts the next card of the **Up next** lane. You choose the tickets: drag a card to **Up next**, and Autopilot starts it. Jira does not change when a card goes to **Up next**: the card waits there on the board only (the hold file), so a change in Jira cannot start an agent. The order is priority, then oldest (or oldest first). The cards show their place: **Next**, **2**, **3**. A card that Autopilot does not start now says why in one line under its title: it had an agent run, a start failed, Autopilot is paused, it is outside the working hours, the budget is used, or all agent slots are in use. Autopilot skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. It takes a ticket with no agent run, or a ticket whose run ended (no agent works, and none waits for your answer) when you drag the card to **Up next** again: a move by you to **Up next** means "start this". It takes every card in the lane, also a card that the search hides: you put each card there, and the search box and the project list only change the view. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane, or until you drag the card to **Up next** again.
+- **Pick up tickets.** When an agent slot is free, Autopilot starts the next card of the **Up next** lane. You choose the tickets: drag a card to **Up next**, and Autopilot starts it. Jira does not change when a card goes to **Up next**: the card waits there on the board only (the hold file), so a change in Jira cannot start an agent. The order is priority, then oldest, until you drag a card up or down in the lane (or press `Alt+Up` or `Alt+Down` on it): then the lane has your order, and Autopilot starts the cards from top to bottom. A new card goes to the end, or to the place where you drop it. **Order** in Settings → Autopilot changes it back to priority, or to oldest first. The cards show their place: **Next**, **2**, **3**. A card that Autopilot does not start now says why in one line under its title: it had an agent run, a start failed, Autopilot is paused, it is outside the working hours, the budget is used, or all agent slots are in use. Autopilot skips the start dialog: the agent finds the repository, with the agents of Settings → Agents, and QA checks the work. It takes a ticket with no agent run, or a ticket whose run ended (no agent works, and none waits for your answer) when you drag the card to **Up next** again: a move by you to **Up next** means "start this". It takes every card in the lane, also a card that the search hides: you put each card there, and the search box and the project list only change the view. When it cannot start a ticket, it skips that ticket until the ticket leaves the lane, or until you drag the card to **Up next** again.
 - **The Up next lane.** When you turn on **Start tickets without me** (or choose a preset that does), Prompt Factory adds an **Up next** lane before the agent's lane. **From lane** in Settings → Autopilot can choose another lane, but only a lane that Jira never fills: a lane with no Jira status, drop status or label, that is not the first lane, the agent's lane or the last lane. Settings from before this version with Autopilot's old ticket rules (**Only tickets with**, **Never tickets with**) get an **Up next** lane, and the rules go.
 
 - **Move a card when QA fails.** After the last QA round, Autopilot moves the card to a lane that you choose. The run waits there for you, with the open findings.
@@ -88,17 +88,31 @@ Autopilot does not merge. To merge after approval, add the lane step **Merge whe
 | `/` | Search. `Esc` clears the search |
 | `J` `K` or arrows | Next or previous card. `H` `L` or left and right: the next column |
 | `Enter` | Open the card |
-| `S` | Start an agent on the card |
-| `Delete` | Remove the card from the board |
+| `S` | Start an agent on the card, or on the selected cards |
+| `Delete` | Remove the card, or the selected cards, from the board |
+| `X` | Select the card (see [Many cards at once](#many-cards-at-once)) |
+| `Alt+Up` `Alt+Down` | In the **Up next** lane: move the card, or the selected cards, up or down |
 | `N` | New task |
 | `A` | Add from Jira, or Add merge requests on a review board |
 | `T` | Open the agent thread of the card, or of the ticket in the panel, in T3 Code |
-| `Esc` | Close the menu, the dialog or the panel |
+| `Esc` | Close the menu or the dialog, clear the selection, or close the panel |
 | `Ctrl+B` | Hide or show the sidebar |
 | `Ctrl+Enter` | Post the comment (Comments tab) |
 | Left and right arrows | On the panel's left edge: make the panel wider or narrower. `Enter` gives the default width |
 
 The ⋯ menu in the ticket panel has **Move to** for each column, so you can move a ticket without a drag.
+
+## Many cards at once
+
+Select cards with `Ctrl`+click (`Cmd`+click on a Mac), with `X`, or with **Select all cards** in the ⋯ menu of a lane. `Shift`+click selects all cards from the last one to this one in the lane. While cards are selected, a click selects a card or leaves it out, and does not open it. `Esc` clears the selection.
+
+The bar at the bottom of the board acts on the selected cards:
+
+- **Move to…** moves them to a lane, one after the other. A drag of one selected card moves all of them too.
+- **Start agents** asks one time, then starts an agent on each card with the agents of Settings → Agents; each agent finds the repository. A move to a lane that starts the agent asks the same question. A card that had an agent run, and a merge request, stay: start them one at a time, because the start dialog has choices for them.
+- **Remove** takes them off the board, with **Undo** in the message. Cards with an agent at work stay.
+
+A card that fails stays selected, and a message gives the reason.
 
 ## Run
 
