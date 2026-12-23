@@ -446,7 +446,7 @@ fn create_task(sh: &S, bot: &str, args: &Value) -> Result<Value, String> {
     };
     let key = crate::tasks::create_by(sh, &fields, bot).map_err(|e| e.to_string())?;
     // As for a card that a person puts in Autopilot's lane: Autopilot looks at once.
-    crate::autopilot::moved_by_hand(sh, &b.id, &key, &lane);
+    crate::autopilot::moved_by_hand(sh, &b.id, &key, &lane, "");
     get_task(sh, &json!({ "key": key }))
 }
 
@@ -567,7 +567,7 @@ async fn move_task(sh: &S, args: &Value) -> Result<Value, String> {
     let b = cfg.board(&sh.board_of(&key)).clone();
     let lane = find_lane(&cfg, &b, &need(args, "lane")?)?;
     crate::engine::enter_lane(sh, &b.id, &key, &lane).await.map_err(|e| format!("{e:#}"))?;
-    crate::autopilot::moved_by_hand(sh, &b.id, &key, &lane);
+    crate::autopilot::moved_by_hand(sh, &b.id, &key, &lane, "");
     sh.emit();
     get_task(sh, &json!({ "key": key }))
 }

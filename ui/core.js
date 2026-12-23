@@ -14,7 +14,7 @@ let DEBUG = null;
 const QUIET_CMDS = new Set(["get_state"]);
 // Commands about a card or a setting of one board. They act on the board the
 // viewer looks at, unless the call names another board.
-const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "autopilot_pause", "draft_dispatch"]);
+const BOARD_CMDS = new Set(["move_ticket", "retry_hold", "status_moves", "set_jira_status", "set_status_sync", "autopilot_pause", "draft_dispatch", "order_cards", "start_agent"]);
 const invoke = (cmd, args) => {
   if (BOARD_CMDS.has(cmd) && args && args.board == null) args = { ...args, board: curBoard().id };
   if (!DEBUG?.on || cmd.startsWith("debug_")) return T.core.invoke(cmd, args);
@@ -163,6 +163,7 @@ function setBoard(id) {
   store.set("board", id);
   ui.project = "all";
   ui.laneMenu = null;
+  ui.picked.clear();
   if (ui.drawerKey && !snap.tickets.some((t) => t.key === ui.drawerKey && t.board === id)) closeDrawer();
 }
 const lanes = () => (curBoard().lanes?.length ? curBoard().lanes : DEFAULT_LANES);
@@ -321,6 +322,11 @@ const ui = {
   drawerKey: null,
   drawerTab: "agent",
   drag: null,
+  /** The selected cards (ui/many.js): keys, the last one that the user took, the open Move to menu, and the text while the bar works. */
+  picked: new Set(),
+  pickFrom: null,
+  pickMenu: false,
+  pickWork: "",
   modalOpen: false,
   settingsOpen: false, // the Settings page covers the window (openSettings)
   harnesses: null,

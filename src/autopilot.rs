@@ -18,7 +18,7 @@
 //! step goes on the card's timeline and in the Autopilot log (`autopilot-log.json`).
 
 use crate::config::{step, Autopilot, Board, Config};
-use crate::engine::{self, BoardTicket, DispatchRequest, Phase, Run, S};
+use crate::engine::{self, BoardTicket, Phase, Run, S};
 use anyhow::Result;
 use chrono::{Datelike, Local, NaiveTime};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,9 @@ pub struct Status {
     pub next: Vec<QueueItem>,
     /// Tickets in the lane that Autopilot does not take, and why (at most 5).
     pub skipped: Vec<QueueItem>,
+    /// The keys of all cards in Autopilot's lane, in its order. The board shows
+    /// the lane in this order.
+    pub order: Vec<String>,
     /// By ticket key: the place of each ticket in Autopilot's line, from 1.
     /// For the cards of the lane and the ticket panel.
     pub places: BTreeMap<String, u32>,
@@ -74,12 +77,13 @@ pub fn working(runs: &BTreeMap<String, Run>) -> u32 {
     runs.values().filter(|r| r.live || matches!(r.phase, Phase::Implementing | Phase::Qa)).count() as u32
 }
 
-/// The Autopilot status of a board. `tickets` and `runs`: all boards'.
-pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
+/// The Autopilot status of a board. `tickets` and `runs`: all boards'. `mine`:
+/// the user's order of the lane.
+pub fn status(mine: &[String], b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, t3_online: bool) -> Status {
     let ap = &b.autopilot;
     let working = working(runs);
     let lane = from_lane(b);
-    let (next, skipped) = queue(b, tickets, runs);
+    let (next, skipped) = queue(b, tickets, runs, mine);
     let why: BTreeMap<String, String> = skipped.iter().map(|q| (q.key.clone(), q.reason.clone())).collect();
     let places = next.iter().enumerate().map(|(i, q)| (q.key.clone(), i as u32 + 1)).collect();
     let spent = spent_today();
@@ -106,6 +110,7 @@ pub fn status(_cfg: &Config, b: &Board, tickets: &[BoardTicket], runs: &BTreeMap
         spent: if ap.daily_budget > 0.0 { spent } else { None },
         budget: ap.daily_budget,
         hours_note: hours_note(&ap.hours, Local::now().naive_local()),
+        order: lane_cards(b, tickets, mine).iter().map(|t| t.ticket.key.clone()).collect(),
         next: next.into_iter().take(5).collect(),
         skipped: skipped.into_iter().take(5).collect(),
         places,
@@ -243,8 +248,9 @@ fn ended(r: &Run) -> bool {
 /// The user moved a card to `lane` on the board. A move into Autopilot's
 /// lane means "start this": an ended run may be followed by a new one, the
 /// old start error is forgotten, and Autopilot looks at once (not at its next
-/// tick). A move to another lane takes that back.
-pub fn moved_by_hand(sh: &S, board: &str, key: &str, lane: &str) {
+/// tick). A move to another lane takes that back. `before`: the place in the
+/// user's order (see `put`); with another order, the card's place follows it.
+pub fn moved_by_hand(sh: &S, board: &str, key: &str, lane: &str, before: &str) {
     let b = sh.board(board);
     let queue = from_lane(&b);
     let into = !queue.is_empty() && lane == queue;
@@ -256,6 +262,10 @@ pub fn moved_by_hand(sh: &S, board: &str, key: &str, lane: &str) {
     }
     if !into {
         return;
+    }
+    if b.autopilot.order == MY_ORDER {
+        put(sh, &b, &[key.to_string()], before);
+        sh.emit();
     }
     if let Some(m) = NOT_STARTED.lock().unwrap().as_mut() {
         m.remove(&(b.id, key.to_string()));
@@ -277,14 +287,77 @@ fn note_not_started(board: &str, key: &str, why: String) {
     NOT_STARTED.lock().unwrap().get_or_insert_with(HashMap::new).insert((board.to_string(), key.to_string()), why);
 }
 
+/// `Autopilot::order`: the user drags the cards of the lane up and down.
+const MY_ORDER: &str = "manual";
+
+/// The cards of Autopilot's lane, in its order: the user's own (`mine`; a card
+/// that is not in it goes to the end), or by priority or age.
+fn lane_cards<'a>(b: &Board, tickets: &'a [BoardTicket], mine: &[String]) -> Vec<&'a BoardTicket> {
+    let ap = &b.autopilot;
+    let lane = from_lane(b);
+    let mut cards: Vec<&BoardTicket> = tickets.iter().filter(|t| !lane.is_empty() && t.board == b.id && t.column == lane).collect();
+    cards.sort_by_cached_key(|t| {
+        let place = if ap.order == MY_ORDER { mine.iter().position(|k| *k == t.ticket.key).unwrap_or(usize::MAX) } else { 0 };
+        let priority = if ap.order == "oldest" { 0 } else { priority_rank(&t.ticket.priority) };
+        (place, priority, t.ticket.created.clone())
+    });
+    cards
+}
+
+/// Puts `keys` together before the card `before` (empty, or not in the list: at the end).
+fn reorder(list: &mut Vec<String>, keys: &[String], before: &str) {
+    // `before` can be one of the cards that move: then the next card that stays.
+    let at = list.iter().position(|k| k == before).unwrap_or(list.len());
+    let next = list[at..].iter().find(|k| !keys.contains(k)).cloned();
+    list.retain(|k| !keys.contains(k));
+    let at = next.and_then(|n| list.iter().position(|k| *k == n)).unwrap_or(list.len());
+    list.splice(at..at, keys.iter().cloned());
+}
+
+/// Saves the lane's order with `keys` before the card `before`. The other
+/// cards keep the order that they have now.
+fn put(sh: &S, b: &Board, keys: &[String], before: &str) {
+    let snap = sh.snapshot();
+    let mut all = sh.queue_order.lock().unwrap();
+    let mine = all.entry(b.id.clone()).or_default();
+    let mut list: Vec<String> = lane_cards(b, &snap.tickets, mine).iter().map(|t| t.ticket.key.clone()).collect();
+    reorder(&mut list, keys, before);
+    *mine = list;
+    all.retain(|id, _| snap.config.boards.iter().any(|b| &b.id == id));
+    crate::store::save_json(&order_path(), &*all);
+}
+
+pub fn order_path() -> std::path::PathBuf {
+    crate::config::app_data_dir().join("queue-order.json")
+}
+
+/// The user dragged cards up or down in Autopilot's lane. From the first time,
+/// the board uses the user's order.
+pub fn order_by_hand(sh: &S, board: &str, keys: &[String], before: &str) -> Result<()> {
+    let b = sh.board(board);
+    let lane = from_lane(&b);
+    let here = |k: &String| engine::ticket_lane(sh, &b.id, k) == lane;
+    if lane.is_empty() || !keys.iter().all(here) {
+        anyhow::bail!("The card is not in Autopilot's lane now.");
+    }
+    put(sh, &b, keys, before);
+    if b.autopilot.order != MY_ORDER {
+        let mut c = sh.config.lock().unwrap();
+        if let Some(x) = c.boards.iter_mut().find(|x| x.id == b.id) {
+            x.autopilot.order = MY_ORDER.into();
+        }
+        c.save()?;
+    }
+    sh.emit();
+    Ok(())
+}
+
 /// The tickets of the board to start, in order, and the ones in the lane it
 /// skips. The search and the project list change only the view: the user put
 /// each card of the lane there, so Autopilot looks at all of them.
-pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -> (Vec<QueueItem>, Vec<QueueItem>) {
-    let ap = &b.autopilot;
-    let lane = from_lane(b);
+pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>, mine: &[String]) -> (Vec<QueueItem>, Vec<QueueItem>) {
     let board = b.id.as_str();
-    let mut take: Vec<&BoardTicket> = Vec::new();
+    let mut take = Vec::new();
     let mut skip = Vec::new();
     let item = |b: &BoardTicket, reason: String| QueueItem {
         key: b.ticket.key.clone(),
@@ -292,7 +365,7 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -
         priority: b.ticket.priority.clone(),
         reason,
     };
-    for b in tickets.iter().filter(|t| !lane.is_empty() && t.board == board && t.column == lane) {
+    for b in lane_cards(b, tickets, mine) {
         let reason = if runs.get(&b.ticket.key).is_some_and(|r| !r.again) {
             Some(HAD_RUN.to_string())
         } else {
@@ -300,18 +373,10 @@ pub fn queue(b: &Board, tickets: &[BoardTicket], runs: &BTreeMap<String, Run>) -
         };
         match reason {
             Some(r) => skip.push(item(b, r)),
-            None => take.push(b),
+            None => take.push(item(b, String::new())),
         }
     }
-    take.sort_by(|a, b| {
-        let by_age = a.ticket.created.cmp(&b.ticket.created);
-        if ap.order == "oldest" {
-            by_age
-        } else {
-            priority_rank(&a.ticket.priority).cmp(&priority_rank(&b.ticket.priority)).then(by_age)
-        }
-    });
-    (take.into_iter().map(|b| item(b, String::new())).collect(), skip)
+    (take, skip)
 }
 
 // ---------------------------------------------------------------- budget
@@ -458,11 +523,11 @@ async fn pass(sh: &S) {
     // The agents of all boards share the slots of each board's limit.
     let mut working = working(&snap.runs);
     for b in cfg.boards.iter().filter(|b| b.autopilot.active()) {
-        tick_board(sh, &cfg, b, &snap, &mut working).await;
+        tick_board(sh, b, &snap, &mut working).await;
     }
 }
 
-async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, working: &mut u32) {
+async fn tick_board(sh: &S, b: &Board, snap: &engine::Snapshot, working: &mut u32) {
     let ap = b.autopilot.clone();
     let now = Local::now().naive_local();
     let t3 = snap.t3_online;
@@ -513,12 +578,12 @@ async fn tick_board(sh: &S, cfg: &Config, b: &Board, snap: &engine::Snapshot, wo
     if !ap.pick_up {
         return;
     }
-    let (next, _) = queue(b, &snap.tickets, &snap.runs);
+    let (next, _) = queue(b, &snap.tickets, &snap.runs, &sh.my_order(&b.id));
     for q in next {
         if gate(&ap, t3, *working, spent_today(), now) != Gate::Open {
             break;
         }
-        match start(sh, cfg, b, &q.key, false).await {
+        match start(sh, b, &q.key, false).await {
             Ok(()) => *working += 1,
             Err(e) => {
                 let msg = first_line(&e.to_string());
@@ -552,36 +617,10 @@ fn why(b: &Board) -> String {
     format!("Next in {} · a slot was free", engine::lane_name(b, &from_lane(b)))
 }
 
-/// Starts the agent like the start dialog does, with the settings of
-/// Settings → Agents, and lets the agent find the repository. `again`: a try
+/// Starts the agent with the settings of Settings → Agents. `again`: a try
 /// after a failure, which has its own event and log entry.
-async fn start(sh: &S, cfg: &Config, b: &Board, key: &str, again: bool) -> Result<()> {
-    let d = engine::draft(sh, &b.id, key).await?;
-    // The start dialog remembers the user's last choices: keep them.
-    let keep = (cfg.last_project_id.clone(), cfg.last_mr_early);
-    let res = engine::dispatch(
-        sh,
-        DispatchRequest {
-            key: key.to_string(),
-            project_id: None,
-            base_branch: String::new(),
-            branch: d.branch,
-            implement: cfg.agents.implement.clone(),
-            qa: cfg.agents.qa.clone(),
-            qa_enabled: true,
-            mr_early: cfg.last_mr_early,
-            prompt: d.prompt,
-            lane: None,
-            board: Some(b.id.clone()),
-        },
-    )
-    .await;
-    {
-        let mut c = sh.config.lock().unwrap();
-        (c.last_project_id, c.last_mr_early) = keep;
-        let _ = c.save();
-    }
-    res?;
+async fn start(sh: &S, b: &Board, key: &str, again: bool) -> Result<()> {
+    engine::dispatch_default(sh, &b.id, key, None).await?;
     if again {
         sh.update(key, |r| r.autopilot = true);
         return Ok(());
@@ -612,10 +651,9 @@ async fn try_again(sh: &S, r: &Run) {
     } else if r.autopilot {
         // The agent never started: start the ticket again. The new run keeps
         // the old timeline.
-        let cfg = sh.config();
         let old = sh.get_run(&r.key).map(|x| x.events).unwrap_or_default();
         sh.remove_run(&r.key);
-        start(sh, &cfg, &b, &r.key, true).await.inspect(|_| {
+        start(sh, &b, &r.key, true).await.inspect(|_| {
             sh.update(&r.key, |x| {
                 x.auto_tries = n;
                 let new = std::mem::take(&mut x.events);
@@ -1001,15 +1039,47 @@ mod tests {
         let mut todo = t("A-4", "Highest", "2026-01-01", &[]);
         todo.column = "todo".into();
         let tickets = vec![t("A-1", "Low", "2026-01-01", &[]), t("A-2", "High", "2026-01-03", &[]), t("A-3", "High", "2026-01-02", &[]), todo];
-        let (next, skip) = queue(&c, &tickets, &BTreeMap::new());
+        let (next, skip) = queue(&c, &tickets, &BTreeMap::new(), &[]);
         let keys: Vec<&str> = next.iter().map(|q| q.key.as_str()).collect();
         assert_eq!(keys, ["A-3", "A-2", "A-1"], "priority, then oldest; a card in another lane is not taken");
         assert!(skip.is_empty());
 
         let mut c2 = cfg();
         c2.autopilot.order = "oldest".into();
-        let (next, _) = queue(&c2, &tickets, &BTreeMap::new());
+        let (next, _) = queue(&c2, &tickets, &BTreeMap::new(), &[]);
         assert_eq!(next[0].key, "A-1");
+    }
+
+    #[test]
+    fn the_user_can_order_the_queue() {
+        let mut c = cfg();
+        c.autopilot.order = MY_ORDER.into();
+        let tickets = vec![t("A-1", "Low", "2026-01-01", &[]), t("A-2", "High", "2026-01-03", &[]), t("A-3", "Low", "2026-01-02", &[]), t("A-4", "High", "2026-01-04", &[])];
+        let mine: Vec<String> = ["A-3", "GONE-1", "A-1"].map(String::from).into();
+        let keys = |mine: &[String]| lane_cards(&c, &tickets, mine).iter().map(|t| t.ticket.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&mine), ["A-3", "A-1", "A-2", "A-4"], "cards with no place go to the end, by priority");
+        assert_eq!(keys(&[]), ["A-2", "A-4", "A-1", "A-3"], "no order yet: as before");
+        // A card that Autopilot skips keeps its place, and has no number.
+        let runs = BTreeMap::from([("A-3".to_string(), Run::default())]);
+        let (next, skip) = queue(&c, &tickets, &runs, &mine);
+        assert_eq!((next[0].key.as_str(), skip[0].key.as_str()), ("A-1", "A-3"));
+        assert_eq!(status(&mine, &c, &tickets, &runs, true).order, ["A-3", "A-1", "A-2", "A-4"]);
+    }
+
+    #[test]
+    fn a_drag_puts_the_cards_before_another_card() {
+        let go = |keys: &[&str], before: &str| {
+            let mut list: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
+            reorder(&mut list, &keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(), before);
+            list.join("")
+        };
+        assert_eq!(go(&["d"], "a"), "dabc");
+        assert_eq!(go(&["a"], "c"), "bacd");
+        assert_eq!(go(&["a"], ""), "bcda");
+        assert_eq!(go(&["d", "a"], "c"), "bdac", "many cards stay together, in the order of the drag");
+        assert_eq!(go(&["b", "c"], "c"), "abcd", "before a card that moves too: before the next one");
+        assert_eq!(go(&["new"], "b"), "anewbcd", "a card from another lane");
+        assert_eq!(go(&["b"], "gone"), "acdb");
     }
 
     #[test]
@@ -1021,7 +1091,7 @@ mod tests {
         let mut todo = t("A-1", "High", "2026-01-01", &[]);
         todo.column = "todo".into();
         assert_eq!(from_lane(&c), "");
-        assert!(queue(&c, &[todo], &BTreeMap::new()).0.is_empty());
+        assert!(queue(&c, &[todo], &BTreeMap::new(), &[]).0.is_empty());
         // No lane at all: nothing either.
         c.autopilot.from_lane.clear();
         assert_eq!(from_lane(&c), "");
@@ -1059,12 +1129,12 @@ mod tests {
         let tickets = vec![t("A-1", "High", "2026-01-01", &["agent-ok"])];
         let mut runs = BTreeMap::new();
         runs.insert("A-1".to_string(), Run { key: "A-1".into(), phase: Phase::Passed, ..Default::default() });
-        let (next, skip) = queue(&c, &tickets, &runs);
+        let (next, skip) = queue(&c, &tickets, &runs, &[]);
         assert!(next.is_empty());
         assert_eq!(skip[0].reason, HAD_RUN);
         // Put in the lane again by the user: taken.
         runs.get_mut("A-1").unwrap().again = true;
-        let (next, skip) = queue(&c, &tickets, &runs);
+        let (next, skip) = queue(&c, &tickets, &runs, &[]);
         assert_eq!(next[0].key, "A-1");
         assert!(skip.is_empty());
     }

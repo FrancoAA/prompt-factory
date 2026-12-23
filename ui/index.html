@@ -99,7 +99,7 @@
       <div id="banner"></div>
       <div class="work">
         <!-- The board area draws the logo behind the lanes (styles.css: .board-area::before). -->
-        <div class="board-area"><div class="board-scroll"><div class="board" id="board" aria-label="Board. Arrow keys or J and K move between cards. Enter opens a card. S starts an agent. Delete removes a card."></div></div></div>
+        <div class="board-area"><div class="board-scroll"><div class="board" id="board" aria-label="Board. Arrow keys or J and K move between cards. Enter opens a card. S starts an agent. X selects a card. Delete removes a card. Alt with the up or down arrow changes the order in Autopilot's lane."></div></div><div id="pickbar"></div></div>
       </div>
       <!-- The ticket panel floats over the board bar and the board, under the top bar. -->
       <aside class="drawer hidden" id="drawer" aria-labelledby="drawer-title">
@@ -150,6 +150,7 @@
   <script src="state.js"></script>
   <script src="shell.js"></script>
   <script src="board.js"></script>
+  <script src="many.js"></script>
   <script src="drawer.js"></script>
   <script src="results.js"></script>
   <script src="thread.js"></script>

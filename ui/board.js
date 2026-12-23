@@ -18,9 +18,26 @@ function dropHint(l, from) {
 }
 const waits = (t) => needsYou(run(t.key));
 
+/** True for the lane that Autopilot starts cards from. */
+const isApLane = (id) => !!curBoard().autopilot?.pickUp && curBoard().autopilot.fromLane === id && apLaneOk(curBoard(), id);
+/** True when the user set the order of Autopilot's lane. */
+const myOrder = () => curBoard().autopilot?.order === "manual";
+/** The lane's cards that show, from top to bottom. */
+function laneCards(id) {
+  const list = visibleTickets().filter((t) => t.column === id);
+  if (isApLane(id)) {
+    const order = apOrder();
+    const at = (t) => (order.includes(t.key) ? order.indexOf(t.key) : order.length);
+    return list.sort((a, b) => at(a) - at(b));
+  }
+  // Tickets that wait for you go to the top of their column, the oldest wait first.
+  return [...list.filter(waits).sort((a, b) => String(run(a.key).phaseSince).localeCompare(String(run(b.key).phaseSince))), ...list.filter((t) => !waits(t))];
+}
+
 function renderBoard() {
   const tickets = visibleTickets();
   const board = $("#board");
+  keepPicked(tickets);
   // No match for the search: one message for the whole board.
   if (!tickets.length && boardTickets().length && ui.search) {
     board.classList.add("is-empty");
@@ -48,12 +65,10 @@ function renderBoard() {
   const all = lanes();
   board.style.setProperty("--lanes", String(all.length));
   const html = all.map((c, i) => {
-    // Tickets that wait for you go to the top of their column, the oldest wait first.
-    const list = tickets.filter((t) => t.column === c.id);
-    const sorted = [...list.filter(waits).sort((a, b) => String(run(a.key).phaseSince).localeCompare(String(run(b.key).phaseSince))), ...list.filter((t) => !waits(t))];
-    const cards = sorted.map(cardHtml).join("");
+    const list = laneCards(c.id);
+    const cards = list.map(cardHtml).join("");
     // Autopilot's lane: the user drags cards in, Autopilot starts them.
-    const apLane = curBoard().autopilot?.pickUp && curBoard().autopilot.fromLane === c.id && apLaneOk(curBoard(), c.id);
+    const apLane = isApLane(c.id);
     let empty = "";
     if (!list.length) {
       const [icon, text] =
@@ -73,19 +88,22 @@ function renderBoard() {
     const item = (act, icon, label, danger = false) =>
       `<button role="menuitem" class="compact ${danger ? "danger" : ""}" data-lane-act="${act}" data-lane="${esc(c.id)}">${ic(icon)}<b>${label}</b></button>`;
     const menu = open
-      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.gitlab ? item("add-mrs", "gitMerge", "Add merge requests…") : ""}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${clear ? `${item("clear", "x", `Clear done cards (${clear})`)}<div class="sep"></div>` : ""}${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
+      ? `<div class="menu lane-menu" role="menu" aria-label="${esc(c.name)} lane">${item("new-task", "plus", "New task here…")}${snap.gitlab ? item("add-mrs", "gitMerge", "Add merge requests…") : ""}${snap.connected ? item("add-jira", "link", "Add from Jira…") : ""}<div class="sep"></div>${list.length ? item("select", "checkCircle", `Select all cards (${list.length})`) : ""}${clear ? item("clear", "x", `Clear done cards (${clear})`) : ""}${list.length ? `<div class="sep"></div>` : ""}${item("edit", "pencil", "Edit lane…")}${i > 0 ? item("left", "chevronLeft", "Move left") : ""}${
           i < all.length - 1 ? item("right", "chevronRight", "Move right") : ""
         }${all.length > 1 ? `<div class="sep"></div>${item("delete", "trash", "Delete lane", true)}` : ""}</div>`
       : "";
     return `<section class="col${apLane ? " ap-lane" : ""}" data-col="${esc(c.id)}" data-role="${laneRole(c)}" aria-label="${esc(c.name)}">
       <div class="col-h" data-drop="${esc(dropHint(c))}">${ic(apLane ? "pilot" : laneIcon(c))}<span class="col-name" title="${esc(c.name)}">${esc(c.name)}</span><span class="count">${list.length}</span>
         <span class="col-tools"><button class="btn ghost-muted icon-xs lane-btn" data-lane-menu="${esc(c.id)}" aria-label="${esc(c.name)} lane actions" title="Lane actions" aria-haspopup="menu" aria-expanded="${open}">${ic("more")}</button>${menu}</span></div>
-      ${apLane ? `<div class="ap-lane-hint">${ic("pilot")}<span>Autopilot starts these, ${curBoard().autopilot.order === "oldest" ? "oldest first" : "by priority"}. Drag a card here to give it to Autopilot.</span></div>` : ""}
+      ${apLane ? `<div class="ap-lane-hint">${ic("pilot")}<span>Autopilot starts these ${myOrder() ? "from top to bottom" : curBoard().autopilot.order === "oldest" ? "oldest first" : "by priority"}. Drag a card up or down to change the order.</span></div>` : ""}
       <div class="col-list">${cards}${empty}</div>
     </section>`;
   }).join("");
   const add = `<button class="lane-add" data-lane-add="1" title="Add a lane" aria-label="Add a lane">${ic("plus")}</button>`;
+  // The card with the focus keeps it when the board is drawn again.
+  const focus = document.activeElement?.closest?.("#board .card")?.dataset.key;
   setHtml(board, html + add);
+  if (focus && document.activeElement === document.body) board.querySelector(`.card[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
 
 /**
@@ -163,9 +181,10 @@ const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st
 function cardHtml(t) {
   const r = run(t.key);
   const needs = needsYou(r) || (!r && stageNeeds(stageNow(t)));
-  const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}${apWhy(t) ? `. Autopilot does not start it now: ${apWhy(t)}` : ""}`;
-  return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" aria-label="${esc(label)}">
-    <div class="card-top">${t.issueType ? typeIcon(t.issueType) : ""}${
+  const picked = ui.picked.has(t.key);
+  const label = `${t.key}: ${t.summary}${r ? `. ${runLine(r)}` : ""}${apPlace(t) ? `. Number ${apPlace(t)} for Autopilot` : ""}${apWhy(t) ? `. Autopilot does not start it now: ${apWhy(t)}` : ""}`;
+  return `<article class="card ${needs ? "needs" : ""} ${ui.drawerKey === t.key ? "sel" : ""} ${picked ? "picked" : ""}" data-key="${esc(t.key)}" data-col="${t.column}" tabindex="0" role="button" ${picking() ? `aria-pressed="${picked}"` : ""} aria-label="${esc(label)}">
+    <div class="card-top">${picking() ? `<span class="pick ${picked ? "on" : ""}">${picked ? ic("check") : ""}</span>` : t.issueType ? typeIcon(t.issueType) : ""}${
       isMrCard(t)
         ? `<span class="key">${esc(mrRef(t).iid)}</span><span class="tag-local tag-repo" title="${esc(mrRef(t).project)}">${esc(mrRef(t).project.split("/").slice(-2).join("/"))}</span>`
         : `<span class="key">${esc(t.key)}</span>${t.local ? '<span class="tag-local" title="A local task: only Prompt Factory has it">Local</span>' : ""}`
@@ -468,7 +487,7 @@ async function removeCards(keys, done = null) {
   try {
     res = await invoke("remove_cards", { board: cards[0]?.board || curBoard().id, keys });
   } catch (err) {
-    return toast(done ? "Could not clear the cards" : `Could not remove ${label}`, err, "error");
+    return toast(done ? "Could not remove the cards" : `Could not remove ${label}`, err, "error");
   }
   if (res.keys.includes(ui.drawerKey)) closeDrawer();
   applySnapshot(res.snapshot);
@@ -494,6 +513,7 @@ async function laneAction(act, id) {
   if (act === "new-task") return openTaskDialog({ lane: id });
   if (act === "add-jira") return openAddDialog({ lane: id });
   if (act === "add-mrs") return openAddDialog({ kind: PICK.gitlab, lane: id });
+  if (act === "select") return pickCards(laneCards(id).map((t) => t.key));
   if (act === "clear") return removeCards(clearable(id).map((t) => t.key), (n) => `${plural(n, "done card")} cleared`);
   if (act === "left" || act === "right") {
     const j = act === "left" ? i - 1 : i + 1;
@@ -535,8 +555,9 @@ function beginDrag(d) {
   d.clone = d.el.cloneNode(true);
   d.clone.classList.add("drag-clone");
   d.clone.style.width = `${rect.width}px`;
+  if (d.keys.length > 1) d.clone.insertAdjacentHTML("beforeend", `<span class="drag-n">${d.keys.length}</span>`);
   document.body.appendChild(d.clone);
-  d.el.classList.add("ghosted");
+  document.querySelectorAll("#board .card").forEach((c) => d.keys.includes(c.dataset.key) && c.classList.add("ghosted"));
   boardScroll().classList.add("drag-on");
   placeDrag(d, d.x, d.y);
 }
@@ -551,7 +572,7 @@ function placeDrag(d, x, y) {
   const over = col ? col.dataset.col : null;
   if (over !== d.over) {
     document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
-    if (col && over !== d.from) {
+    if (col && !d.keys.every((k) => ticket(k)?.column === over)) {
       col.classList.add("drop");
       const head = col.querySelector(".col-h");
       if (head && lane(over)) head.dataset.drop = dropHint(lane(over), d.from);
@@ -559,12 +580,30 @@ function placeDrag(d, x, y) {
     $("#board").classList.toggle("dragging", true);
     d.over = over;
   }
+  // In Autopilot's lane a line shows the card's new place.
+  d.place = over && isApLane(over) && (over === d.from || myOrder()) ? dropPlace(d, col, y) : null;
+  d.clone.classList.toggle("placing", !!d.place);
+  document.querySelector("#board .ins")?.remove();
+  if (d.place?.top != null) col.querySelector(".col-list").insertAdjacentHTML("beforeend", `<span class="ins" style="top:${d.place.top}px"></span>`);
   // Near an edge of the board, scroll it (faster closer to the edge).
   const r = boardScroll().getBoundingClientRect();
   const speed = (gap) => Math.round(((EDGE - gap) / EDGE) * 14);
   d.vx = x < r.left + EDGE ? -speed(x - r.left) : x > r.right - EDGE ? speed(r.right - x) : 0;
   d.vy = y < r.top + EDGE ? -speed(y - r.top) : y > r.bottom - EDGE ? speed(r.bottom - y) : 0;
   if ((d.vx || d.vy) && !d.raf) d.raf = requestAnimationFrame(() => edgeScroll(d));
+}
+/**
+ * The place under the pointer in Autopilot's lane: the card that comes after
+ * it (`before`, "" at the end) and the height of its line. Null when the drop
+ * changes nothing.
+ */
+function dropPlace(d, col, y) {
+  const cards = [...col.querySelectorAll(".card")].filter((c) => !d.keys.includes(c.dataset.key));
+  const next = cards.find((c) => y < c.getBoundingClientRect().top + c.offsetHeight / 2);
+  const last = cards[cards.length - 1];
+  const before = next ? next.dataset.key : last ? cardAfter(last.dataset.key, d.keys) : "";
+  if (reordered(d.keys, before).join() === apOrder().join()) return null;
+  return { before, top: next ? next.offsetTop - 6 : last ? last.offsetTop + last.offsetHeight + 4 : null };
 }
 function edgeScroll(d) {
   d.raf = 0;
@@ -578,7 +617,11 @@ $("#board").addEventListener("pointerdown", (e) => {
   if (e.target.closest("button")) return;
   const card = e.target.closest(".card");
   if (!card) return;
-  const d = { key: card.dataset.key, from: card.dataset.col, x: e.clientX, y: e.clientY, el: card, active: false, over: null, touch: e.pointerType !== "mouse" };
+  const key = card.dataset.key;
+  const mac = document.documentElement.dataset.os === "mac";
+  // A drag of a selected card takes all selected cards with it.
+  const keys = ui.picked.has(key) ? pickedKeys() : [key];
+  const d = { key, keys, pick: mac ? e.metaKey : e.ctrlKey, range: e.shiftKey, from: card.dataset.col, x: e.clientX, y: e.clientY, el: card, active: false, over: null, touch: e.pointerType !== "mouse" };
   ui.drag = d;
   if (d.touch) {
     // Hold to drag. Until then the browser may scroll (and then cancels this pointer).
@@ -629,14 +672,65 @@ function endDrag(cancelled) {
   document.querySelectorAll(".col.drop").forEach((c) => c.classList.remove("drop"));
   $("#board").classList.remove("dragging");
   if (d.clone) d.clone.remove();
-  d.el.classList.remove("ghosted");
   if (!d.active) {
-    if (!cancelled) openDrawer(d.key);
-    return;
+    if (cancelled) return;
+    return d.pick || d.range || picking() ? pickCard(d.key, d.range) : openDrawer(d.key);
   }
   $("#board")._html = null; // the drag changed the DOM; force a redraw
-  if (!cancelled && d.over && d.over !== d.from) onDrop(d.key, d.from, d.over);
-  else renderBoard();
+  const before = d.place ? d.place.before : null;
+  if (cancelled || !d.over) return renderBoard();
+  if (d.keys.every((k) => ticket(k)?.column === d.over)) return before == null ? renderBoard() : orderCards(d.keys, before);
+  if (d.keys.length > 1) return moveMany(d.keys, d.over, before);
+  onDrop(d.key, d.from, d.over, before);
+}
+
+// ---- the order of Autopilot's lane
+
+/** The keys of all cards in Autopilot's lane, also the ones that the search hides, in its order. */
+const apOrder = () => snap.autopilot?.[curBoard().id]?.order || [];
+/** The lane's order with `keys` before the card `before` ("": at the end). */
+function reordered(keys, before) {
+  const rest = apOrder().filter((k) => !keys.includes(k));
+  const at = rest.includes(before) ? rest.indexOf(before) : rest.length;
+  return [...rest.slice(0, at), ...keys, ...rest.slice(at)];
+}
+/** The card that comes after `key` in the lane when `keys` are not there ("": none). */
+function cardAfter(key, keys) {
+  const rest = apOrder().filter((k) => !keys.includes(k));
+  return rest[rest.indexOf(key) + 1] || "";
+}
+/** Shows the new order at once; the backend confirms it. */
+function showOrder(keys, before) {
+  const st = snap.autopilot?.[curBoard().id];
+  if (st) st.order = reordered(keys, before);
+}
+/** The user moved cards up or down in Autopilot's lane. The first time, the lane gets the user's order. */
+async function orderCards(keys, before) {
+  const first = !myOrder();
+  showOrder(keys, before);
+  renderBoard();
+  try {
+    applySnapshot(await invoke("order_cards", { keys, before }));
+    if (first) toast("Autopilot uses your order now", "Settings → Autopilot → Order changes it back.", "good");
+  } catch (err) {
+    toast("Could not change the order", err, "error");
+    applySnapshot(await invoke("get_state"));
+  }
+}
+let ordering = Promise.resolve();
+/** Alt+Up and Alt+Down: the card, or the selected cards of the lane, one place up (-1) or down (1). */
+function stepCard(key, step) {
+  // One after the other: each step starts from the order that the last one made.
+  ordering = ordering.then(async () => {
+    const id = ticket(key)?.column;
+    if (!isApLane(id)) return;
+    const shown = laneCards(id).map((t) => t.key);
+    const keys = ui.picked.has(key) ? shown.filter((k) => ui.picked.has(k)) : [key];
+    const at = step < 0 ? shown.indexOf(keys[0]) - 1 : shown.indexOf(keys[keys.length - 1]) + 1;
+    if (!shown[at]) return;
+    await orderCards(keys, step < 0 ? shown[at] : cardAfter(shown[at], keys));
+    focusCard(key);
+  });
 }
 $("#board").addEventListener("pointerup", () => endDrag(false));
 $("#board").addEventListener("pointercancel", () => endDrag(true));
@@ -657,13 +751,22 @@ function focusCard(key) {
 }
 $("#board").addEventListener("keydown", (e) => {
   const card = e.target.closest(".card");
-  if (!card || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (!card || e.ctrlKey || e.metaKey) return;
   const key = card.dataset.key;
+  if (e.altKey) {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    return stepCard(key, e.key === "ArrowUp" ? -1 : 1);
+  }
   // The card's thread button takes Enter and Space itself.
   if (e.target.closest("button") && (e.key === "Enter" || e.key === " ")) return;
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
-    return openDrawer(key);
+    return picking() ? pickCard(key, e.shiftKey) : openDrawer(key);
+  }
+  if (e.key === "x") {
+    e.preventDefault();
+    return pickCard(key);
   }
   if (e.key === "t") {
     e.preventDefault();
@@ -672,6 +775,7 @@ $("#board").addEventListener("keydown", (e) => {
   }
   if (e.key === "s") {
     e.preventDefault();
+    if (ui.picked.has(key)) return startPicked();
     const r = run(key);
     if (isBusy(r)) return toast(`An agent is at work on ${key}`, "Wait until it stops.", "warn");
     return openDispatch(key);
@@ -681,6 +785,7 @@ $("#board").addEventListener("keydown", (e) => {
     e.preventDefault();
     // A key that is held down removes one card only.
     if (e.repeat) return;
+    if (ui.picked.has(key)) return removePicked();
     if (cardWorks(ticket(key))) return toast(`An agent is at work on ${keyLabel(key)}`, "Stop it first.", "warn");
     return removeCards([key]);
   }
@@ -711,30 +816,38 @@ document.addEventListener("keydown", (e) => {
   if (!focusCard(ui.drawerKey)) focusCard(first.dataset.key);
 });
 
-async function onDrop(key, from, to) {
+/** What a move to the lane does with the card: "start" (the start dialog), "qa", or "" (it only moves). */
+function dropDoes(key, from, target) {
   const r = run(key);
-  const target = lane(to);
-  const source = lane(from);
+  if (isBusy(r)) return "";
   // QA findings that wait go back to the agent (the backend does it); a card
   // that comes back from a QA lane with earlier agent work only moves. A card
   // with no agent work yet opens the start dialog from any lane.
   const findingsWait = r?.phase === "needsYou" && r.findings?.length;
-  const backFromQa = hasStep(source, "startQa") && !!r?.implThread?.id;
-  if (hasStep(target, "startAgent", from) && !isBusy(r) && !findingsWait && !backFromQa) {
+  const backFromQa = hasStep(lane(from), "startQa") && !!r?.implThread?.id;
+  if (hasStep(target, "startAgent", from) && !findingsWait && !backFromQa) return "start";
+  return hasStep(target, "startQa", from) && r?.implThread?.id && r.phase !== "passed" ? "qa" : "";
+}
+/** `before`: the card's place in Autopilot's lane, when that has the user's order (see `dropPlace`). */
+async function onDrop(key, from, to, before = null) {
+  const target = lane(to);
+  const does = dropDoes(key, from, target);
+  if (does === "start") {
     renderBoard();
     return openDispatch(key, { lane: to });
   }
-  if (hasStep(target, "startQa", from) && r && !isBusy(r) && r.implThread?.id && r.phase !== "passed") {
+  if (does === "qa") {
     renderBoard();
     return act(() => invoke("move_ticket", { key, lane: to }), { ok: `${key}: QA checking`, err: `Could not start QA for ${key}` });
   }
-  if (isBusy(r)) toast(`An agent is at work on ${key}`, "Moving the ticket in Jira does not stop the agent.", "warn");
+  if (isBusy(run(key))) toast(`An agent is at work on ${key}`, "Moving the ticket in Jira does not stop the agent.", "warn");
   // Move the card at once; the backend confirms or the next snapshot corrects it.
   const t = ticket(key);
   if (t) t.column = to;
+  if (before != null) showOrder([key], before);
   renderBoard();
   try {
-    applySnapshot(await invoke("move_ticket", { key, lane: to }));
+    applySnapshot(await invoke("move_ticket", { key, lane: to, before }));
     const h = ticket(key)?.hold;
     if (h && h.boardOnly && !h.fits && h.lane === to) {
       toast(`Moved ${key} to ${target?.name || to}`, `On the board only. Jira stays in ${ticket(key).status}.`, "", {

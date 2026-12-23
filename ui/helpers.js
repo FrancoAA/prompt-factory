@@ -94,7 +94,7 @@ function typeClass(t) {
   if (t.includes("epic")) return "epic";
   return "task";
 }
-const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "check", mr: "gitMerge" };
+const TYPE_ICON = { bug: "bug", story: "bookmark", epic: "zap", task: "task", mr: "gitMerge" };
 /** A merge request card (the user picked it, or a GitLab source made it): its key is `group/app!12`. */
 const isMrCard = (t) => !!t?.local && String(t.key).includes("!");
 /** A key for tight places: `group/app!12` becomes `app!12`. Other keys stay. */

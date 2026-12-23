@@ -91,11 +91,13 @@ document.addEventListener("keydown", (e) => {
     ui.laneMenu = null;
     renderBoard();
     $(`[data-lane-menu="${CSS.escape(id)}"]`)?.focus();
-  } else if (ui.dismiss) cancelDismiss(true);
+  } else if (ui.pickMenu) openPickMenu(false);
+  else if (ui.dismiss) cancelDismiss(true);
   else if (ui.menuOpen) {
     ui.menuOpen = false;
     renderDrawer();
-  } else if (ui.drawerKey) closeDrawer();
+  } else if (ui.picked.size) clearPicked();
+  else if (ui.drawerKey) closeDrawer();
 });
 
 async function loadHarnesses() {

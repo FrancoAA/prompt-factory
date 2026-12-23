@@ -57,6 +57,8 @@ pub struct Shared {
     pub source_status: Mutex<BTreeMap<String, crate::sources::SourceStatus>>,
     /// The MCP session for the Thread tab (threads.rs), with its start time.
     pub mcp: tokio::sync::Mutex<Option<(crate::t3::Mcp, std::time::Instant)>>,
+    /// The user's order of Autopilot's lane, by board id (autopilot.rs, `put`). Saved.
+    pub queue_order: Mutex<BTreeMap<String, Vec<String>>>,
     /// The newest release on GitHub.
     pub updates: Mutex<crate::updates::Updates>,
 }
@@ -217,6 +219,7 @@ impl Shared {
             found_mrs: Mutex::new(BTreeMap::new()),
             source_status: Mutex::new(BTreeMap::new()),
             mcp: tokio::sync::Mutex::new(None),
+            queue_order: Mutex::new(crate::store::load_json(&crate::autopilot::order_path())),
             updates: Mutex::default(),
         }
     }
@@ -286,7 +289,7 @@ impl Shared {
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
-        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&cfg, b, &tickets, &runs, t3_online))).collect();
+        let autopilot = cfg.boards.iter().map(|b| (b.id.clone(), crate::autopilot::status(&self.my_order(&b.id), b, &tickets, &runs, t3_online))).collect();
         Snapshot {
             load_problems: crate::store::problems(),
             autopilot,
@@ -317,6 +320,11 @@ impl Shared {
             sources: self.source_status.lock().unwrap().clone(),
             updates: self.updates.lock().unwrap().clone(),
         }
+    }
+
+    /// The user's order of Autopilot's lane on the board.
+    pub fn my_order(&self, board: &str) -> Vec<String> {
+        self.queue_order.lock().unwrap().get(board).cloned().unwrap_or_default()
     }
 
     pub fn emit(&self) {
