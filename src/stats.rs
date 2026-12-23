@@ -97,7 +97,8 @@ fn history_path() -> PathBuf {
     app_data_dir().join("stats-history.json")
 }
 
-fn load_history() -> Vec<Run> {
+/// The old runs, oldest first.
+pub(crate) fn load_history() -> Vec<Run> {
     crate::store::load_json(&history_path())
 }
 

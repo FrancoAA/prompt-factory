@@ -31,6 +31,7 @@ mod themes;
 mod threads;
 mod updates;
 mod web;
+mod worktrees;
 
 use config::Config;
 use engine::{DispatchRequest, Draft, S, Shared, Snapshot};
@@ -69,8 +70,10 @@ fn arg<T: serde::de::DeserializeOwned>(a: &serde_json::Value, snake: &str) -> Re
         .map_err(|e| format!("Bad value for {name}: {e}"))
 }
 
-fn out<T: serde::Serialize>(v: T) -> Res<serde_json::Value> {
-    serde_json::to_value(v).map_err(err)
+/// The answer as JSON text, with the fields in the order of the live updates:
+/// the page compares settings as text. (A `Value` sorts the fields by name.)
+fn out<T: serde::Serialize>(v: T) -> Res<String> {
+    serde_json::to_string(&v).map_err(err)
 }
 
 /// One command of `commands!`: a Tauri command with or without `async`.
@@ -115,7 +118,7 @@ macro_rules! commands {
 
         /// A command from a browser (web access): the same functions as the
         /// window, with the same argument names.
-        async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> Res<serde_json::Value> {
+        async fn web_invoke(app: &tauri::AppHandle, cmd: &str, a: serde_json::Value) -> Res<String> {
             match cmd {
                 $(stringify!($name) => out(awaited!(
                     $kind,
@@ -203,8 +206,8 @@ commands! {
             // Autopilot turned on or changed: its first step runs now, not in up to 30 s.
             autopilot_changed = boards_differ(&cur, &config, |b| b.autopilot.clone());
             // The Jira and GitLab connections have their own commands.
-            // Web access and System too (their pages apply at once).
-            let (jira, gitlab, web, system) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone(), cur.system.clone());
+            // Web access, System and Worktrees too (their pages apply at once).
+            let (jira, gitlab, web, system, worktrees) = (cur.jira.clone(), cur.gitlab.clone(), cur.web.clone(), cur.system.clone(), cur.worktrees.clone());
             // A deleted action's secret goes too.
             for gone in cur.actions.iter().filter(|a| !config.actions.iter().any(|b| b.id == a.id)) {
                 config::delete_secret(config::Vault::Action, &gone.id);
@@ -214,6 +217,7 @@ commands! {
             cur.gitlab = gitlab;
             cur.web = web;
             cur.system = system;
+            cur.worktrees = worktrees;
             cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
             // A template equal to the default is saved as "default".
             let same = |a: &str, b: &str| a.trim() == b.trim();
@@ -627,6 +631,23 @@ commands! {
     async fn settle_threads(&sh, key: String) -> Settled {
         let text = settle::settle_ticket(&sh, &key).await.map_err(|e| err(format!("{e:#}")))?;
         Ok(Settled { text, snapshot: sh.snapshot() })
+    }
+
+    /// Settings → App → Worktrees. The page asks for the size of each one after this.
+    async fn list_worktrees(&sh) -> Vec<worktrees::Worktree> {
+        worktrees::list(&sh).await.map_err(err)
+    }
+
+    async fn worktree_size(path: String) -> u64 {
+        worktrees::size(path).await.map_err(err)
+    }
+
+    async fn remove_worktree(&sh, path: String) -> () {
+        worktrees::remove(&sh, &path).await.map_err(err)
+    }
+
+    sync fn set_remove_worktrees(&sh, on: bool) -> Snapshot {
+        snap(&sh, worktrees::set_after_merge(&sh, on))
     }
 
     /// "Use local tasks" on the first screen (setup step 5).

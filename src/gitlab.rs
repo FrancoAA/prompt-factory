@@ -107,6 +107,8 @@ pub struct MergeRequest {
     pub train_status: String,
     /// The comments of people on the MR, resolved ones included.
     pub comments: u32,
+    /// When GitLab merged it. Empty: not merged, or read by an older version.
+    pub merged_at: String,
 }
 
 /// A comment on a merge request with its replies: a review thread that is not
@@ -696,6 +698,13 @@ impl GitLab {
         Ok(out)
     }
 
+    /// The head commit of each push to the MR, newest first. GitLab keeps them
+    /// after a rebase, and after the merge deletes the branch.
+    pub async fn pushed_heads(&self, mr: &MergeRequest) -> Result<Vec<String>> {
+        let v = self.send(self.http.get(self.mr_api(mr, "/versions")).query(&[("per_page", PER_PAGE)])).await?;
+        Ok(json_list(&v).filter_map(|x| x["head_commit_sha"].as_str().map(String::from)).collect())
+    }
+
     /// Stops auto-merge (and a wait for the merge train).
     pub async fn cancel_auto_merge(&self, mr: &MergeRequest) -> Result<()> {
         self.send(self.http.post(self.mr_api(mr, "/cancel_merge_when_pipeline_succeeds")))
@@ -1015,6 +1024,7 @@ fn mr_from(v: &Value, project_id: u64, project_path: &str) -> MergeRequest {
         merge_trains: false,
         train_status: String::new(),
         comments: v["user_notes_count"].as_u64().unwrap_or(0) as u32,
+        merged_at: s("merged_at"),
     }
 }
 

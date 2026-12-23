@@ -482,7 +482,7 @@ async fn invoke(State(sh): State<S>, Path(cmd): Path<String>, headers: HeaderMap
         }
     };
     match crate::web_invoke(&sh.app, &cmd, args).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(text) => ([(header::CONTENT_TYPE, "application/json")], text).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(e)).into_response(),
     }
 }
@@ -556,6 +556,7 @@ const FILES: &[(&str, &[u8])] = ui_files![
     "settings-stages.js",
     "settings-actions.js",
     "settings-app.js",
+    "settings-worktrees.js",
     "stats.js",
     "tasks.js",
     "adding.js",
