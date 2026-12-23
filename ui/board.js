@@ -192,7 +192,7 @@ function cardHtml(t) {
       apPlace(t) ? `<span class="ap-tag place" title="Autopilot starts it ${apPlace(t) === 1 ? "next" : `as number ${apPlace(t)}`}, when an agent slot is free">${apPlace(t) === 1 ? "Next" : apPlace(t)}</span>` : ""
     }${isMrCard(t) ? "" : prioIcon(t.priority)}${cardThreadHtml(t)}${cardRemoveHtml(t)}</div>
     <div class="title">${esc(t.summary)}</div>
-    ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(ticketMr(t.key))}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
+    ${r ? agentRow(r) : stageNow(t) ? stageRow(t) : ticketMr(t.key) ? `<div class="card-agent card-mr"><div class="tx">${mrLineHtml(t.key)}</div></div>` : readiness(t.key) ? readinessRow(readiness(t.key)) : ""}
     ${holdLineHtml(t)}${apLineHtml(t)}
   </article>`;
 }
@@ -388,11 +388,12 @@ function agentRow(r) {
       detail = clip(r.question, 120) || "Open the ticket to answer.";
       break;
     case "implDone":
+      if (!boardHasQa(r) && ticketMr(r.key)) return agentRowHtml(r, look, mrLineHtml(r.key));
       detail = boardHasQa(r) ? "Automatic QA is off. Open the ticket to start QA." : r.implThread?.branch || r.branch;
       break;
     case "passed":
       if (r.mrStep === "pushing") detail = "Opening the merge request…";
-      else if (ticketMr(r.key)) return agentRowHtml(r, look, mrLineHtml(ticketMr(r.key)));
+      else if (ticketMr(r.key)) return agentRowHtml(r, look, mrLineHtml(r.key));
       else detail = r.implThread?.branch || r.branch;
       break;
     case "needsYou":
@@ -406,7 +407,13 @@ function agentRow(r) {
   }
   return agentRowHtml(r, look, detail ? `<div class="l2 ${r.phase === "passed" && !r.mrStep ? "mono" : ""}">${esc(detail)}</div>` : "");
 }
-const mrLineHtml = (mr) => `<div class="l2 mr"><span class="tone-${mrTone(mr)}">${ic("gitMerge")}${esc(mrLine(mr))}</span></div>`;
+/** The card's merge request, and the number of review comments that wait. */
+function mrLineHtml(key) {
+  const mr = ticketMr(key);
+  const n = openReviews(key);
+  const tip = `${n} review comment${n === 1 ? "" : "s"} not answered`;
+  return `<div class="l2 mr"><span class="tone-${mrTone(mr)}">${ic("gitMerge")}${esc(mrLine(mr))}</span>${n ? `<span class="mr-rc" title="${tip}" aria-label="${tip}">${ic("message")}${n}</span>` : ""}</div>`;
+}
 function agentRowHtml(r, look, l2) {
   // How long it works, or how long it waits for you.
   const timed = (isBusy(r) && ACTIVE.has(r.phase)) || needsYou(r);

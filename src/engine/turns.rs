@@ -1,10 +1,11 @@
 //! Runs the turns of a run's agents, and reads the implementation agent's result.
 
 use super::lanes::ticket_lane;
-use super::model::{Agent, Pending, Phase, ThreadRef};
+use super::model::{Agent, Pending, Phase, ThreadRef, WORK_DONE};
 use super::moves::{after_steps, arrive, lane_starts};
 use super::mrs::{request_mr, store_mr, ticket_mr};
 use super::qa::{on_qa_result, start_qa_in};
+use super::reviews::{REVIEW, read_one, take_answers};
 use super::state::S;
 use crate::actions::now;
 use crate::config::step;
@@ -58,8 +59,9 @@ pub(super) fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, m
         });
     }
 
+    let review = sh.get_run(&key).is_some_and(|r| r.fixing == REVIEW);
     let schema = match agent {
-        Agent::Implement => prompts::implement_schema(),
+        Agent::Implement => prompts::implement_schema(review),
         Agent::Qa => prompts::qa_schema(),
     };
     tauri::async_runtime::spawn(async move {
@@ -229,6 +231,9 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
                 r.base_branch = base.clone();
             }
         }
+        if r.fixing == REVIEW {
+            return take_answers(r, json_list(&out["replies"]));
+        }
         // The developer's reply to each finding of the last round.
         let mut disputed = 0;
         for item in json_list(&out["replies"]) {
@@ -287,13 +292,14 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
     }
     // A fix of the merge request: back to where the run was, with no QA.
     if let Some(run) = sh.get_run(key).filter(|r| !r.fixing.is_empty()) {
-        let text = if run.fixing == "conflicts" {
-            "The agent fixed the merge conflicts"
-        } else {
-            "The agent fixed the pipeline"
+        let text = match run.fixing.as_str() {
+            "conflicts" => "The agent fixed the merge conflicts",
+            REVIEW => "The agent answered the review comments",
+            _ => "The agent fixed the pipeline",
         };
         sh.update(key, |r| {
             r.fixing.clear();
+            r.fix_comments.clear();
             let back = r.fix_from.take().unwrap_or(Phase::Passed);
             r.set_phase(back);
             r.event("done", text).detail = summary.clone();
@@ -302,6 +308,7 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
             && let Ok(new) = gl.refresh(&mr).await
         {
             store_mr(sh, key, new);
+            read_one(sh, &gl, key).await;
         }
         return;
     }
@@ -316,7 +323,7 @@ async fn on_impl_result(sh: &S, key: &str, out: &Value, reply: &str) {
         .update(key, |r| {
             r.impl_summary = summary.clone();
             r.question.clear();
-            r.event("done", "Implementation finished").detail = summary.clone();
+            r.event("done", WORK_DONE).detail = summary.clone();
             let qa = starts_qa;
             let go = next.is_some() && (!qa || r.qa_enabled);
             if !(go && qa) {

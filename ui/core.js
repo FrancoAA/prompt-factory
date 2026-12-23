@@ -315,6 +315,8 @@ const ui = {
   answersToJira: {},
   // Effect items the user unticked: "runId:effectId" → Set of item indexes.
   fxOff: {},
+  /** Review comments, by ticket: what the user ticked, and the note for the agent (ui/reviews.js). */
+  reviews: {},
   /** The finding the user dismisses now: { key, i, text }. */
   dismiss: null,
   project: "all",

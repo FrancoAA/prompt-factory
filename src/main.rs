@@ -613,6 +613,11 @@ commands! {
         snap(&sh, engine::fix_mr(&sh, &key, &what).await)
     }
 
+    /// The developer agent answers the review comments with these ids.
+    async fn send_review(&sh, key: String, ids: Vec<String>, note: String) -> Snapshot {
+        snap(&sh, engine::send_review(&sh, &key, &ids, &note).await)
+    }
+
     /// The user says the ticket is done: no more QA rounds.
     async fn mark_done(&sh, key: String) -> Snapshot {
         snap(&sh, engine::mark_done(&sh, &key).await)

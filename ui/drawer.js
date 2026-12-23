@@ -169,8 +169,9 @@ function renderDrawer() {
   renderJiraComposer(t);
 
   // Scroll after the composers show, because they change the body's height.
+  // The Merge request tab stays where it is: the user can write a note there.
   const view =
-    ui.drawerTab === "thread" ? `${t.key}|thread|${th?.id}` : `${t.key}|${ui.drawerTab}|${r?.phase}|${r?.events.length}|${ui.drawerTab === "agent" ? "" : details?.at}`;
+    ui.drawerTab === "mr" ? `${t.key}|mr` : ui.drawerTab === "thread" ? `${t.key}|thread|${th?.id}` : `${t.key}|${ui.drawerTab}|${r?.phase}|${r?.events.length}|${ui.drawerTab === "agent" ? "" : details?.at}`;
   if (ui.drawerView !== view) {
     ui.drawerView = view;
     const body = $("#drawer-body");
@@ -529,6 +530,7 @@ const EV_ICON = {
   error: ["fail", "alert"],
   info: ["", "branch"],
   pr: ["pass", "gitMerge"],
+  review: ["wait", "message"],
   autopilot: ["run", "pilot"],
 };
 

@@ -566,6 +566,8 @@ body.sb-hidden .tb-tools { display: flex; }
 .card-agent .l2.mr { display: block; }
 .card-agent .l2.mr > span { display: flex; align-items: flex-start; gap: 5px; }
 .card-agent .l2.mr svg.i { margin-top: 2px; }
+.card-agent .l2.mr:has(.mr-rc) { display: flex; gap: 8px; justify-content: space-between; }
+.card-agent .l2.mr .mr-rc { flex: none; gap: 3px; color: var(--text); font-variant-numeric: tabular-nums; }
 .card-agent .l2 svg.i { width: 12px; height: 12px; flex: none; }
 .card-agent .l2.mono { display: block; white-space: nowrap; text-overflow: ellipsis; font-size: calc(11.5px * var(--mono-scale)); }
 .tone-run { color: var(--run-text); }
@@ -689,6 +691,28 @@ body.resizing .drawer { animation: none; }
 .mr-title { margin: -4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; user-select: text; }
 .mr-tab .kv .mono { font: calc(12px * var(--mono-scale))/1.45 var(--font-mono); overflow-wrap: anywhere; }
 .mr-tab .kv dd .link { color: inherit; }
+/* Review comments: a check box, the author and the place, the text, then the agent's answer. */
+.rcs { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.rc-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.rc { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; gap: 4px 11px; padding: 10px 12px; font-size: 13px; line-height: 1.5; user-select: text; }
+.rc + .rc { border-top: 1px solid var(--border); }
+.rc input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--accent); }
+.rc-h { overflow-wrap: anywhere; }
+.rc-h b { margin-right: 4px; font-weight: 600; }
+.rc-h .link { color: var(--text-muted); font-size: 12.5px; }
+.rc-h .link.mono { font-size: calc(12px * var(--mono-scale)); }
+.rc-h .link:hover { color: var(--text); }
+.rc .when { color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-b { grid-column: 2 / 4; display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.rc-b .quote { max-width: 100%; margin: 0; padding: 0; background: none; line-height: 1.5; }
+.rc-b .more-btn { margin: 0; }
+.rc-r { margin: 0; color: var(--text-muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.rc-a { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; align-items: start; width: 100%; margin: 4px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.rc-a svg.i { width: 14px; height: 14px; margin-top: 2px; }
+.rc-a .btn svg.i { margin-top: 0; }
+.rc-a > svg.i { color: var(--icon-muted); }
+.rc.sent .rc-h, .rc.sent .quote.md { color: var(--text-muted); }
+.rc-send { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; font-size: 12.5px; }
 .mr-do { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .mr-why { margin: 0; color: color-mix(in srgb, var(--text) 80%, var(--text-muted)); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .mr-acts { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1304,6 +1328,9 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .state-q { font-size: 13.5px; line-height: 1.55; }
 :where(.compact) .tabs { margin: 0 10px 0 14px; }
 :where(.compact) .tabs button { padding: 0 10px; font-size: 12.5px; }
+/* All five tabs of the panel in one row on a phone. */
+:where(.compact) #drawer-tabs { overflow-x: auto; scrollbar-width: none; }
+:where(.compact) #drawer-tabs button { padding: 0 7px; font-size: 12px; white-space: nowrap; }
 :where(.compact) .db { padding: 12px 12px max(14px, env(safe-area-inset-bottom)) 14px; gap: 14px; }
 :where(.compact) .desc { font-size: 13.5px; line-height: 1.6; padding-top: 14px; }
 :where(.compact) .ev { gap: 10px; padding-bottom: 14px; }

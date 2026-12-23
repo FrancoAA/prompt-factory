@@ -148,6 +148,7 @@ async function showSystem(ctx) {
       </div></div>
       <div><h3>Notifications</h3><div class="ap-rows">
         ${settingRow("A ticket needs you", "A question, an approval, failed QA, a failed pipeline or an error.", sw("sy-needs", "Notify when a ticket needs you", s.notifyNeeds))}
+        ${settingRow("New review comments", "Somebody comments on the merge request of an agent.", sw("sy-review", "Notify about new review comments", s.notifyReview))}
         ${settingRow("An agent finished", "The work is complete, or QA passed.", sw("sy-done", "Notify when an agent finished", s.notifyDone))}
         ${settingRow(
           "Also run an action",
@@ -158,7 +159,7 @@ async function showSystem(ctx) {
       <div class="th-acts"><button type="button" class="btn outline sm" id="sy-test">${ic("send")}Send a test</button></div>
       ${err ? errorHtml(err, "Could not do this") : ""}</div>`;
     const apply = async () => {
-      const settings = { ...st.settings, onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyAction: $("#sy-action", main).value };
+      const settings = { ...st.settings, onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyReview: $("#sy-review", main).checked, notifyAction: $("#sy-action", main).value };
       try {
         st = await invoke("set_system", { settings, autostart: $("#sy-auto", main)?.checked ?? null });
       } catch (e) {
@@ -166,7 +167,7 @@ async function showSystem(ctx) {
         render(String(e));
       }
     };
-    for (const id of ["#sy-close", "#sy-auto", "#sy-needs", "#sy-done", "#sy-action"]) $(id, main)?.addEventListener("change", apply);
+    for (const id of ["#sy-close", "#sy-auto", "#sy-needs", "#sy-done", "#sy-review", "#sy-action"]) $(id, main)?.addEventListener("change", apply);
     $("#sy-test", main).onclick = async () => {
       try {
         await invoke("test_notification");

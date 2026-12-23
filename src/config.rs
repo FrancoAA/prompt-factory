@@ -616,6 +616,8 @@ pub struct SystemSettings {
     pub notify_needs: bool,
     /// Notify when an agent finished and nothing waits for the user.
     pub notify_done: bool,
+    /// Notify when somebody comments on a run's merge request.
+    pub notify_review: bool,
     /// The custom action (a webhook or a command) that each notification runs. Empty: none.
     pub notify_action: String,
     /// Look for new versions (updates.rs). On the About page.
@@ -624,7 +626,7 @@ pub struct SystemSettings {
 
 impl Default for SystemSettings {
     fn default() -> Self {
-        Self { on_close: OnClose::Ask, notify_needs: true, notify_done: false, notify_action: String::new(), check_updates: true }
+        Self { on_close: OnClose::Ask, notify_needs: true, notify_done: false, notify_review: true, notify_action: String::new(), check_updates: true }
     }
 }
 
@@ -1138,6 +1140,8 @@ pub struct Autopilot {
     pub pipeline_tries: u32,
     /// Ask the developer agent to fix the merge conflicts of the merge request.
     pub fix_conflicts: bool,
+    /// Send the review threads of the merge request to the developer agent.
+    pub fix_review: bool,
     /// When an agent asks a question: wait (for the user) | standin (a
     /// stand-in agent answers when it is sure).
     pub questions: String,
@@ -1168,6 +1172,7 @@ impl Default for Autopilot {
             fix_pipeline: false,
             pipeline_tries: 2,
             fix_conflicts: false,
+            fix_review: false,
             questions: "wait".into(),
             merge_after_approval: false,
             max_agents: 3,
@@ -1185,6 +1190,7 @@ impl Autopilot {
     pub fn any_on(&self) -> bool {
         self.pick_up || self.qa_fail == "lane" || self.retries > 0 || self.fix_pipeline
             || self.fix_conflicts
+            || self.fix_review
             || self.questions == "standin"
     }
 }

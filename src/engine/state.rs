@@ -3,10 +3,11 @@
 use super::lanes::{board_lane, lane_for};
 use super::model::{BoardTicket, GitLabInfo, Phase, Run, Snapshot};
 use super::mrs::pick_mr;
+use super::reviews::with_run;
 use crate::actions::{ActionRun, now};
 use crate::actions;
 use crate::config::{Board, Config, app_data_dir};
-use crate::gitlab::{GitLab, GlUser, MergeRequest};
+use crate::gitlab::{GitLab, GlUser, MergeRequest, ReviewComment};
 use crate::jira::{Jira, Me, Ticket};
 use crate::store::save_json;
 use crate::t3::T3;
@@ -53,6 +54,8 @@ pub struct Shared {
     snapshot_seq: std::sync::atomic::AtomicU64,
     /// Merge requests that GitLab search found for tickets with no MR on their run.
     pub found_mrs: Mutex<BTreeMap<String, FoundMr>>,
+    /// The open review comments of each ticket's merge request (reviews.rs).
+    pub reviews: Mutex<BTreeMap<String, Vec<ReviewComment>>>,
     /// The last read of each board source, by `board|source`.
     pub source_status: Mutex<BTreeMap<String, crate::sources::SourceStatus>>,
     /// The MCP session for the Thread tab (threads.rs), with its start time.
@@ -217,6 +220,7 @@ impl Shared {
             action_runs: Mutex::new(actions::load_log()),
             snapshot_seq: std::sync::atomic::AtomicU64::new(0),
             found_mrs: Mutex::new(BTreeMap::new()),
+            reviews: Mutex::new(BTreeMap::new()),
             source_status: Mutex::new(BTreeMap::new()),
             mcp: tokio::sync::Mutex::new(None),
             queue_order: Mutex::new(crate::store::load_json(&crate::autopilot::order_path())),
@@ -286,6 +290,12 @@ impl Shared {
                 })
                 .collect()
         };
+        let reviews = {
+            let me = self.gitlab_user.lock().unwrap().as_ref().map(|u| u.username.clone()).unwrap_or_default();
+            let open = |k: &str| mrs.get(k).is_some_and(|m| m.state == "opened");
+            let all = self.reviews.lock().unwrap();
+            all.iter().filter(|(k, _)| open(k)).filter_map(|(k, l)| Some((k.clone(), with_run(l, runs.get(k)?, &me)))).collect()
+        };
         let jira = self.jira.lock().unwrap().clone();
         let board = jira.is_some() || cfg.tasks.without_jira || !local.is_empty();
         let t3_online = self.t3.server_running();
@@ -296,6 +306,7 @@ impl Shared {
             seq,
             board,
             mrs,
+            reviews,
             connected: jira.is_some(),
             cloud: jira.map(|j| j.is_cloud()).unwrap_or(false),
             me: self.me.lock().unwrap().clone(),

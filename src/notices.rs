@@ -41,8 +41,18 @@ struct Notice {
     key: String,
     title: String,
     body: String,
-    /// The user must do something. False: only news (an agent finished).
-    needs: bool,
+    kind: Kind,
+}
+
+/// What the notification is about. Each kind has its switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The user must do something.
+    Needs,
+    /// Only news: an agent finished.
+    Done,
+    /// Somebody commented on the merge request.
+    Review,
 }
 
 /// The first `n` characters on one line.
@@ -122,29 +132,36 @@ fn action_line(x: &actions::ActionRun) -> (String, String) {
 /// ones that it did not see before.
 fn notices(snap: &Snapshot) -> Vec<Notice> {
     let mut out = Vec::new();
-    let mut add = |id: String, key: &str, line: &str, body: String, needs: bool| {
-        out.push(Notice { id, key: key.into(), title: format!("{}: {line}", key_label(key)), body, needs });
+    let mut add = |id: String, key: &str, line: &str, body: String, kind: Kind| {
+        out.push(Notice { id, key: key.into(), title: format!("{}: {line}", key_label(key)), body, kind });
     };
     for r in snap.runs.values() {
         let has_qa = !snap.config.board(&r.board).qa_lane().is_empty();
         let at = format!("{}|{:?}|{}|{}", r.key, r.phase, r.phase_since, r.pending_requests > 0);
+        let fix = r.last_fix().filter(|_| r.phase == Phase::Passed || (r.phase == Phase::ImplDone && !has_qa));
         match r.phase {
+            _ if fix.is_some() => fix.into_iter().for_each(|e| add(at.clone(), &r.key, &e.text, clip(&e.detail, 140), Kind::Done)),
             // The user did it: no news.
             Phase::Stopped => {}
             Phase::Passed if r.done_by_user() => {}
-            Phase::ImplDone if !has_qa => add(at, &r.key, "Finished", r.impl_thread.as_ref().map_or(r.branch.clone(), |t| t.branch.clone()), false),
-            Phase::Passed => add(at, &r.key, "QA passed", clip(&r.qa_summary, 140), false),
+            Phase::ImplDone if !has_qa => add(at, &r.key, "Finished", r.impl_thread.as_ref().map_or(r.branch.clone(), |t| t.branch.clone()), Kind::Done),
+            Phase::Passed => add(at, &r.key, "QA passed", clip(&r.qa_summary, 140), Kind::Done),
             _ => {
                 if let Some((line, body)) = run_need(r, has_qa) {
-                    add(at, &r.key, &line, body, true);
+                    add(at, &r.key, &line, body, Kind::Needs);
                 }
             }
         }
         if let Some(mr) = r.mr.as_ref().filter(|m| m.state == "opened" && m.pipeline_status == "failed") {
-            add(format!("{}|pipeline|{}|{}", r.key, mr.iid, mr.pipeline_id), &r.key, "pipeline failed", format!("Merge request !{}", mr.iid), true);
+            add(format!("{}|pipeline|{}|{}", r.key, mr.iid, mr.pipeline_id), &r.key, "pipeline failed", format!("Merge request !{}", mr.iid), Kind::Needs);
+        }
+        // Saved with the run, so a restart does not tell it again.
+        if let Some(e) = r.events.iter().rfind(|e| e.kind == "review") {
+            let body = if e.detail.is_empty() { e.items.join("\n") } else { e.detail.clone() };
+            add(format!("{}|review|{}", r.key, e.at), &r.key, &e.text, clip(&body, 160), Kind::Review);
         }
         if r.mr_step == "error" {
-            add(format!("{}|mr|{}", r.key, r.mr_error), &r.key, "could not open the merge request", clip(&r.mr_error, 160), true);
+            add(format!("{}|mr|{}", r.key, r.mr_error), &r.key, "could not open the merge request", clip(&r.mr_error, 160), Kind::Needs);
         }
     }
     for x in snap.action_runs.iter().filter(|x| !x.cleared) {
@@ -152,7 +169,7 @@ fn notices(snap: &Snapshot) -> Vec<Notice> {
         if needs || (x.state == "ok" && matches!(x.kind.as_str(), "agent" | "stage")) {
             let (line, body) = action_line(x);
             // A result that the user handled (waits, then ok) is not new.
-            add(format!("{}|{}", x.id, if x.state == "input" { "asks" } else { "end" }), &x.key, &line, body, needs);
+            add(format!("{}|{}", x.id, if x.state == "input" { "asks" } else { "end" }), &x.key, &line, body, if needs { Kind::Needs } else { Kind::Done });
         }
     }
     out
@@ -201,7 +218,12 @@ fn title(sh: &S, count: usize, more: bool) {
 /// because the app cannot know if the user is at the computer.
 fn tell(sh: &S, n: Notice) {
     let cfg = sh.config();
-    if !(if n.needs { cfg.system.notify_needs } else { cfg.system.notify_done }) {
+    let on = match n.kind {
+        Kind::Needs => cfg.system.notify_needs,
+        Kind::Done => cfg.system.notify_done,
+        Kind::Review => cfg.system.notify_review,
+    };
+    if !on {
         return;
     }
     let focused = sh.app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
@@ -329,6 +351,21 @@ mod tests {
         for p in [Phase::Implementing, Phase::Qa, Phase::Passed] {
             assert_eq!(line(&run(p), true), None);
         }
+    }
+
+    #[test]
+    fn a_fix_of_the_merge_request_is_not_a_new_qa_pass() {
+        let mut r = run(Phase::Passed);
+        r.event("done", "Implementation finished");
+        assert!(r.last_fix().is_none());
+        r.event("pass", "QA passed · round 1");
+        assert!(r.last_fix().is_none());
+        r.event("start", "Sent 1 review comment");
+        r.event("done", "The agent answered the review comments");
+        r.event("review", "1 new review comment");
+        assert_eq!(r.last_fix().unwrap().text, "The agent answered the review comments");
+        r.event("qa", "QA started");
+        assert!(r.last_fix().is_none());
     }
 
     #[test]

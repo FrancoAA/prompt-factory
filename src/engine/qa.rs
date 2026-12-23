@@ -331,6 +331,9 @@ async fn finish_pass(sh: &S, key: &str, summary: &str, notes: Vec<String>, by_us
         r.finding_info.clear();
         r.notes = notes.clone();
         r.question.clear();
+        // The user can end a fix of the merge request that failed.
+        r.fixing.clear();
+        r.fix_from = None;
         r.set_phase(Phase::Passed);
         let e = if by_user && r.no_change {
             r.event("pass", "Marked done by you: no code change needed")

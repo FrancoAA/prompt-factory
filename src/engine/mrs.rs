@@ -1,11 +1,11 @@
 //! The merge requests of the runs: open, find, refresh, fix and merge.
 
 use super::dispatch::add_note;
-use super::model::{Agent, Phase};
+use super::model::{Agent, Phase, Run};
 use super::qa::mark_mr_ready;
 use super::state::{FoundMr, S};
 use super::turns::{spawn_turn, str_field};
-use crate::gitlab::MergeRequest;
+use crate::gitlab::{GitLab, MergeRequest};
 use crate::prompts;
 use crate::t3::TurnTarget;
 use anyhow::{Result, anyhow, bail};
@@ -423,10 +423,17 @@ pub(super) fn best_mr(list: &[MergeRequest]) -> Option<MergeRequest> {
     list.iter().find(|m| m.state == "opened").or_else(|| list.iter().find(|m| m.state == "merged")).cloned()
 }
 
-/// Asks the ticket's developer agent to fix its merge request: the failed
-/// pipeline (`pipeline`) or the merge conflicts (`conflicts`). One agent turn;
-/// QA does not run again after it.
-pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
+/// A fix that the developer agent can start now: the merge request as GitLab
+/// has it, and the agent's thread and branch.
+pub(super) struct Fix {
+    pub(super) gl: GitLab,
+    pub(super) mr: MergeRequest,
+    pub(super) branch: String,
+    pub(super) thread_id: String,
+}
+
+/// The checks before each fix of the ticket's merge request.
+pub(super) async fn can_fix(sh: &S, key: &str) -> Result<Fix> {
     let run = sh
         .get_run(key)
         .ok_or_else(|| anyhow!("No agent run for {key}, so no agent can fix it."))?;
@@ -453,6 +460,25 @@ pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
         "" => run.branch.clone(),
         b => b.to_string(),
     };
+    Ok(Fix { gl, mr, branch, thread_id: thread.id })
+}
+
+/// Starts the fix: one agent turn. QA does not run again after it.
+/// `set` changes the run in the same update: it adds the start event.
+pub(super) fn start_fix(sh: &S, key: &str, what: &str, thread_id: String, msg: String, set: impl FnOnce(&mut Run)) {
+    sh.update(key, |r| {
+        r.fixing = what.to_string();
+        r.fix_from = Some(r.phase);
+        r.set_phase(Phase::Implementing);
+        set(r);
+    });
+    spawn_turn(sh.clone(), key.to_string(), Agent::Implement, TurnTarget::Send { thread_id }, msg);
+}
+
+/// Asks the ticket's developer agent to fix its merge request: the failed
+/// pipeline (`pipeline`) or the merge conflicts (`conflicts`).
+pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
+    let Fix { gl, mr, branch, thread_id } = can_fix(sh, key).await?;
     let (msg, text, items) = match what {
         "pipeline" => {
             if mr.pipeline_status != "failed" {
@@ -478,15 +504,11 @@ pub async fn fix_mr(sh: &S, key: &str, what: &str) -> Result<()> {
         }
         _ => bail!("Unknown fix: {what}."),
     };
-    sh.update(key, |r| {
-        r.fixing = what.to_string();
-        r.fix_from = Some(r.phase);
-        r.set_phase(Phase::Implementing);
+    start_fix(sh, key, what, thread_id, msg, |r| {
         let e = r.event("start", text);
         e.detail = mr.web_url.clone();
         e.items = items;
     });
-    spawn_turn(sh.clone(), key.to_string(), Agent::Implement, TurnTarget::Send { thread_id: thread.id }, msg);
     Ok(())
 }
 
