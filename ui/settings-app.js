@@ -59,17 +59,15 @@ async function showAppearance(ctx) {
       ${bad.length ? `<ul class="th-bad">${bad.map((t) => `<li><b>${esc(t.id)}.json</b>: ${esc(t.error)}</li>`).join("")}</ul>` : ""}
       <div class="th-acts">${WEB ? "" : `<button type="button" class="btn outline sm" id="ap-folder">${ic("folder")}Open themes folder</button>`}<button type="button" class="btn ghost-muted sm" id="ap-reload">${ic("rotate")}Read the files again</button></div>
       <p class="help">Add a theme: put a <code>.json</code> file in <code>${esc(list.userDir || "~/.config/handoff/themes")}</code>. T3 Code theme files also work.</p></div>
-    <div class="s-cols"><div class="s-part">
-    <div><h3>Colors</h3>
-      <div class="ap-rows">
+    <div class="ap-rows">
       ${settingRow("Mode", modeNote, seg("mode", [["system", "System"], ["light", "Light"], ["dark", "Dark"]], !a.theme || !twoModes))}
       ${settingRow("Contrast", "The contrast of borders and muted text.", range("contrast", 50, 200, 5, "%"))}
-      </div></div>
+    </div>
     <div><h3>Layout</h3>
       <div class="ap-rows">
       ${settingRow("Compact view", "Smaller text and controls, so more of the board fits.", `<input type="checkbox" class="switch" data-ap="compact" aria-label="Compact view" ${a.compact ? "checked" : ""}>`)}
       ${settingRow("Panel animation", "How long the ticket panel and dialogs take to open. 0 turns it off.", range("panelAnimationMs", 0, 400, 20, " ms"))}
-      </div></div></div>
+      </div></div>
     <div><h3>Text</h3>
       <div class="ap-rows">
       ${settingRow("Interface font", "Everything outside code. Empty: T3 Code's font.", `<input class="input" data-ap="fontSans" value="${esc(a.fontSans)}" placeholder="${esc(fontHint(t3.fontSans, "Inter"))}" spellcheck="false" autocomplete="off" aria-label="Interface font">`)}
@@ -79,7 +77,7 @@ async function showAppearance(ctx) {
       ${settingRow("Font smoothing", "Thinner text. It changes the text on macOS only.", `<input type="checkbox" class="switch" data-ap="fontSmoothing" aria-label="Font smoothing" ${a.fontSmoothing ? "checked" : ""}>`)}
       ${settingRow("Timestamp format", "The time in the timeline and the comments.", `<select class="input" data-ap="timestampFormat" aria-label="Timestamp format">${optionsHtml([["locale", "System default"], ["12-hour", "12-hour"], ["24-hour", "24-hour"]], a.timestampFormat)}</select>`)}
       </div>
-      <div class="th-acts"><button type="button" class="btn ghost-muted sm" id="ap-reset">${ic("rotate")}Reset all to default</button></div></div></div>`;
+      <div class="th-acts"><button type="button" class="btn ghost-muted sm" id="ap-reset">${ic("rotate")}Reset all to default</button></div></div>`;
 
   const redraw = () => {
     const y = main.scrollTop;
@@ -139,7 +137,7 @@ async function showSystem(ctx) {
     const s = st.settings;
     const sw = (id, label, on) => `<input type="checkbox" class="switch" id="${id}" aria-label="${label}" ${on ? "checked" : ""}>`;
     const chosen = actions.some((a) => a.id === s.notifyAction) ? s.notifyAction : "";
-    main.innerHTML = `<div class="s-cols">
+    main.innerHTML = `
       <div><h3>Background</h3><div class="ap-rows">
         ${settingRow(
           "When I close the window",
@@ -159,7 +157,7 @@ async function showSystem(ctx) {
         )}
       </div>
       <div class="th-acts"><button type="button" class="btn outline sm" id="sy-test">${ic("send")}Send a test</button></div>
-      ${err ? errorHtml(err, "Could not do this") : ""}</div></div>`;
+      ${err ? errorHtml(err, "Could not do this") : ""}</div>`;
     const apply = async () => {
       const settings = { ...st.settings, onClose: $("#sy-close", main).value, notifyNeeds: $("#sy-needs", main).checked, notifyDone: $("#sy-done", main).checked, notifyReview: $("#sy-review", main).checked, notifyAction: $("#sy-action", main).value };
       try {
@@ -248,7 +246,7 @@ async function showWeb(ctx) {
         <p class="help gap-top-sm">A new token stops all bots until you give them the new config.</p></div>`;
     }
     if (st.error && (st.enabled || st.mcp)) state = errorHtml(st.error, "The web server did not start");
-    main.innerHTML = `<div class="s-cols">
+    main.innerHTML = `
       <div><h3>Web access</h3><p class="d">Open the board in a browser on another computer or a phone, or let bots add tasks. Prompt Factory must keep running.</p>
         <div class="alert warning">${ic("alert")}<div class="alert-body"><b>The access link gives full control</b>A person with the link can do all that you can do here. The connection is plain HTTP: use it only on a network that you trust, or through a VPN.</div></div></div>
       <div class="stack">
@@ -262,8 +260,8 @@ async function showWeb(ctx) {
           <div class="field"><label for="w-port">Port</label><input class="input mono" id="w-port" type="number" min="1024" max="65535" value="${st.port}"></div>
         </div>
         ${err ? errorHtml(err, "Could not change web access") : ""}
-      </div></div>
-      ${state ? `<div class="s-cols">${state}</div>` : ""}`;
+      </div>
+      ${state}`;
     const apply = async (e) => {
       const port = Number($("#w-port", main).value);
       const boardSel = $("#w-mb", main);
@@ -310,8 +308,8 @@ async function showAbout(ctx) {
   const summary = `Prompt Factory ${info.version} · build ${built ? built.toISOString() : "unknown"} · ${info.profile} · commit ${info.commit || "none"} · Tauri ${info.tauri} · ${info.platform}`;
   main.innerHTML = `
     <div class="about-head"><span class="brand-mark lg" aria-hidden="true"></span><div><h3>Prompt Factory</h3><p class="d">Version ${esc(info.version)} · ${info.profile === "release" ? "Release build" : "Debug build"}</p></div></div>
-    <div class="s-cols"><div class="ap-rows" id="s-updates"></div>
-    <div><dl class="kv about">
+    <div class="ap-rows" id="s-updates"></div>
+    <dl class="kv about">
       <dt>Version</dt><dd class="mono">${esc(info.version)}</dd>
       <dt>Built</dt><dd>${esc(builtText)}</dd>
       <dt>Build type</dt><dd>${info.profile === "release" ? "Release" : "Debug"}</dd>
@@ -321,8 +319,8 @@ async function showAbout(ctx) {
       ${pathRow("Data", info.dataDir, info.dataDir)}
       ${info.cacheDir ? pathRow("Cache", info.cacheDir, info.cacheDir) : ""}
     </dl>
-    <p class="help gap-top">Data holds your settings, the agent runs and the harness lists. Cache holds the Jira attachments you opened.</p>
-    <div class="gap-top"><button class="btn outline sm" id="s-copy-info">${ic("copy")}Copy build information</button></div></div></div>`;
+    <div><button class="btn outline sm" id="s-copy-info">${ic("copy")}Copy build information</button></div>
+    <p class="help">Data holds your settings, the agent runs and the harness lists. Cache holds the Jira attachments you opened.</p>`;
   const updates = () => {
     const u = snap.updates;
     const [title, help] = u.version

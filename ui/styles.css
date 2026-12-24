@@ -296,8 +296,6 @@ select.input option, select.input optgroup { background: var(--surface-overlay);
 .repo-empty { padding: 18px 12px; color: var(--text-muted); text-align: center; font-size: 13px; }
 .set-steps .su { padding-bottom: 12px; }
 .set-steps .step-card { margin-top: 6px; }
-.set-steps .agents { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
-.set-steps .agent { align-content: start; }
 .su-doctor { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
 .su-doctor .su-log { min-height: 0; }
 .alert .alert-acts { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1016,21 +1014,15 @@ body.resizing .drawer { animation: none; }
 .side-h { padding: 14px 10px 6px; font-size: 11px; font-weight: 650; color: var(--sidebar-muted-fg); letter-spacing: 0.06em; text-transform: uppercase; }
 .side .side-board { width: auto; height: 30px; margin: 0 2px 6px; font-size: 13px; flex: none; }
 /* The page: a top bar with the path, the title and the tabs of its parts, then the part.
-   All parts fill the page, from one left edge. */
-.sp-main { --sp-pad: clamp(20px, 2vw, 36px); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.sp-top { height: var(--topbar-height); flex: none; display: flex; align-items: center; gap: 8px; padding: 0 var(--sp-pad); border-bottom: 1px solid var(--toolbar-border); }
+   One column in the centre, 960px wide and up to 1180px in a large window. Lanes and Stages always take 1180px. */
+.sp-main { --sp-w: clamp(960px, 64%, 1180px); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-page[data-page="board"] .sp-main, .settings-page[data-page="stages"] .sp-main { --sp-w: 1180px; }
+.sp-top { height: var(--topbar-height); flex: none; display: flex; align-items: center; gap: 8px; padding: 0 24px; border-bottom: 1px solid var(--toolbar-border); }
 .sp-crumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
 .sp-crumb > * + *::before { content: "/"; margin-right: 8px; opacity: 0.6; font-weight: 400; color: var(--text-muted); }
 .sp-crumb b { color: var(--text); font-weight: 600; }
 .sp-menu { display: none; }
-.sp-head, .settings-page .smain { padding-left: var(--sp-pad); padding-right: var(--sp-pad); }
-/* Sections side by side when each one gets --col, at most --n in a row. Else they stack. */
-.s-cols { --col: 460px; --n: 2; display: grid; grid-template-columns: repeat(auto-fit, minmax(max(min(100%, var(--col)), calc((100% - (var(--n) - 1) * 40px) / var(--n) - 1px)), 1fr)); gap: 40px; row-gap: inherit; align-items: start; }
-.s-cols > * { min-width: 0; }
-.s-cols.three { --col: 480px; --n: 3; }
-.s-cols.text { --col: 600px; }
-.s-cols.cards { gap: 12px; }
-.s-part { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: inherit; }
+.sp-head, .settings-page .smain { padding-left: max(24px, calc((100% - var(--sp-w)) / 2)); padding-right: max(24px, calc((100% - var(--sp-w)) / 2)); }
 .sp-head { flex: none; padding-top: 26px; display: flex; flex-direction: column; align-items: flex-start; }
 .sp-head h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.3; outline: none; }
 .sp-instant { margin: 4px 0 0; color: var(--text-muted); font-size: 12.5px; }
@@ -1040,8 +1032,8 @@ body.resizing .drawer { animation: none; }
 .settings-page.has-bar .smain { padding-bottom: 120px; }
 /* The title and the tabs name the part: its own first heading would say it again. */
 .sp-dup { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* Lanes and actions: as many side by side as there is room for. */
-.settings-page .lanes-ed { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); align-items: start; }
+/* Lanes: two lanes side by side when there is room. */
+.settings-page[data-page="board"] .lanes-ed { grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); align-items: start; }
 /* The save bar: only when there are changes that are not saved. */
 .sp-bar { position: absolute; left: 50%; bottom: 20px; translate: -50% 0; width: min(560px, calc(100% - 32px)); z-index: 2; display: grid; gap: 8px; animation: toast-in 0.18s var(--ease-drawer); }
 .sp-bar .alert { margin: 0; box-shadow: var(--shadow-pop); }
@@ -1112,7 +1104,8 @@ body:has(.settings-page.has-bar) #toasts { bottom: 82px; }
 .stg-add { justify-self: start; }
 .stg-ed { display: grid; gap: 18px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .stg-ed.stg-none { gap: 10px; }
-.seg.stg-ws { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+.stg-ws { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stg-ws button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .stg-ws button { height: auto; min-height: 44px; padding: 7px 10px; text-align: left; white-space: normal; }
 .stg-os, .stg-fs { display: grid; gap: 8px; margin-bottom: 6px; }
 /* Each outcome: name, when, delete; then the lane and the wait switch. */
@@ -1190,7 +1183,7 @@ body:has(.settings-page.has-bar) #toasts { bottom: 82px; }
 .exp-col li b { color: var(--text); font-weight: 500; }
 .exp-acts { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 720px) { .exp-box { grid-template-columns: minmax(0, 1fr); } .nb-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
-.icon-picks { display: flex; flex-wrap: wrap; gap: 4px; }
+.icon-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .icon-pick { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--control-radius); border: 1px solid var(--border); background: none; color: var(--text-muted); cursor: pointer; }
 .icon-pick:hover { color: var(--text); background: var(--accent-surface); }
 .icon-pick.on { color: var(--tile, var(--accent)); background: color-mix(in srgb, var(--tile, var(--accent)) 16%, transparent); border-color: color-mix(in srgb, var(--tile, var(--accent)) 55%, var(--border)); }
@@ -1200,7 +1193,7 @@ body:has(.settings-page.has-bar) #toasts { bottom: 82px; }
 .side button.on svg.i { color: var(--accent); }
 .smain { padding: 20px 24px; display: grid; gap: 28px; align-content: start; overflow: auto; min-height: 0; }
 .smain h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
-.smain p.d { margin: 0 0 12px; color: var(--text-muted); line-height: 1.6; max-width: 110ch; }
+.smain p.d { margin: 0 0 12px; color: var(--text-muted); line-height: 1.6; max-width: 100ch; }
 select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 
 .modal, .menu, .toast { --text-muted: var(--text-muted-overlay); }
@@ -1267,7 +1260,6 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .modal .mf-alert { margin: 0 12px 10px 16px; }
   /* Settings: the list of pages, or one page with Back to the list at its top. */
   .settings-page { grid-template-columns: minmax(0, 1fr); }
-  .sp-main { --sp-pad: 16px; }
   .settings-page.at-menu .sp-main, .settings-page:not(.at-menu) .side { display: none; }
   .settings-page .side { border-right: 0; padding: max(12px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)); }
   .settings-page .side button[data-tab] { height: 46px; border-radius: 0; border-bottom: 1px solid var(--sidebar-border); font-size: 14px; color: var(--sidebar-fg); }
@@ -1276,6 +1268,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
   .sp-top { padding: max(6px, env(safe-area-inset-top)) 8px 0; }
   .sp-menu { display: inline-flex; font-size: 15px; font-weight: 650; color: var(--text); }
   .sp-crumb, .sp-head h1 { display: none; }
+  .sp-head, .settings-page .smain { padding-left: 16px; padding-right: 16px; }
   .sp-head { padding-top: 4px; }
   .settings-page .smain { padding-top: 16px; gap: 24px; }
   .sp-bar { left: 10px; right: 10px; width: auto; translate: none; bottom: max(10px, env(safe-area-inset-bottom)); }
@@ -1398,7 +1391,7 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor: pointer; }
 .ap-group { margin: 14px 0 8px; color: var(--text-muted); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .ap-group:first-child { margin-top: 2px; }
-.th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.th-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .th-card { display: grid; gap: 7px; padding: 6px 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: none; text-align: left; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
 .th-card:hover { border-color: var(--input); }
 .th-card.on { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
@@ -1427,10 +1420,9 @@ input[type="range"].ap-range { width: 180px; accent-color: var(--accent); cursor
 .wt-head h3 { margin: 0; font-size: 14px; }
 .wt-head .btn { margin-left: auto; }
 .wt-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; }
-.wt-list li { display: grid; grid-template-columns: minmax(0, 1fr) 64px 168px 92px; align-items: center; gap: 4px 12px; min-height: 49px; padding: 10px 14px; }
+.wt-list li { display: grid; grid-template-columns: minmax(0, 1fr) 64px 168px 92px; align-items: center; gap: 4px 12px; padding: 10px 14px; }
 .wt-list li + li { border-top: 1px solid var(--border); }
-/* The branch: beside the title when there is room, else under it. */
-.wt-name { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: baseline; gap: 2px 16px; min-width: 0; }
+.wt-name { display: grid; gap: 2px; min-width: 0; }
 .wt-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wt-name b { font-size: 13px; font-weight: 500; }
 .wt-name .mono { color: var(--text-muted); font-size: 12px; }

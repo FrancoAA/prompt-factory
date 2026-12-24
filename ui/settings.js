@@ -93,7 +93,7 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
     linkLabels(spage);
     const page = pageOf(ctx.tab);
     const names = [page.label, ...page.parts.filter(([id]) => id === ctx.tab).map(([, l]) => l)].map((x) => x.toLowerCase());
-    const first = $("#s-main", spage)?.querySelector(":scope > h3:first-child, :scope > :first-child > h3:first-child, :scope > .s-cols:first-child > :first-child > h3:first-child");
+    const first = $("#s-main", spage)?.querySelector(":scope > h3:first-child, :scope > :first-child > h3:first-child");
     for (const h of spage.querySelectorAll("h3.sp-dup")) if (h !== first) h.classList.remove("sp-dup");
     first?.classList.toggle("sp-dup", names.includes(first.textContent.trim().toLowerCase()));
   }).observe(spage, { childList: true, subtree: true });
