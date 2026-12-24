@@ -213,6 +213,7 @@ async function openSettings(tab, { lane = null, addLane = false, action = null, 
     parts.innerHTML = page.parts
       .map(([id, label]) => `<button role="tab" data-part="${id}" aria-selected="${id === name}" class="${id === name ? "on" : ""}">${label}</button>`)
       .join("");
+    parts.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     main.scrollTop = 0;
     // These pages act at once; they have nothing to save.
     $("#s-instant", spage).classList.toggle("hidden", !["setup", "gitlab", "system", "worktrees", "web"].includes(name));

@@ -15,7 +15,7 @@ function showBoardInfo(ctx) {
   main.innerHTML = `
     <div><h3>Board</h3><p class="d">Each board has its own sources, lanes, stages and Autopilot.</p>
       <div class="field"><label for="s-bname">Name</label><input class="input" id="s-bname" value="${esc(ctx.bd.name)}" maxlength="60" style="max-width:320px"></div>
-      <div class="field"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
+      <div class="field gap-top"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
     ${
       cfg.boards.length > 1
         ? `<div><h3>Delete the board</h3><p class="d">The board has ${n} card${n === 1 ? "" : "s"} now. Jira does not change. Its local tasks and agent runs go to ${esc(cfg.boards.find((b) => b !== ctx.bd)?.name || "")}.</p>
