@@ -1,6 +1,6 @@
 //! The QA agent: its start, its result, and the findings that go back.
 
-use super::dispatch::{add_note, ticket_and_comments};
+use super::dispatch::{add_note, ticket_and_comments, ticket_to_decide};
 use super::lanes::ticket_lane;
 use super::model::{Agent, Phase, Run, ThreadRef};
 use super::moves::{after_steps, arrive, lane_starts};
@@ -265,13 +265,13 @@ async fn review_findings(
     blockers: &[prompts::Finding],
 ) -> Option<BTreeMap<usize, (String, String)>> {
     let cfg = sh.config();
-    let ticket = match sh.ticket(key) {
-        Some(t) => t,
-        None => sh.jira().ok()?.issue(key).await.ok()?,
-    };
     let fail = |why: String| {
         sh.event_detail(key, "error", "The finding reviewer failed, so every finding goes back", why);
         None
+    };
+    let (ticket, comments) = match ticket_to_decide(sh, key).await {
+        Ok(x) => x,
+        Err(e) => return fail(e.to_string()),
     };
     let project_id = match sh.t3.no_project_id() {
         Ok(id) => id,
@@ -288,7 +288,7 @@ async fn review_findings(
         Some(t) => TurnTarget::Send { thread_id: t.id },
         None => TurnTarget::scratch(project_id, format!("{key} · check QA findings"), cfg.agents.reviewer.clone()),
     };
-    let msg = prompts::review_message(&ticket, run.round, summary, blockers, &run.finding_info);
+    let msg = prompts::review_message(&ticket, &comments, run.round, summary, blockers, &run.finding_info, &cfg.prompts.review);
     sh.live.lock().unwrap().insert(key.to_string());
     let res = sh.t3.run_turn(&target, &msg, &prompts::review_schema()).await;
     sh.live.lock().unwrap().remove(key);

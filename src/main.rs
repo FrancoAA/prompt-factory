@@ -220,12 +220,16 @@ commands! {
             cur.worktrees = worktrees;
             cur.git.branch_prefix = prompts::clean_prefix(&cur.git.branch_prefix);
             // A template equal to the default is saved as "default".
-            let same = |a: &str, b: &str| a.trim() == b.trim();
-            if same(&cur.prompts.implement, prompts::DEFAULT_IMPLEMENT) {
-                cur.prompts.implement.clear();
-            }
-            if same(&cur.prompts.qa, prompts::DEFAULT_QA) {
-                cur.prompts.qa.clear();
+            let p = &mut cur.prompts;
+            for (own, default) in [
+                (&mut p.implement, prompts::DEFAULT_IMPLEMENT),
+                (&mut p.qa, prompts::DEFAULT_QA),
+                (&mut p.review, prompts::DEFAULT_REVIEW),
+                (&mut p.standin, prompts::DEFAULT_STANDIN),
+            ] {
+                if own.trim() == default.trim() {
+                    own.clear();
+                }
             }
             cur.normalize();
             cur.save().map_err(err)?;
@@ -399,28 +403,49 @@ commands! {
         Ok(PromptDefaults {
             implement: prompts::DEFAULT_IMPLEMENT,
             qa: prompts::DEFAULT_QA,
+            review: prompts::DEFAULT_REVIEW,
+            standin: prompts::DEFAULT_STANDIN,
             placeholders: prompts::PLACEHOLDERS
                 .iter()
-                .map(|p| PlaceholderInfo { name: p.name, help: p.help, qa_only: p.qa_only })
+                .map(|p| PlaceholderInfo { name: p.name, help: p.help, only: p.only })
                 .collect(),
         })
     }
 
-    /// A template with a real ticket in it, and the fixed part after it. The QA
-    /// preview uses example values for the branch and the developer's summary.
+    /// A template with a real ticket in it, and the fixed part after it. Only
+    /// the implementation agent's is complete; the others use example values.
     async fn preview_prompt(&sh, kind: String, template: String, key: String) -> PromptPreview {
-        let (ticket, comments) = engine::ticket_and_comments(&sh, &key).await.map_err(err)?;
+        let (ticket, comments) = engine::ticket_to_decide(&sh, &key).await.map_err(err)?;
         let git = sh.config().git;
         let branch = prompts::branch_name(&git.branch_prefix, &ticket.key, &ticket.summary);
+        let split = |full: String, fixed: &str| PromptPreview {
+            body: full.strip_suffix(fixed).unwrap_or(&full).to_string(),
+            fixed: fixed.trim().to_string(),
+        };
+        let findings = [prompts::Finding {
+            text: "(Example) The empty state does not show when a filter hides all results.".into(),
+            severity: "blocker".into(),
+            requirement: "(Example) Show the empty state when there are no results.".into(),
+            evidence: "(Example) Filter by a label that no item has: the list is blank.".into(),
+            reply: "fixed".into(),
+            ..Default::default()
+        }];
+        if kind == "review" {
+            let again = [prompts::Finding { repeat_of: 1, ..findings[0].clone() }];
+            let full = prompts::review_message(&ticket, &comments, 2, "(Example) One finding is not fixed.", &again, &findings, &template);
+            return Ok(split(full, prompts::REVIEW_REPORT));
+        }
+        if kind == "standin" {
+            let q = prompts::Question {
+                asker: "developer agent",
+                text: "(Example) The list has two empty states. Which one do I use?",
+                worktree: "(the agent's folder)",
+                branch: &branch,
+                summary: "(Example) I found the list and its two empty states.",
+            };
+            return Ok(split(prompts::standin_message(&ticket, &comments, &q, &template), prompts::STANDIN_REPORT));
+        }
         if kind == "qa" {
-            let findings = [prompts::Finding {
-                text: "(Example) The empty state does not show when a filter hides all results.".into(),
-                severity: "blocker".into(),
-                requirement: "(Example) Show the empty state when there are no results.".into(),
-                evidence: "(Example) Filter by a label that no item has: the list is blank.".into(),
-                reply: "fixed".into(),
-                ..Default::default()
-            }];
             let ctx = prompts::QaContext {
                 ticket: &ticket,
                 comments: &comments,
@@ -434,9 +459,7 @@ commands! {
                 own_worktree_from: "",
                 same_thread: false,
             };
-            let full = prompts::qa_prompt(&ctx, &template);
-            let body = full.strip_suffix(prompts::QA_REPORT).unwrap_or(&full).to_string();
-            return Ok(PromptPreview { body, fixed: prompts::QA_REPORT.trim().to_string() });
+            return Ok(split(prompts::qa_prompt(&ctx, &template), prompts::QA_REPORT));
         }
         Ok(PromptPreview {
             body: prompts::implement_brief(&ticket, &comments, &template),
@@ -570,10 +593,10 @@ commands! {
     sync fn action_info(&sh) -> ActionInfo {
         let mut placeholders: Vec<PlaceholderInfo> = prompts::PLACEHOLDERS
             .iter()
-            .filter(|p| !p.qa_only)
-            .map(|p| PlaceholderInfo { name: p.name, help: p.help, qa_only: false })
+            .filter(|p| p.only.is_empty())
+            .map(|p| PlaceholderInfo { name: p.name, help: p.help, only: p.only })
             .collect();
-        placeholders.extend(actions::PLACEHOLDERS.iter().map(|(name, help)| PlaceholderInfo { name, help, qa_only: false }));
+        placeholders.extend(actions::PLACEHOLDERS.iter().map(|(name, help)| PlaceholderInfo { name, help, only: &[] }));
         let secrets = sh
             .config()
             .actions
@@ -804,7 +827,8 @@ async fn open_attachment(app: tauri::AppHandle, sh: State<'_, S>, id: String) ->
 struct PlaceholderInfo {
     name: &'static str,
     help: &'static str,
-    qa_only: bool,
+    /// The templates that have a value for it. Empty: all of them.
+    only: &'static [&'static str],
 }
 
 #[derive(serde::Serialize)]
@@ -812,6 +836,8 @@ struct PlaceholderInfo {
 struct PromptDefaults {
     implement: &'static str,
     qa: &'static str,
+    review: &'static str,
+    standin: &'static str,
     placeholders: Vec<PlaceholderInfo>,
 }
 

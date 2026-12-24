@@ -283,6 +283,8 @@ function showAutopilotPage(main, cfg, b, changed) {
     `<div class="seg ap-seg" role="radiogroup">${opts
       .map(([v, l]) => `<button type="button" role="radio" data-apseg="${key}" data-v="${v}" class="${value === v ? "on" : ""}" aria-checked="${value === v}">${l}</button>`)
       .join("")}</div>`;
+  // Who decides for the user: a link to the prompt with its rules.
+  const promptBtn = (kind) => `<button type="button" class="btn ghost sm" data-goto="prompts" data-prompt="${kind}">${ic("pencil")}Prompt</button>`;
   const laneSel = (key, value, label) =>
     `<select class="input" data-apk="${key}" aria-label="${esc(label)}" style="width:170px">${optionsHtml(
       b.lanes.map((l) => [l.id, esc(l.name)]),
@@ -350,10 +352,16 @@ function showAutopilotPage(main, cfg, b, changed) {
             }`,
             seg("questions", [["wait", "Wait for me"], ["standin", "Stand-in answers"]], ap.questions || "wait")
           )}
+          ${ap.questions === "standin" ? row("Stand-in", `${esc(harnessLabel(cfg.agents.qa) || "The default agent")}, as the QA agent. Its prompt says what it can decide.`, promptBtn("standin"), "sub") : ""}
           ${
             // Only a board with a QA step has QA rounds.
             b.lanes.some((l) => laneHas(l, "startQa"))
-              ? `${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "The card moves there and waits for you." : "The card waits for you."}`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
+              ? `${
+                  b.automation.reviewFindings !== false
+                    ? row("QA finds a problem", "The finding reviewer decides if it goes back to the developer.", promptBtn("review"))
+                    : row("QA finds a problem", "Every blocker goes back to the developer. The finding reviewer is off.", `<button type="button" class="btn ghost sm" data-goto="board">${ic("columns")}Lanes</button>`)
+                }
+          ${row(`QA fails ${rounds} round${rounds === 1 ? "" : "s"}`, `${ap.qaFail === "lane" ? "The card moves there and waits for you." : "The card waits for you."}`, seg("qaFail", [["stop", "Stop and ask me"], ["lane", "Move to a lane"]], ap.qaFail))}
           ${ap.qaFail === "lane" ? row("Lane", b.lanes.some((l) => l.id === ap.qaFailLane) ? "" : "Choose a lane. Make a lane such as Blocked on the Lanes page.", laneSel("qaFailLane", ap.qaFailLane, "Lane for failed QA"), "sub") : ""}`
               : ""
           }
@@ -434,7 +442,10 @@ function showAutopilotPage(main, cfg, b, changed) {
       return draw();
     }
     const go = e.target.closest("[data-goto]");
-    if (go) $(`#s-side [data-tab="${go.dataset.goto}"]`)?.click();
+    if (go) {
+      ui.promptAt = go.dataset.prompt;
+      ui.settingsGo(go.dataset.goto);
+    }
   };
   draw();
 }
