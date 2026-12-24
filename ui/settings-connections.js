@@ -107,7 +107,8 @@ function showAgents(ctx) {
 }
 
 /**
- * Settings → Agents → Prompts: the templates for the implementation and QA agents.
+ * Settings → Agents → Prompts: the templates of the four agents. The finding
+ * reviewer and the stand-in decide for the user, so their rules are here too.
  * An empty value in the config means the default. The fixed workflow rules
  * are not editable; the preview shows them after the template.
  */
@@ -115,12 +116,11 @@ async function showPrompts(ctx) {
   const { cfg, main } = ctx;
   const defs = (ui.promptDefaults ||= await loadInto(ctx, invoke("prompt_defaults")));
   if (!defs || ctx.tab !== "prompts") return;
-  cfg.prompts ||= { implement: "", qa: "" };
   const keys = [...new Set(snap.tickets.map((t) => t.key))];
   const first = ui.drawerKey && keys.includes(ui.drawerKey) ? ui.drawerKey : keys[0];
+  const placeholders = (kind) => defs.placeholders.filter((v) => !v.only.length || v.only.includes(kind));
   const section = (kind, title, text) => {
-    const vars = defs.placeholders
-      .filter((v) => kind === "qa" || !v.qaOnly)
+    const vars = placeholders(kind)
       .map((v) => `<button type="button" class="var-chip" data-var="${v.name}" title="${esc(v.help)}">{{${v.name}}}</button>`)
       .join("");
     return `<div class="tpl" data-kind="${kind}">
@@ -130,7 +130,7 @@ async function showPrompts(ctx) {
       <div class="tpl-vars" role="group" aria-label="Insert a placeholder"><span class="tpl-vars-l">Insert</span>${vars}</div>
       <textarea class="input mono tpl-text" rows="13" spellcheck="false" aria-label="${title} template"></textarea>
       <div class="tpl-warn hidden" role="status"></div>
-      <div class="tpl-foot"><span class="help">Prompt Factory adds the ${kind === "qa" ? "report rules" : "branch, commit and report rules"} after the template.</span><span class="spacer"></span>
+      <div class="tpl-foot"><span class="help">Prompt Factory adds the ${kind === "implement" ? "branch, commit and report rules" : "report rules"} after the template.</span><span class="spacer"></span>
         <button type="button" class="btn outline xs" data-tpl-preview ${first ? "" : 'disabled title="No tickets to preview with"'}>${ic("eye")}Preview</button></div>
       <div class="tpl-preview hidden" aria-live="polite"></div>
     </div>`;
@@ -141,19 +141,27 @@ async function showPrompts(ctx) {
         keys.map((k) => `<option ${k === first ? "selected" : ""}>${esc(k)}</option>`).join("") || "<option>No tickets</option>"
       }</select></div></div>
     ${section("implement", "Implementation agent", "Its first message. You can change it for one ticket in the start dialog.")}
-    ${section("qa", "QA agent", "Its message. The preview uses example values.")}`;
+    ${section("qa", "QA agent", "Its message. The preview uses example values.")}
+    ${section("review", "Finding reviewer", "It decides which QA findings go back to the developer. Each board turns it on or off in Settings → Lanes.")}
+    ${section("standin", "Stand-in", "It answers the agents' questions for you when a board's Autopilot has <b>Stand-in answers</b>. It uses the QA agent's model.")}`;
 
   const timers = {};
+  // What the agent cannot work without: Prompt Factory adds it when the template leaves it out.
+  const needs = {
+    implement: [],
+    qa: [["implementation", "Prompt Factory adds where the change is at the end."], ["previous_findings", "from round 2, Prompt Factory adds the last findings at the end."]],
+    review: [["findings", "Prompt Factory adds the findings at the end."], ["previous_findings", "from round 2, Prompt Factory adds the developer's replies at the end."]],
+    standin: [["question", "Prompt Factory adds the question at the end."], ["work", "Prompt Factory adds the agent's work at the end."]],
+  };
   const warnings = (kind, text) => {
     if (!text.trim()) return ["Empty: Prompt Factory uses the default."];
     const used = [...text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]);
-    const known = new Set(defs.placeholders.filter((v) => kind === "qa" || !v.qaOnly).map((v) => v.name));
+    const known = new Set(placeholders(kind).map((v) => v.name));
     const unknown = [...new Set(used.filter((n) => !known.has(n)))];
     const out = [];
     if (unknown.length) out.push(`Unknown: ${unknown.map((n) => `{{${n}}}`).join(", ")}. Prompt Factory leaves ${unknown.length === 1 ? "it" : "them"} as text.`);
     if (!used.includes("ticket") && !used.includes("description")) out.push("No {{ticket}} or {{description}}: Prompt Factory adds the ticket at the end.");
-    if (kind === "qa" && !used.includes("implementation")) out.push("No {{implementation}}: Prompt Factory adds where the change is at the end.");
-    if (kind === "qa" && !used.includes("previous_findings")) out.push("No {{previous_findings}}: from round 2, Prompt Factory adds the last findings at the end.");
+    for (const [name, then] of needs[kind]) if (!used.includes(name)) out.push(`No {{${name}}}: ${then}`);
     return out;
   };
   const preview = async (sec) => {
@@ -207,4 +215,7 @@ async function showPrompts(ctx) {
       if (!$(".tpl-preview", sec).classList.contains("hidden")) preview(sec);
     })
   );
+  // From the Autopilot page: the prompt of the agent that decides.
+  if (ui.promptAt) $(`.tpl[data-kind="${ui.promptAt}"]`, main)?.scrollIntoView();
+  ui.promptAt = null;
 }

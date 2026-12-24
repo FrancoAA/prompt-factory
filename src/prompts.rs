@@ -351,31 +351,80 @@ You are the QA reviewer for a ticket. Another agent implemented it.
 5. There are no bugs, regressions or uncommitted changes.
 ";
 
-/// A placeholder that a template can use. `qa_only`: only the QA template has a value for it.
+/// Default template for the finding reviewer: a cheap check of each QA blocker
+/// against the ticket before it goes back to the developer.
+pub const DEFAULT_REVIEW: &str = "\
+You review the findings of a QA agent before they go back to the developer. You do not have the code: judge from the ticket and the evidence only. Each round of fixes costs a lot, so send back only what the ticket needs.
+
+{{ticket}}
+
+## QA round {{round}}
+{{qa_summary}}
+
+{{previous_findings}}
+
+## Findings to decide
+{{findings}}
+
+## How to decide
+- send: the ticket needs it (a requirement is not met, the change broke something, or the tests fail), and the evidence supports it.
+- note: it is true, but the ticket does not need it (an edge case outside the ticket, polish, a problem that was there before, work that needs something outside the repository).
+- drop: the evidence does not support it, it asks for something that is not possible, or the developer gave a valid reason before and QA brings no new evidence.
+- When you are not sure, choose send.
+- Do not use tools.
+";
+
+/// Default template for the stand-in: it answers an agent's question for the
+/// user, only when it is sure.
+pub const DEFAULT_STANDIN: &str = "\
+An agent works on a ticket and asked the user a question. You answer for the user, but only when you are sure. The user reads your answer later.
+
+{{ticket}}
+
+{{work}}
+
+## The question of the {{asker}}
+{{question}}
+
+## When to answer
+- Answer when the ticket, the code or a clear convention of the repository gives the answer. Say where you found it.
+- Leave it to the user when the answer is a product or business decision that the ticket does not make.
+- Leave it to the user when the answer adds work outside the ticket, or removes or changes data, accounts, secrets or a deployment.
+- Leave it to the user when the agent asks for an approval.
+- When two answers are possible and the ticket does not choose, leave it to the user.
+";
+
+/// A placeholder that a template can use. `only`: the templates that have a
+/// value for it (`qa`, `review`, `standin`). Empty: all of them.
 pub struct Placeholder {
     pub name: &'static str,
     pub help: &'static str,
-    pub qa_only: bool,
+    pub only: &'static [&'static str],
 }
 
 pub const PLACEHOLDERS: &[Placeholder] = &[
-    Placeholder { name: "ticket", help: "The whole ticket: key, title, link, type, priority, project, description and the 5 newest comments.", qa_only: false },
-    Placeholder { name: "key", help: "The ticket key, for example PAY-123.", qa_only: false },
-    Placeholder { name: "summary", help: "The ticket title.", qa_only: false },
-    Placeholder { name: "url", help: "The link to the ticket in Jira.", qa_only: false },
-    Placeholder { name: "type", help: "The issue type, for example Bug.", qa_only: false },
-    Placeholder { name: "priority", help: "The priority.", qa_only: false },
-    Placeholder { name: "project", help: "The Jira project name.", qa_only: false },
-    Placeholder { name: "labels", help: "The labels, separated by commas.", qa_only: false },
-    Placeholder { name: "components", help: "The components, separated by commas.", qa_only: false },
-    Placeholder { name: "description", help: "The description only.", qa_only: false },
-    Placeholder { name: "comments", help: "The 5 newest comments, one per line.", qa_only: false },
-    Placeholder { name: "implementation", help: "Where the change is and how to see it: branch, base, worktree commands and the developer's summary.", qa_only: true },
-    Placeholder { name: "previous_findings", help: "From round 2: the findings of the last QA round. Empty in round 1.", qa_only: true },
-    Placeholder { name: "round", help: "The QA round number.", qa_only: true },
-    Placeholder { name: "branch", help: "The branch with the developer's commits.", qa_only: true },
-    Placeholder { name: "base_branch", help: "The branch the work started from.", qa_only: true },
-    Placeholder { name: "developer_summary", help: "The developer agent's summary of its work.", qa_only: true },
+    Placeholder { name: "ticket", help: "The whole ticket: key, title, link, type, priority, project, description and the 5 newest comments.", only: &[] },
+    Placeholder { name: "key", help: "The ticket key, for example PAY-123.", only: &[] },
+    Placeholder { name: "summary", help: "The ticket title.", only: &[] },
+    Placeholder { name: "url", help: "The link to the ticket in Jira.", only: &[] },
+    Placeholder { name: "type", help: "The issue type, for example Bug.", only: &[] },
+    Placeholder { name: "priority", help: "The priority.", only: &[] },
+    Placeholder { name: "project", help: "The Jira project name.", only: &[] },
+    Placeholder { name: "labels", help: "The labels, separated by commas.", only: &[] },
+    Placeholder { name: "components", help: "The components, separated by commas.", only: &[] },
+    Placeholder { name: "description", help: "The description only.", only: &[] },
+    Placeholder { name: "comments", help: "The 5 newest comments, one per line.", only: &[] },
+    Placeholder { name: "implementation", help: "Where the change is and how to see it: branch, base, worktree commands and the developer's summary.", only: &["qa"] },
+    Placeholder { name: "previous_findings", help: "From round 2: the findings of the last QA round, with the developer's replies. Empty in round 1.", only: &["qa", "review"] },
+    Placeholder { name: "round", help: "The QA round number.", only: &["qa", "review"] },
+    Placeholder { name: "branch", help: "The branch with the developer's commits.", only: &["qa", "standin"] },
+    Placeholder { name: "base_branch", help: "The branch the work started from.", only: &["qa"] },
+    Placeholder { name: "developer_summary", help: "The developer agent's summary of its work.", only: &["qa", "standin"] },
+    Placeholder { name: "findings", help: "The findings to decide, with their numbers, the ticket requirement and the evidence.", only: &["review"] },
+    Placeholder { name: "qa_summary", help: "The QA agent's summary of the round.", only: &["review"] },
+    Placeholder { name: "question", help: "The agent's question.", only: &["standin"] },
+    Placeholder { name: "asker", help: "Who asks: developer agent or QA agent.", only: &["standin"] },
+    Placeholder { name: "work", help: "The developer's summary, and the folder and branch of its code. Empty when there is no work yet.", only: &["standin"] },
 ];
 
 /// True when the template uses `{{name}}` (spaces inside the braces are allowed).
@@ -435,6 +484,21 @@ fn pick(template: &str, default: &'static str) -> String {
     if template.trim().is_empty() { default.to_string() } else { template.to_string() }
 }
 
+/// Adds the parts that an agent cannot work without and that its template
+/// leaves out: the placeholders that give the part, its heading, its text.
+fn add_missing(s: &mut String, tpl: &str, parts: &[(&[&str], &str, &str)]) {
+    for (names, heading, text) in parts {
+        if !text.is_empty() && !names.iter().any(|n| uses(tpl, n)) {
+            s.push('\n');
+            s.push_str(heading);
+            s.push_str(text);
+        }
+    }
+}
+
+/// The placeholders that give the ticket.
+const TICKET: &[&str] = &["ticket", "description"];
+
 pub(crate) fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str, String)> {
     let comment_lines = comments
         .iter()
@@ -465,10 +529,7 @@ pub(crate) fn ticket_vars(t: &Ticket, comments: &[Comment]) -> Vec<(&'static str
 pub fn implement_brief(t: &Ticket, comments: &[Comment], template: &str) -> String {
     let tpl = pick(template, DEFAULT_IMPLEMENT);
     let mut s = render(&tpl, &ticket_vars(t, comments));
-    if !uses(&tpl, "ticket") && !uses(&tpl, "description") {
-        s.push('\n');
-        s.push_str(&ticket_block(t, comments));
-    }
+    add_missing(&mut s, &tpl, &[(TICKET, "", &ticket_block(t, comments))]);
     s
 }
 
@@ -642,18 +703,12 @@ pub fn qa_prompt(c: &QaContext, template: &str) -> String {
         ("developer_summary", c.impl_summary.trim().to_string()),
     ]);
     let mut s = render(&tpl, &vars);
-    if !uses(&tpl, "ticket") && !uses(&tpl, "description") {
-        s.push('\n');
-        s.push_str(&ticket_block(c.ticket, c.comments));
-    }
-    if !uses(&tpl, "implementation") {
-        s.push_str("\n## The implementation\n");
-        s.push_str(&implementation);
-    }
-    if !previous.is_empty() && !uses(&tpl, "previous_findings") {
-        s.push('\n');
-        s.push_str(&previous);
-    }
+    let parts: &[(&[&str], &str, &str)] = &[
+        (TICKET, "", &ticket_block(c.ticket, c.comments)),
+        (&["implementation"], "## The implementation\n", &implementation),
+        (&["previous_findings"], "", &previous),
+    ];
+    add_missing(&mut s, &tpl, parts);
     s.push_str(QA_REPORT);
     s
 }
@@ -763,75 +818,104 @@ Report `done` with one reply for each comment in `replies`, or `needs_input` wit
     s
 }
 
-/// The message for the finding reviewer: a cheap check of each QA blocker
-/// against the ticket before it goes back to the developer.
-pub fn review_message(t: &Ticket, round: u32, qa_summary: &str, findings: &[Finding], previous: &[Finding]) -> String {
-    let mut s = String::from(
-        "You review the findings of a QA agent before they go back to the developer. \
-You do not have the code: judge from the ticket and the evidence only. \
-Each round of fixes costs a lot, so send back only what the ticket needs.\n\n",
-    );
-    s.push_str(&ticket_block(t, &[]));
-    s.push_str(&format!("\n## QA round {round}\n"));
-    if !qa_summary.trim().is_empty() {
-        s.push_str(&format!("QA summary: {}\n", qa_summary.trim()));
-    }
-    if previous.iter().any(|f| !f.reply.is_empty()) {
-        s.push_str("\nThe last round's findings and the developer's replies:\n");
-        s.push_str(&numbered(previous, true));
-    }
-    s.push_str("\n## Findings to decide\n");
+/// What the finding reviewer's decisions do. The app adds it after the template.
+pub const REVIEW_REPORT: &str = "\n## Report\n\
+Give one decision for each finding, with its number and a reason:\n\
+- `send`: the developer gets it and fixes it.\n\
+- `note`: the user sees it; the developer does not get it.\n\
+- `drop`: it is not a problem. The user sees your reason.\n\n\
+When no finding has `send`, QA passes. Answer only with the decisions.\n";
+
+/// The message for the finding reviewer: the template, then the fixed report
+/// rules. The ticket and the findings go at the end when the template leaves
+/// them out.
+pub fn review_message(t: &Ticket, comments: &[Comment], round: u32, qa_summary: &str, findings: &[Finding], previous: &[Finding], template: &str) -> String {
+    let tpl = pick(template, DEFAULT_REVIEW);
+    let mut list = String::new();
     for (i, f) in findings.iter().enumerate() {
-        s.push_str(&numbered(std::slice::from_ref(f), false).replacen("1.", &format!("{}.", i + 1), 1));
+        list.push_str(&numbered(std::slice::from_ref(f), false).replacen("1.", &format!("{}.", i + 1), 1));
         if round > 1 {
-            s.push_str(&match f.repeat_of {
+            list.push_str(&match f.repeat_of {
                 0 => "   New in this round.\n".to_string(),
                 n => format!("   Repeats finding {n} of the last round.\n"),
             });
         }
     }
-    s.push_str(
-        "\nFor each finding, decide:\n\
-- send: the ticket needs it (a requirement is not met, the change broke something, or the tests fail), and the evidence supports it.\n\
-- note: it is true, but the ticket does not need it (an edge case outside the ticket, polish, a problem that was there before, work that needs something outside the repository). The user sees it; the developer does not get it.\n\
-- drop: the evidence does not support it, it asks for something that is not possible, or the developer gave a valid reason before and QA brings no new evidence.\n\
-When you are not sure, choose send. Do not use tools. Answer only with the decisions.\n",
-    );
+    let replies = if previous.iter().any(|f| !f.reply.is_empty()) {
+        format!("The last round's findings and the developer's replies:\n{}", numbered(previous, true))
+    } else {
+        String::new()
+    };
+    let mut vars = ticket_vars(t, comments);
+    vars.extend([
+        ("round", round.to_string()),
+        ("qa_summary", qa_summary.trim().to_string()),
+        ("previous_findings", replies.clone()),
+        ("findings", list.clone()),
+    ]);
+    let mut s = render(&tpl, &vars);
+    let parts: &[(&[&str], &str, &str)] =
+        &[(TICKET, "", &ticket_block(t, comments)), (&["previous_findings"], "", &replies), (&["findings"], "## Findings to decide\n", &list)];
+    add_missing(&mut s, &tpl, parts);
+    s.push_str(REVIEW_REPORT);
     s
 }
 
-/// What the stand-in agent knows: the ticket, the question, and where the
-/// work is. It answers only when it is sure.
-pub fn standin_message(t: &Ticket, asker: &str, question: &str, worktree: &str, branch: &str, summary: &str) -> String {
-    let mut s = String::from(
-        "An agent works on a ticket and asked the user a question. You answer for the user, but only when you are sure. \
-The user reads your answer later.\n\n",
-    );
-    s.push_str(&ticket_block(t, &[]));
-    if !summary.trim().is_empty() {
-        s.push_str(&format!("\n## The work so far\n{}\n", summary.trim()));
+/// A question that an agent asked, and where its work is.
+pub struct Question<'a> {
+    /// "developer agent" or "QA agent"
+    pub asker: &'a str,
+    pub text: &'a str,
+    /// The developer agent's checkout, branch and summary. Empty when unknown.
+    pub worktree: &'a str,
+    pub branch: &'a str,
+    pub summary: &'a str,
+}
+
+/// What the stand-in's answer does. The app adds it after the template.
+pub const STANDIN_REPORT: &str = "\n## Report\n\
+- `sure` = true: the agent gets your `answer` at once and continues with it. Say in `reason` why.\n\
+- `sure` = false: the question waits for the user. Say in `reason` why.\n\n\
+Never invent facts. Do not change, create or delete a file, and do not run git commands that change the agent's checkout.\n";
+
+/// The message for the stand-in: the template, then the fixed report rules.
+/// The ticket, the work and the question go at the end when the template
+/// leaves them out.
+pub fn standin_message(t: &Ticket, comments: &[Comment], q: &Question, template: &str) -> String {
+    let tpl = pick(template, DEFAULT_STANDIN);
+    let (summary, worktree, branch, question) = (q.summary.trim(), q.worktree.trim(), q.branch.trim(), q.text.trim());
+    let mut work = String::new();
+    if !summary.is_empty() {
+        work.push_str(&format!("## The work so far\n{summary}\n"));
     }
-    if !worktree.trim().is_empty() {
-        s.push_str(&format!(
-            "\n## The code\nThe agent's checkout is {} (branch {}). Read the files there to check facts. Do not change, create or delete a file, and do not run git commands that change the checkout.\n",
-            worktree.trim(),
-            if branch.trim().is_empty() { "unknown" } else { branch.trim() }
-        ));
+    if !worktree.is_empty() {
+        if !work.is_empty() {
+            work.push('\n');
+        }
+        let branch = if branch.is_empty() { "unknown" } else { branch };
+        work.push_str(&format!("## The code\nThe agent's checkout is {worktree} (branch {branch}). Read the files there to check facts.\n"));
     }
-    s.push_str(&format!("\n## The question of the {asker}\n{}\n", question.trim()));
-    s.push_str(
-        "\nRules:\n\
-- sure = true only when the ticket, the code or a clear convention of the repository gives the answer. Give it in a few sentences, with where you found it.\n\
-- sure = false when the answer is a product or business decision that the ticket does not make, when it adds work outside the ticket, when it removes or changes data, accounts, secrets or a deployment, or when the agent asks for an approval. Then the question waits for the user; give in `reason` why you are not sure.\n\
-- Never invent facts. When two answers are possible and the ticket does not choose, you are not sure.\n",
-    );
+    let mut vars = ticket_vars(t, comments);
+    vars.extend([
+        ("work", work.clone()),
+        ("asker", q.asker.to_string()),
+        ("question", question.to_string()),
+        ("branch", branch.to_string()),
+        ("developer_summary", summary.to_string()),
+    ]);
+    let mut s = render(&tpl, &vars);
+    let heading = format!("## The question of the {}\n", q.asker);
+    let parts: &[(&[&str], &str, &str)] =
+        &[(TICKET, "", &ticket_block(t, comments)), (&["work"], "", &work), (&["question"], &heading, &format!("{question}\n"))];
+    add_missing(&mut s, &tpl, parts);
+    s.push_str(STANDIN_REPORT);
     s
 }
 
 pub fn standin_schema() -> Value {
     object(&[
-        ("sure", json!({ "type": "boolean", "description": "True only when the ticket or the code gives the answer." })),
-        ("answer", text("The answer for the agent, in 1 to 4 sentences, with where you found it. Empty when not sure.")),
+        ("sure", json!({ "type": "boolean", "description": "True: your answer goes to the agent. False: the question waits for the user." })),
+        ("answer", text("The answer for the agent, in 1 to 4 sentences. Empty when not sure.")),
         ("reason", text("One sentence: why you are sure, or why the user must decide.")),
     ])
 }
@@ -1113,6 +1197,62 @@ mod tests {
         // The QA thread of the last round: it updates its worktree first.
         let same = qa_prompt(&QaContext { same_thread: true, ..ctx }, "");
         assert!(same.contains("`git reset --hard handoff/pay-7`") && !same.contains("Your worktree is a new branch"));
+    }
+
+    #[test]
+    fn review_template_keeps_what_the_reviewer_needs() {
+        let t = ticket();
+        let last = vec![Finding { text: "No test.".into(), reply: "won't fix: there is one".into(), ..Default::default() }];
+        let now = vec![
+            Finding { text: "No test.".into(), repeat_of: 1, ..Default::default() },
+            Finding { text: "It crashes.".into(), evidence: "Run it.".into(), ..Default::default() },
+        ];
+        let d = review_message(&t, &[], 2, "Two problems.", &now, &last, "");
+        assert!(d.contains("Jira ticket: PAY-7") && d.contains("## QA round 2\nTwo problems."));
+        assert!(d.contains("1. No test.\n   Repeats finding 1 of the last round.\n2. It crashes.\n   Evidence: Run it.\n   New in this round."));
+        assert!(d.contains("Developer: won't fix: there is one") && d.contains("choose send"));
+        assert!(d.ends_with(REVIEW_REPORT) && !d.contains("{{") && !d.contains("\n\n\n"));
+        // Your own rules replace the default ones; the ticket, the replies and the findings stay.
+        let c = review_message(&t, &[], 2, "", &now, &last, "Send only crashes.");
+        assert!(c.starts_with("Send only crashes.\n\nJira ticket: PAY-7") && !c.contains("choose send"));
+        assert!(c.contains("there is one") && c.contains("## Findings to decide\n1. No test.") && c.ends_with(REVIEW_REPORT));
+    }
+
+    #[test]
+    fn standin_template_keeps_what_the_standin_needs() {
+        let t = ticket();
+        let q = Question { asker: "developer agent", text: "Which queue?", worktree: "/w/pay-7", branch: "b/pay-7", summary: "Found two queues." };
+        let d = standin_message(&t, &[], &q, "");
+        assert!(d.contains("## The work so far\nFound two queues.\n\n## The code\nThe agent's checkout is /w/pay-7 (branch b/pay-7)."));
+        assert!(d.contains("## The question of the developer agent\nWhich queue?") && d.contains("leave it to the user"));
+        assert!(d.ends_with(STANDIN_REPORT) && !d.contains("{{") && !d.contains("\n\n\n"));
+        let c = standin_message(&t, &[], &q, "Always take the option that the agent recommends.");
+        assert!(c.starts_with("Always take the option") && !c.contains("leave it to the user"));
+        assert!(c.contains("Jira ticket: PAY-7") && c.contains("/w/pay-7") && c.contains("## The question of the developer agent\nWhich queue?"));
+        // The rules that protect the agent's checkout are not in the template.
+        assert!(c.contains("Do not change, create or delete a file"));
+        // No work yet: no empty heading.
+        let none = standin_message(&t, &[], &Question { worktree: "", branch: "", summary: "", ..q }, "");
+        assert!(!none.contains("## The code") && !none.contains("## The work") && !none.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn each_placeholder_has_a_value_where_it_is_offered() {
+        let t = ticket();
+        for p in PLACEHOLDERS {
+            let tpl = format!("{{{{{}}}}}", p.name);
+            let on = |kind: &str| p.only.is_empty() || p.only.contains(&kind);
+            if on("review") {
+                assert!(!review_message(&t, &[], 1, "", &[], &[], &tpl).contains(&tpl), "{} in review", p.name);
+            }
+            if on("standin") {
+                let q = Question { asker: "QA agent", text: "?", worktree: "", branch: "", summary: "" };
+                assert!(!standin_message(&t, &[], &q, &tpl).contains(&tpl), "{} in standin", p.name);
+            }
+            if p.only.is_empty() {
+                assert!(!implement_brief(&t, &[], &tpl).contains(&tpl), "{} in implement", p.name);
+            }
+        }
     }
 
     #[test]

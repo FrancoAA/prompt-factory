@@ -1261,6 +1261,10 @@ impl TaskSettings {
 pub struct PromptTemplates {
     pub implement: String,
     pub qa: String,
+    /// The finding reviewer: what goes back to the developer.
+    pub review: String,
+    /// Autopilot's stand-in: which questions it answers for the user.
+    pub standin: String,
 }
 
 impl Default for Config {

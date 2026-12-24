@@ -76,6 +76,15 @@ pub async fn ticket_and_comments(sh: &S, key: &str) -> Result<(Ticket, Vec<crate
     Ok((ticket, comments))
 }
 
+/// The same for an agent that decides for the user: when Jira does not
+/// answer, the ticket on the board is enough.
+pub async fn ticket_to_decide(sh: &S, key: &str) -> Result<(Ticket, Vec<crate::jira::Comment>)> {
+    match ticket_and_comments(sh, key).await {
+        Err(e) => sh.ticket(key).map(|t| (t, vec![])).ok_or(e),
+        found => found,
+    }
+}
+
 /// Adds a comment to the ticket: in Jira, or on the local task.
 pub async fn add_note(sh: &S, key: &str, text: &str) -> Result<()> {
     if sh.is_local(key) {

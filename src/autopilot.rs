@@ -869,15 +869,9 @@ async fn standin(sh: &S, key: &str) {
         sh.event_detail(key, "error", "The stand-in could not answer, so the question waits for you", why.clone());
         log("error", key, format!("The stand-in could not answer {key}"), why);
     };
-    let ticket = match sh.ticket(key) {
-        Some(t) => t,
-        None => match sh.jira() {
-            Ok(j) => match j.issue(key).await {
-                Ok(t) => t,
-                Err(e) => return fail(e.to_string()),
-            },
-            Err(e) => return fail(e.to_string()),
-        },
+    let (ticket, comments) = match engine::ticket_to_decide(sh, key).await {
+        Ok(x) => x,
+        Err(e) => return fail(e.to_string()),
     };
     let project_id = match sh.t3.no_project_id() {
         Ok(id) => id,
@@ -885,9 +879,9 @@ async fn standin(sh: &S, key: &str) {
     };
     let asker = if r.waiting_on == engine::Agent::Qa { "QA agent" } else { "developer agent" };
     let thread = r.impl_thread.clone().unwrap_or_default();
-    let worktree = thread.worktree_path.clone();
     let branch = r.work_branch();
-    let msg = crate::prompts::standin_message(&ticket, asker, &question, &worktree, &branch, &r.impl_summary);
+    let q = crate::prompts::Question { asker, text: &question, worktree: &thread.worktree_path, branch: &branch, summary: &r.impl_summary };
+    let msg = crate::prompts::standin_message(&ticket, &comments, &q, &cfg.prompts.standin);
     let target = crate::t3::TurnTarget::scratch(project_id, format!("{key} · stand-in answer"), cfg.agents.qa.clone());
     let label = sh.t3.harness_label(&cfg.agents.qa);
     sh.event(key, "autopilot", format!("A stand-in reads the question · {label}"));
