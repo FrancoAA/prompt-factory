@@ -151,12 +151,12 @@ async function showStages(ctx) {
         }</div>
       <div class="field"><div class="field-h"><label for="stg-prompt">Prompt</label>${insertMenu()}</div>
         <textarea class="input mono" id="stg-prompt" data-sf="prompt" rows="7" spellcheck="false" placeholder="For example: Review the change for {{key}} against the ticket. Report only real problems, each with its file and line.">${esc(st.prompt)}</textarea></div>
-      <div class="field"><label>Outcomes</label><p class="help">The agent chooses one.</p>
+      <div class="s-cols"><div class="field"><label>Outcomes</label><p class="help">The agent chooses one.</p>
         <div class="stg-os">${st.outcomes.map(outcomeRow).join("")}</div>
         <div><button type="button" class="btn ghost xs" data-o-add>${ic("plus")}Add an outcome</button></div></div>
       <div class="field"><label>Result fields</label><p class="help">What the agent gives back. Later stages get them.</p>
         <div class="stg-fs">${st.fields.map((f, i) => fieldRow(f, String(i))).join("")}</div>
-        <div><button type="button" class="btn ghost xs" data-f-add="">${ic("plus")}Add a field</button></div></div>
+        <div><button type="button" class="btn ghost xs" data-f-add="">${ic("plus")}Add a field</button></div></div></div>
       ${effectsField(st)}
       <div class="stg-foot"><p class="help">${
         used.length ? `Starts when a card enters ${used.map((n) => `<b>${esc(n)}</b>`).join(", ")}.` : "No lane starts it yet. Add it to a lane in Settings → Lanes, or run it from the ticket panel."

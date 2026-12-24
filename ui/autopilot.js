@@ -315,7 +315,7 @@ function showAutopilotPage(main, cfg, b, changed) {
           changes.length ? `${presetName}, with ${changes.length === 1 ? "1 change" : `${changes.length} changes`}: Autopilot ${changes.join(", ")}.` : `${presetName}, as the preset sets it.`
         }</div>
       </div>
-      <div class="ap-sec"><h3>Pick up tickets</h3>
+      <div class="s-cols"><div class="ap-sec"><h3>Pick up tickets</h3>
         <div class="ap-rows">
           ${row("Start tickets without me", "When an agent slot is free, Autopilot starts the next ticket, with no start dialog.", sw("pickUp", ap.pickUp, "Start tickets without me"))}
           ${
@@ -399,7 +399,7 @@ function showAutopilotPage(main, cfg, b, changed) {
             }${sw("hours.on", ap.hours.on, "Working hours")}</div>`
           )}
         </div>
-      </div>`;
+      </div></div>`;
   };
 
   const set = (key, v) => {

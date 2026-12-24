@@ -12,16 +12,16 @@ function showBoardInfo(ctx) {
   const icons = BOARD_ICONS.map(
     (k) => `<button type="button" class="icon-pick ${ctx.bd.icon === k ? "on" : ""}" data-icon-pick="${k}" aria-pressed="${ctx.bd.icon === k}" aria-label="${k}" style="--tile:${tileColor(ctx.bd.id)}">${ic(k)}</button>`
   ).join("");
-  main.innerHTML = `
+  main.innerHTML = `<div class="s-cols">
     <div><h3>Board</h3><p class="d">Each board has its own sources, lanes, stages and Autopilot.</p>
       <div class="field"><label for="s-bname">Name</label><input class="input" id="s-bname" value="${esc(ctx.bd.name)}" maxlength="60" style="max-width:320px"></div>
-      <div class="field"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
+      <div class="field gap-top"><label>Icon</label><div class="icon-picks" role="group" aria-label="Icon">${icons}</div></div></div>
     ${
       cfg.boards.length > 1
         ? `<div><h3>Delete the board</h3><p class="d">The board has ${n} card${n === 1 ? "" : "s"} now. Jira does not change. Its local tasks and agent runs go to ${esc(cfg.boards.find((b) => b !== ctx.bd)?.name || "")}.</p>
       <button type="button" class="btn danger-outline sm" id="s-bdel">${ic("trash")}Delete ${esc(ctx.bd.name)}</button></div>`
         : ""
-    }`;
+    }</div>`;
   main.oninput = (e) => {
     if (e.target.id === "s-bname") {
       ctx.bd.name = e.target.value;
@@ -97,6 +97,7 @@ function showSources(ctx) {
   };
   main.innerHTML = `
     <div><h3>Sources</h3><p class="d">Where the cards of this board come from. They load again every minute.</p></div>
+    <div class="s-cols cards">
     ${
       snap.gitlab
         ? `<div class="src-row">
@@ -129,7 +130,7 @@ function showSources(ctx) {
       <div class="src-adds">
         <button type="button" class="btn outline sm" data-src-add="gitlab">${ic("gitMerge")}Automatic merge requests</button>
       </div>
-      <p class="help">It adds a card for each merge request that it finds. With "Run the steps", a stage of the lane can review each one.</p></div>`;
+      <p class="help">It adds a card for each merge request that it finds. With "Run the steps", a stage of the lane can review each one.</p></div></div>`;
   const list = (v) => v.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
   main.oninput = main.onchange = (e) => {
     if (e.target.id === "s-jmoves") {
