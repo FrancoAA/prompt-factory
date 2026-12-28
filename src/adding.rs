@@ -1,6 +1,7 @@
 //! The Jira tickets of a board: the user picks them. The Add from Jira
 //! dialog finds them (links or keys, or a Jira search with filters), and a
-//! paste or a link dropped on a lane adds them too. A ticket stays on the
+//! paste or a link dropped on a lane adds them too, as does a bot's
+//! `add_jira_tickets` (see mcp.rs). A ticket stays on the
 //! board (see `Shared::add_to_board`) until the user removes it, or until it
 //! is done and old (see `engine::sync`).
 
@@ -335,8 +336,9 @@ pub async fn place_problem(sh: &S, board: &str, key: &str, lane: &str) -> Option
 /// Puts the tickets of the keys and links in the text on the board. With a
 /// lane, each card goes to that lane as with a move (`engine::place`: Jira
 /// follows by the board's setting, and no lane step starts). Without one,
-/// the card shows in the lane of its Jira status.
-pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
+/// the card shows in the lane of its Jira status. `move_old`: the cards that
+/// the board had already go to the lane too.
+pub async fn add(sh: &S, board: &str, text: &str, lane: &str, move_old: bool) -> Result<Added> {
     let jira = sh.jira()?;
     let b = sh.board(board);
     let keys = keys_in(text);
@@ -359,6 +361,9 @@ pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
         sh.put_ticket(&key, t);
         if on_board(sh, &b.id, &key) {
             out.already.push(key.clone());
+            if !move_old {
+                continue;
+            }
         } else {
             sh.add_to_board(&b.id, &key);
             out.added.push(key.clone());

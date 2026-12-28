@@ -224,7 +224,7 @@ async function showWeb(ctx) {
         <p class="help gap-top-sm">A new token signs out all browsers. Use it when a link went to the wrong person.</p></div>`;
     }
     if (st.running && st.mcp) {
-      state += `<div class="mcp-box"><h3>${ic("bot")}MCP</h3><p class="d">A bot or AI agent adds tasks to your boards and follows them. It cannot change your settings.</p>
+      state += `<div class="mcp-box"><h3>${ic("bot")}MCP</h3><p class="d">A bot or AI agent adds tasks and Jira tickets to your boards and follows them. It cannot change your settings.</p>
         <ul class="web-urls">${st.urls
           .map(
             (u) => `<li><span class="mono">${esc(u)}mcp</span><button class="btn outline sm" data-mcp-copy="${esc(mcpConfig(u))}">${ic("copy")}Copy MCP config</button></li>`
@@ -240,7 +240,7 @@ async function showWeb(ctx) {
             ml?.id || ""
           )}</select></div>
         </div>
-        <p class="help gap-top-sm">When the bot names no board or lane. A task in Autopilot's lane starts an agent.</p>
+        <p class="help gap-top-sm">When the bot names no board or lane. A Jira ticket goes to the lane of its status. A card in Autopilot's lane starts an agent.</p>
         <p class="help gap-top">${callText}</p>
         <div class="gap-top"><button class="btn outline sm" id="w-mcp-token">${ic("rotate")}New MCP token</button></div>
         <p class="help gap-top-sm">A new token stops all bots until you give them the new config.</p></div>`;
