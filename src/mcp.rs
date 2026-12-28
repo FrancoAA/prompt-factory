@@ -6,9 +6,11 @@
 //! `Authorization: Bearer …`. It is not the browsers' access token: it opens
 //! only the tools below, not the board, the settings or the agents.
 //!
-//! A bot adds local tasks and reads the state of any card. It changes (moves,
-//! comments on, answers for) only the tasks that a bot made (`Task::bot`).
-//! A task that a bot puts in Autopilot's lane starts an agent, as a card
+//! A bot adds local tasks and Jira tickets, and reads the state of any card.
+//! It moves a card, and answers its agent, only when a bot made the task
+//! (`Task::bot`) or added the Jira ticket (`Shared::added_by`). It comments only
+//! on tasks. A Jira ticket that is on the board already stays where it is.
+//! A card that a bot puts in Autopilot's lane starts an agent, as a card
 //! that a person puts there does.
 //!
 //! `initialize` gives a session id (`Mcp-Session-Id`). It only names the bot
@@ -253,15 +255,16 @@ fn initialize(params: &Value) -> Value {
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "prompt-factory", "title": "Prompt Factory", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "Prompt Factory is a kanban board that hands tasks to coding agents. Use list_boards to see the boards and lanes, \
-create_task to add a task, and get_task or list_tasks to follow it. A task in a lane with \"autopilot\": true starts an agent. \
-You can move, comment on and answer questions only for tasks that a bot made.",
+add_jira_tickets to add tickets that are in Jira, create_task to add a task that is not in Jira, and get_task or list_tasks to follow them. \
+A card in a lane with \"autopilot\": true starts an agent. \
+You can move a card and answer its agent only when a bot made the task or added the Jira ticket.",
     })
 }
 
 // ---------- tools ----------
 
 /// Name, description, input schema, read only.
-const TOOLS: [(&str, &str, &str, bool); 7] = [
+const TOOLS: [(&str, &str, &str, bool); 8] = [
     (
         "list_boards",
         "The boards and their lanes, and where a new task goes when you name no board or lane. A lane with \"autopilot\": true starts an agent on each task in it.",
@@ -270,7 +273,7 @@ const TOOLS: [(&str, &str, &str, bool); 7] = [
     ),
     (
         "create_task",
-        "Adds a task to a board. The description is Markdown; the agent reads it as the task. Returns the task, with its key (for example PF-12).",
+        "Adds a new local task to a board. Not for a ticket that is in Jira: use add_jira_tickets for that. The description is Markdown; the agent reads it as the task. Returns the task, with its key (for example PF-12).",
         r#"{"type":"object","properties":{
             "title":{"type":"string","description":"One line."},
             "description":{"type":"string","description":"Markdown: what to do, and how to know that it is done."},
@@ -283,8 +286,18 @@ const TOOLS: [(&str, &str, &str, bool); 7] = [
         false,
     ),
     (
+        "add_jira_tickets",
+        "Adds tickets that are in Jira to a board, by key or link. The card is the Jira ticket itself, not a copy. You can then move the card and answer its agent. A ticket that the board has already stays in its lane. Returns the cards.",
+        r#"{"type":"object","properties":{
+            "tickets":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":50,"description":"Jira keys or links, for example ABC-123."},
+            "board":{"type":"string","description":"Board id or name. Empty: the default board."},
+            "lane":{"type":"string","description":"Lane id or name. Empty: the lane of the ticket's Jira status. With a lane, the ticket's status in Jira can change too, as for a move by a person."}
+        },"required":["tickets"]}"#,
+        false,
+    ),
+    (
         "get_task",
-        "A card on a board (a task, or a Jira ticket): its lane, the state of its agent, its question, its merge request and, for a task, its comments.",
+        "A card on a board (a task, or a Jira ticket): its lane, the state of its agent, its question, its merge request and, for a task, its comments. \"madeBy\" is the bot that made the task or added the Jira ticket; empty: a person did.",
         r#"{"type":"object","properties":{
             "key":{"type":"string","description":"For example PF-12."},
             "board":{"type":"string","description":"Board id or name, for a ticket on two boards. Empty: the first board that has it."}
@@ -293,7 +306,7 @@ const TOOLS: [(&str, &str, &str, bool); 7] = [
     ),
     (
         "list_tasks",
-        "The tasks that bots made, newest first, with their lane and agent state.",
+        "The tasks that bots made and the Jira tickets that bots added, newest first, with their lane and agent state.",
         r#"{"type":"object","properties":{
             "board":{"type":"string","description":"Board id or name. Empty: all boards."},
             "lane":{"type":"string","description":"Lane id or name. Empty: all lanes."}
@@ -302,16 +315,17 @@ const TOOLS: [(&str, &str, &str, bool); 7] = [
     ),
     (
         "move_task",
-        "Moves a task that a bot made to a different lane of its board. A move to a lane with \"autopilot\": true starts an agent. The lane's steps run, as for a move by a person.",
+        "Moves a task that a bot made, or a Jira ticket that a bot added, to a different lane of its board. A move to a lane with \"autopilot\": true starts an agent. The lane's steps run, and the ticket's status in Jira can change, as for a move by a person. \"problem\" in the answer says why Jira did not follow.",
         r#"{"type":"object","properties":{
             "key":{"type":"string"},
-            "lane":{"type":"string","description":"Lane id or name."}
+            "lane":{"type":"string","description":"Lane id or name."},
+            "board":{"type":"string","description":"Board id or name, for a ticket on two boards."}
         },"required":["key","lane"]}"#,
         false,
     ),
     (
         "comment_task",
-        "Adds a comment to a task that a bot made. Comments do not go to the agent.",
+        "Adds a comment to a task that a bot made (not to a Jira ticket). Comments do not go to the agent.",
         r#"{"type":"object","properties":{
             "key":{"type":"string"},
             "text":{"type":"string","description":"Markdown."}
@@ -320,7 +334,7 @@ const TOOLS: [(&str, &str, &str, bool); 7] = [
     ),
     (
         "answer_question",
-        "Answers the question of the agent of a task that a bot made. get_task shows the question.",
+        "Answers the question of the agent of a task that a bot made, or of a Jira ticket that a bot added. get_task shows the question.",
         r#"{"type":"object","properties":{
             "key":{"type":"string"},
             "text":{"type":"string","description":"The answer."}
@@ -348,6 +362,7 @@ async fn call(sh: &S, bot: &str, name: &str, args: &Value) -> Value {
     let out = match name {
         "list_boards" => Ok(list_boards(&sh.config())),
         "create_task" => create_task(sh, bot, args),
+        "add_jira_tickets" => add_jira_tickets(sh, bot, args).await,
         "get_task" => get_task(sh, args),
         "list_tasks" => list_tasks(sh, args),
         "move_task" => move_task(sh, args).await,
@@ -450,6 +465,41 @@ fn create_task(sh: &S, bot: &str, args: &Value) -> Result<Value, String> {
     get_task(sh, &json!({ "key": key }))
 }
 
+/// The keys and links of `tickets`: a list, or one text.
+fn tickets_text(args: &Value) -> String {
+    match args.get("tickets") {
+        Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+async fn add_jira_tickets(sh: &S, bot: &str, args: &Value) -> Result<Value, String> {
+    let text = tickets_text(args);
+    if text.trim().is_empty() {
+        return Err("Give \"tickets\": Jira keys or links.".into());
+    }
+    let cfg = sh.config();
+    let b = find_board(&cfg, &arg(args, "board"))?;
+    // No lane: the lane of the Jira status, so Jira does not change.
+    let lane = match arg(args, "lane") {
+        l if l.is_empty() => l,
+        l => find_lane(&cfg, b, &l)?,
+    };
+    let out = crate::adding::add(sh, &b.id, &text, &lane, Some(bot)).await.map_err(|e| format!("{e:#}"))?;
+    if out.added.is_empty() && out.already.is_empty() {
+        return Err(format!("Jira did not give {}. The key is wrong, the user of Prompt Factory cannot see the ticket, or Jira does not answer.", out.missing.join(", ")));
+    }
+    if !lane.is_empty() {
+        // As for a new task: Autopilot looks at once.
+        for key in &out.added {
+            crate::autopilot::moved_by_hand(sh, &b.id, key, &lane, "");
+        }
+    }
+    let cards = |keys: &[String]| -> Vec<Value> { keys.iter().filter_map(|k| get_task(sh, &json!({ "key": k, "board": b.id })).ok()).collect() };
+    Ok(json!({ "added": cards(&out.added), "alreadyOnBoard": cards(&out.already), "notFound": out.missing, "problems": out.problems }))
+}
+
 fn phase_text(p: Phase) -> &'static str {
     match p {
         Phase::Implementing => "The agent works.",
@@ -478,7 +528,7 @@ fn agent_json(r: &Run) -> Value {
 }
 
 /// A card for a bot. `full`: also the comments of a task.
-fn card_json(sh: &S, snap: &Snapshot, cfg: &Config, t: &BoardTicket, bots: &HashMap<String, String>, full: bool) -> Value {
+fn card_json(sh: &S, snap: &Snapshot, cfg: &Config, t: &BoardTicket, full: bool) -> Value {
     let b = cfg.board(&t.board);
     let lane = b.lane(&t.column).map(|l| l.name.as_str()).unwrap_or("");
     let mr = snap.mrs.get(&t.ticket.key).map(|m| {
@@ -494,7 +544,7 @@ fn card_json(sh: &S, snap: &Snapshot, cfg: &Config, t: &BoardTicket, bots: &Hash
         "labels": t.ticket.labels,
         "jira": !t.ticket.local,
         "url": t.ticket.url,
-        "madeBy": bots.get(&t.ticket.key).cloned().unwrap_or_default(),
+        "madeBy": card_bot(sh, &t.board, &t.ticket.key).unwrap_or_default(),
         "created": t.ticket.created,
         "updated": t.ticket.updated,
         "agent": snap.runs.get(&t.ticket.key).map(agent_json),
@@ -510,9 +560,13 @@ fn card_json(sh: &S, snap: &Snapshot, cfg: &Config, t: &BoardTicket, bots: &Hash
     v
 }
 
-/// Task key → the bot that made it, for the tasks of bots.
-fn bot_tasks(sh: &S) -> HashMap<String, String> {
-    sh.tasks.lock().unwrap().tasks.iter().filter(|t| !t.bot.is_empty()).map(|t| (t.key.clone(), t.bot.clone())).collect()
+/// The bot that made the task, or added the Jira ticket to the board. None: a person did.
+fn card_bot(sh: &S, board: &str, key: &str) -> Option<String> {
+    let task = sh.tasks.lock().unwrap().tasks.iter().find(|t| t.key == key).map(|t| t.bot.clone());
+    match task {
+        Some(bot) => Some(bot).filter(|b| !b.is_empty()),
+        None => sh.added_by(board, key),
+    }
 }
 
 fn get_task(sh: &S, args: &Value) -> Result<Value, String> {
@@ -526,7 +580,7 @@ fn get_task(sh: &S, args: &Value) -> Result<Value, String> {
         .iter()
         .find(|t| t.ticket.key.eq_ignore_ascii_case(&key) && board.as_ref().is_none_or(|b| *b == t.board))
         .ok_or_else(|| format!("No board has {key}."))?;
-    Ok(card_json(sh, &snap, &cfg, t, &bot_tasks(sh), true))
+    Ok(card_json(sh, &snap, &cfg, t, true))
 }
 
 fn list_tasks(sh: &S, args: &Value) -> Result<Value, String> {
@@ -538,49 +592,73 @@ fn list_tasks(sh: &S, args: &Value) -> Result<Value, String> {
         (Some(b), l) => Some(find_lane(&cfg, b, &l)?),
         (None, _) => return Err("Give \"board\" with \"lane\".".into()),
     };
-    let bots = bot_tasks(sh);
     let snap = sh.snapshot();
     let mut list: Vec<&BoardTicket> = snap
         .tickets
         .iter()
-        .filter(|t| bots.contains_key(&t.ticket.key))
+        .filter(|t| card_bot(sh, &t.board, &t.ticket.key).is_some())
         .filter(|t| board.is_none_or(|b| b.id == t.board) && lane.as_ref().is_none_or(|l| *l == t.column))
         .collect();
     list.sort_by(|a, b| b.ticket.created.cmp(&a.ticket.created));
-    let tasks: Vec<Value> = list.into_iter().map(|t| card_json(sh, &snap, &cfg, t, &bots, false)).collect();
+    let tasks: Vec<Value> = list.into_iter().map(|t| card_json(sh, &snap, &cfg, t, false)).collect();
     Ok(json!({ "tasks": tasks }))
 }
 
-/// The key as the task has it, when a bot made the task.
-fn bot_task(sh: &S, key: &str) -> Result<String, String> {
-    let store = sh.tasks.lock().unwrap();
-    match store.tasks.iter().find(|t| t.key.eq_ignore_ascii_case(key)) {
-        Some(t) if !t.bot.is_empty() => Ok(t.key.clone()),
-        Some(t) => Err(format!("{} was not made by a bot. A bot can change only the tasks of bots.", t.key)),
-        None => Err(format!("There is no task {key}.")),
+const BOT_CARDS: &str = "A bot can change only the tasks that a bot made and the Jira tickets that a bot added.";
+
+/// The board and the key of a card that a bot can change. `board`: an id or a
+/// name; empty: the only board where the card is a bot's.
+fn bot_card(sh: &S, key: &str, board: &str) -> Result<(Board, String), String> {
+    let cfg = sh.config();
+    let on = if board.is_empty() { None } else { Some(find_board(&cfg, board)?) };
+    let cards: Vec<(String, String)> = sh
+        .snapshot()
+        .tickets
+        .into_iter()
+        .filter(|t| t.ticket.key.eq_ignore_ascii_case(key) && on.is_none_or(|b| b.id == t.board))
+        .map(|t| (t.board, t.ticket.key))
+        .collect();
+    if cards.is_empty() {
+        return Err(on.map_or_else(|| format!("No board has {key}."), |b| format!("{} does not have {key}.", b.name)));
+    }
+    let mine: Vec<&(String, String)> = cards.iter().filter(|(b, k)| card_bot(sh, b, k).is_some()).collect();
+    match mine[..] {
+        [] => Err(format!("A person put {} on the board. {BOT_CARDS}", cards[0].1)),
+        [(b, k)] => Ok((cfg.board(b).clone(), k.clone())),
+        _ => Err(format!("Give \"board\": {} is on {}.", cards[0].1, mine.iter().map(|(b, _)| cfg.board(b).name.as_str()).collect::<Vec<_>>().join(" and "))),
     }
 }
 
 async fn move_task(sh: &S, args: &Value) -> Result<Value, String> {
-    let key = bot_task(sh, &need(args, "key")?)?;
-    let cfg = sh.config();
-    let b = cfg.board(&sh.board_of(&key)).clone();
-    let lane = find_lane(&cfg, &b, &need(args, "lane")?)?;
-    crate::engine::enter_lane(sh, &b.id, &key, &lane).await.map_err(|e| format!("{e:#}"))?;
+    let (b, key) = bot_card(sh, &need(args, "key")?, &arg(args, "board"))?;
+    let lane = find_lane(&sh.config(), &b, &need(args, "lane")?)?;
+    let problem = crate::engine::enter_lane(sh, &b.id, &key, &lane).await.map_err(|e| format!("{e:#}"))?;
     crate::autopilot::moved_by_hand(sh, &b.id, &key, &lane, "");
     sh.emit();
-    get_task(sh, &json!({ "key": key }))
+    let mut card = get_task(sh, &json!({ "key": key, "board": b.id }))?;
+    // Why Jira did not follow the card.
+    if let Some(p) = problem {
+        card["problem"] = json!(p);
+    }
+    Ok(card)
 }
 
 fn comment_task(sh: &S, bot: &str, args: &Value) -> Result<Value, String> {
-    let key = bot_task(sh, &need(args, "key")?)?;
+    let (_, key) = bot_card(sh, &need(args, "key")?, "")?;
+    if !sh.is_local(&key) {
+        return Err(format!("{key} is a Jira ticket. A bot can comment only on the tasks that a bot made."));
+    }
     let text = need(args, "text")?;
     let c = crate::tasks::add_comment_by(sh, &key, &text, format!("{bot} (bot)"), format!("bot:{bot}")).map_err(|e| e.to_string())?;
     Ok(json!({ "key": key, "comment": { "author": c.author, "created": c.created, "text": c.body } }))
 }
 
 async fn answer_question(sh: &S, bot: &str, args: &Value) -> Result<Value, String> {
-    let key = bot_task(sh, &need(args, "key")?)?;
+    let key = need(args, "key")?;
+    // The agent of a Jira ticket works for one board: there, the card must be a bot's.
+    let run = sh.get_run(&key.to_ascii_uppercase()).filter(|r| !sh.is_local(&r.key));
+    let on = run.map(|r| sh.config().board_or_first(&r.board)).unwrap_or_default();
+    let (b, key) = bot_card(sh, &key, &on)?;
     let text = need(args, "text")?;
     if !sh.get_run(&key).is_some_and(|r| r.phase == Phase::NeedsInput) {
         return Err(format!("The agent of {key} asks no question now."));
@@ -589,7 +667,7 @@ async fn answer_question(sh: &S, bot: &str, args: &Value) -> Result<Value, Strin
         .await
         .map_err(|e| format!("{e:#}"))?;
     sh.emit();
-    get_task(sh, &json!({ "key": key }))
+    get_task(sh, &json!({ "key": key, "board": b.id }))
 }
 
 #[cfg(test)]
@@ -618,6 +696,13 @@ mod tests {
         for x in &t {
             assert_eq!(x["inputSchema"]["type"], "object", "{}", x["name"]);
         }
+    }
+
+    #[test]
+    fn tickets_are_a_list_or_one_text() {
+        assert_eq!(tickets_text(&json!({ "tickets": ["AP-1", "https://acme.atlassian.net/browse/AP-2", 3] })), "AP-1 https://acme.atlassian.net/browse/AP-2");
+        assert_eq!(tickets_text(&json!({ "tickets": "AP-1, AP-2" })), "AP-1, AP-2");
+        assert_eq!(tickets_text(&json!({})), "");
     }
 
     #[test]

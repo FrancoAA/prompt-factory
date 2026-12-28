@@ -1,6 +1,7 @@
 //! The Jira tickets of a board: the user picks them. The Add from Jira
 //! dialog finds them (links or keys, or a Jira search with filters), and a
-//! paste or a link dropped on a lane adds them too. A ticket stays on the
+//! paste or a link dropped on a lane adds them too, as does a bot's
+//! `add_jira_tickets` (see mcp.rs). A ticket stays on the
 //! board (see `Shared::add_to_board`) until the user removes it, or until it
 //! is done and old (see `engine::sync`).
 
@@ -254,8 +255,13 @@ async fn read_all(jira: &Jira, keys: &[String]) -> Vec<(String, Option<Ticket>)>
         .await
 }
 
+/// True when the board has the ticket: it shows it, or (before the first sync
+/// after a start) will show it, because somebody added it or an agent worked on it.
 fn on_board(sh: &S, board: &str, key: &str) -> bool {
-    sh.board_keys.lock().unwrap().get(board).is_some_and(|l| l.iter().any(|k| k == key))
+    let has = |m: &BTreeMap<String, Vec<String>>| m.get(board).is_some_and(|l| l.iter().any(|k| k == key));
+    let shows = has(&sh.board_keys.lock().unwrap());
+    let added = has(&sh.added_keys.lock().unwrap());
+    shows || added || sh.get_run(key).is_some_and(|r| sh.config().board_or_first(&r.board) == board)
 }
 
 fn found(sh: &S, board: &str, t: &Ticket) -> Found {
@@ -335,8 +341,10 @@ pub async fn place_problem(sh: &S, board: &str, key: &str, lane: &str) -> Option
 /// Puts the tickets of the keys and links in the text on the board. With a
 /// lane, each card goes to that lane as with a move (`engine::place`: Jira
 /// follows by the board's setting, and no lane step starts). Without one,
-/// the card shows in the lane of its Jira status.
-pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
+/// the card shows in the lane of its Jira status. `bot`: a bot adds them. Then
+/// the cards that the board has already stay in their lane, and the new ones
+/// are the bot's cards.
+pub async fn add(sh: &S, board: &str, text: &str, lane: &str, bot: Option<&str>) -> Result<Added> {
     let jira = sh.jira()?;
     let b = sh.board(board);
     let keys = keys_in(text);
@@ -357,11 +365,18 @@ pub async fn add(sh: &S, board: &str, text: &str, lane: &str) -> Result<Added> {
             continue;
         }
         sh.put_ticket(&key, t);
-        if on_board(sh, &b.id, &key) {
+        let old = on_board(sh, &b.id, &key);
+        sh.add_to_board(&b.id, &key);
+        if old {
             out.already.push(key.clone());
+            if bot.is_some() {
+                continue;
+            }
         } else {
-            sh.add_to_board(&b.id, &key);
             out.added.push(key.clone());
+            if let Some(bot) = bot {
+                sh.set_added_by(&b.id, &key, bot);
+            }
         }
         out.problems.extend(place_problem(sh, &b.id, &key, lane).await);
     }
