@@ -138,6 +138,7 @@ commands! {
         system_status,
         set_system,
         test_notification,
+        action_secret,
         close_answer,
         open_themes_folder,
         set_zoom,
@@ -907,6 +908,13 @@ async fn board_file_pick(app: tauri::AppHandle) -> Res<Option<String>> {
         return Err("The file is too large for a board file.".into());
     }
     Ok(Some(std::fs::read_to_string(&path).map_err(|_| "Could not read the file as text.".to_string())?))
+}
+
+/// The saved secret header value of a webhook action, for the eye in Settings →
+/// Actions. Not for a browser: web access is plain HTTP.
+#[tauri::command]
+fn action_secret(id: String) -> Res<String> {
+    config::load_secret(config::Vault::Action, &id).ok_or_else(|| "The keyring gave no value for this header.".to_string())
 }
 
 #[derive(serde::Serialize)]

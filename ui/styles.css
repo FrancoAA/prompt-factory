@@ -197,6 +197,11 @@ select.input {
 }
 select.input option, select.input optgroup { background: var(--surface-overlay); color: var(--text); }
 .input.mono { font-family: var(--font-mono); font-size: calc(12.5px * var(--mono-scale)); }
+/* A secret with an eye at its end. */
+.secret-in { position: relative; }
+.secret-in .input { padding-right: 34px; }
+.secret-in .btn { position: absolute; right: 3px; top: 0; bottom: 0; margin: auto 0; }
+.secret-in ::-ms-reveal { display: none; }
 .field { display: grid; gap: 6px; min-width: 0; align-content: start; }
 .field > label { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 .hint { color: var(--text-muted); font-weight: 400; font-size: 12px; }

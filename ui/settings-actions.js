@@ -98,15 +98,11 @@ async function showActions(ctx) {
         <div class="row2"><div class="field"><label>Folder <span class="hint">optional</span></label><input class="input mono" data-af="folder" value="${esc(a.folder)}" placeholder="The agent's worktree, else your home folder" spellcheck="false" autocomplete="off"></div>
           <div class="field"><label>Time limit (minutes)</label><input type="number" class="input rounds" data-af="timeoutMinutes" min="1" max="240" value="${a.timeoutMinutes || 10}"></div></div>`;
     } else {
-      const saved = info.secrets.includes(a.id);
-      const typed = secrets[a.id];
       body = `<div class="field"><label>Address</label><input class="input mono" data-af="url" value="${esc(a.url)}" placeholder="https://hooks.example.com/prompt-factory" spellcheck="false" autocomplete="off"></div>
         <div class="field">${labelRow('Body <span class="hint">optional JSON</span>', "webhook", "Insert a placeholder…")}<textarea class="input mono" data-af="body" rows="5" spellcheck="false" placeholder='Empty: the default JSON. For example: {"text": "{{key}} entered {{lane}}"}'>${esc(a.body)}</textarea>
           <p class="help">Sent as a POST. Any answer other than 2xx means failed.</p></div>
         <div class="row2"><div class="field"><label>Secret header <span class="hint">optional</span></label><input class="input mono" data-af="secretHeader" value="${esc(a.secretHeader)}" placeholder="Authorization" spellcheck="false" autocomplete="off"></div>
-          <div class="field"><label>Header value</label><input class="input mono" type="password" data-secret value="${esc(typed ?? "")}" placeholder="${
-            typed === "" ? "Deleted on Save" : saved ? "Saved in the keyring. Type to change." : "Not saved"
-          }" ${a.secretHeader ? "" : "disabled"} spellcheck="false" autocomplete="off"></div></div>
+          <div class="field"><label>Header value</label><div class="secret-in"><input class="input mono" type="password" data-secret value="${esc(secrets[a.id] ?? "")}" spellcheck="false" autocomplete="off"><button type="button" class="btn ghost-muted icon-xs" data-eye></button></div></div></div>
         ${whTestHtml(ctx, a)}`;
     }
     return `<section class="lane-ed act-ed ${ctx.focusAction === a.id ? "focus" : ""}" data-act-id="${esc(a.id)}" aria-label="${esc(a.name)} action">
@@ -116,8 +112,51 @@ async function showActions(ctx) {
       ${seg}${body}
     </section>`;
   };
+  // The saved header values that the eye shows now, by action id. They are not changes.
+  let shown = {};
+  /** The Header value field and its eye: what they say and if they work. */
+  const drawSecret = (a) => {
+    const box = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] .secret-in`);
+    if (!box) return;
+    const [input, eye] = box.children;
+    const saved = info.secrets.includes(a.id);
+    const typed = secrets[a.id];
+    const on = input.type === "text";
+    input.disabled = !a.secretHeader.trim();
+    input.placeholder = !saved ? "Not saved" : typed === "" ? "Deleted on Save" : "Saved in the keyring. Type to change.";
+    const windowOnly = WEB && saved && typed === undefined;
+    eye.disabled = !on && (input.disabled || windowOnly || !(typed ?? saved));
+    eye.title = on ? "Hide the value" : windowOnly ? "The saved value shows only in the Prompt Factory window" : "Show the value";
+    eye.setAttribute("aria-label", eye.title);
+    eye.innerHTML = ic(on ? "eyeOff" : "eye");
+  };
+  /** The eye: shows the typed value, else the one in the keyring. Again: hides it. */
+  const toggleSecret = async (a, eye) => {
+    const input = eye.previousElementSibling;
+    if (input.type === "text") {
+      input.type = "password";
+      if (secrets[a.id] === undefined) input.value = "";
+      delete shown[a.id];
+      return drawSecret(a);
+    }
+    if (secrets[a.id] === undefined) {
+      eye.disabled = true;
+      try {
+        const value = await invoke("action_secret", { id: a.id });
+        if (!input.isConnected) return;
+        // The user can type while the keyring answers.
+        if (secrets[a.id] === undefined) input.value = shown[a.id] = value;
+      } catch (err) {
+        toast("Could not show the value", err, "error");
+        return drawSecret(a);
+      }
+    }
+    input.type = "text";
+    drawSecret(a);
+  };
   const draw = () => {
     collect();
+    shown = {};
     ctx.pickers.actions = {};
     const keepY = main.scrollTop;
     main.innerHTML = `<div><h3>Actions</h3><p class="d">Your own lane steps: an agent with your prompt, a shell command, or a webhook.</p></div>
@@ -132,6 +171,7 @@ async function showActions(ctx) {
       const box = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-harness]`);
       ctx.pickers.actions[a.id] = stepPicker(ctx, box, a.harness);
     }
+    cfg.actions.forEach(drawSecret);
   };
   draw();
   if (ctx.focusAction) {
@@ -149,18 +189,16 @@ async function showActions(ctx) {
     const a = actAt(t);
     if (!a) return;
     if (t.matches("[data-secret]")) {
-      secrets[a.id] = t.value;
-      return;
+      if (t.value === shown[a.id]) delete secrets[a.id];
+      else secrets[a.id] = t.value;
+      return drawSecret(a);
     }
     const f = t.dataset.af;
     if (!f) return;
     if (f === "postComment" || f === "readiness" || f === "newThread") a[f] = t.checked;
     else if (f === "timeoutMinutes") a.timeoutMinutes = Math.max(1, Math.min(240, parseInt(t.value, 10) || 10));
     else a[f] = t.value;
-    if (f === "secretHeader") {
-      const v = main.querySelector(`[data-act-id="${CSS.escape(a.id)}"] [data-secret]`);
-      if (v) v.disabled = !t.value.trim();
-    }
+    if (f === "secretHeader") drawSecret(a);
   };
   main.onchange = (e) => {
     const t = e.target;
@@ -183,6 +221,7 @@ async function showActions(ctx) {
     const b = e.target.closest("button");
     const a = b && actAt(b);
     if (!a) return;
+    if (b.matches("[data-eye]")) return toggleSecret(a, b);
     if (b.dataset.wh) {
       if (b.disabled) return;
       collect();
