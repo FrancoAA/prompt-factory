@@ -102,7 +102,7 @@ function renderBoard() {
   const add = `<button class="lane-add" data-lane-add="1" title="Add a lane" aria-label="Add a lane">${ic("plus")}</button>`;
   // The card with the focus keeps it when the board is drawn again.
   const focus = document.activeElement?.closest?.("#board .card")?.dataset.key;
-  setHtml(board, html + add);
+  drawBoard(board, html + add);
   if (focus && document.activeElement === document.body) board.querySelector(`.card[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -851,6 +851,7 @@ async function onDrop(key, from, to, before = null) {
   // Move the card at once; the backend confirms or the next snapshot corrects it.
   const t = ticket(key);
   if (t) t.column = to;
+  noFlight(key, to);
   if (before != null) showOrder([key], before);
   renderBoard();
   try {
