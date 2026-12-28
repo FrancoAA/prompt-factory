@@ -116,6 +116,8 @@ Autopilot does not merge. To merge after approval, add the lane step **Merge whe
 
 The ⋯ menu in the ticket panel has **Move to** for each column, so you can move a ticket without a drag.
 
+When an agent, Autopilot, a bot or Jira moves a card, the card flies to its new lane and gets a short ring there, so you can follow the work. It does not move this way when your system asks for reduced motion.
+
 ## Many cards at once
 
 Select cards with `Ctrl`+click (`Cmd`+click on a Mac), with `X`, or with **Select all cards** in the ⋯ menu of a lane. `Shift`+click selects all cards from the last one to this one in the lane. While cards are selected, a click selects a card or leaves it out, and does not open it. `Esc` clears the selection.
