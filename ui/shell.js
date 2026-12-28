@@ -492,34 +492,32 @@ $("#banner").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------ board bar
 
-/** The end of the bar on a review board: what it reads from GitLab, and when. */
-function gitlabBarText() {
-  const err = gitlabError();
-  if (snap.syncing) return "Reading…";
-  if (err) return "GitLab failed";
-  const last = gitlabReads().map((x) => x.checked).sort().at(-1);
-  const when = last ? `read ${ago(last)} ago` : "not read yet";
+/** The merge requests that a review board adds by itself ("" when it has no source). */
+function sourcesText() {
   const src = curBoard().sources || [];
-  if (src.length) {
-    const what = sourceShort(src[0]) + (src.length > 1 ? `, and ${src.length - 1} more` : "");
-    return `Adds by itself: <button class="link-btn" data-open-sources title="${esc(`${src.map(sourceShort).join("; ")}. Change it in Settings.`)}">${esc(what)}</button> · ${when}`;
-  }
-  return last ? `GitLab ${when}` : "";
+  if (!src.length) return "";
+  const what = sourceShort(src[0]) + (src.length > 1 ? `, and ${src.length - 1} more` : "");
+  return `Adds by itself: <button class="link-btn" data-open-sources title="${esc(`${src.map(sourceShort).join("; ")}. Change it in Settings.`)}">${esc(what)}</button>`;
 }
 
-// The bar over the board: the buttons that add cards, and the Jira sync (on a review board, the GitLab reads).
+// The bar over the board: the buttons that add cards, and the button that reads
+// Jira (on a review board, GitLab) now.
 function renderBar() {
   const bar = $("#boardbar");
   // The bar is drawn again on each change; keep the focus on the same control.
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
   const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.matches("[data-add-cards]") ? "[data-add-cards]" : had.matches("[data-new-task]") ? "[data-new-task]" : null);
-  // Jira sync: the time of the last load, and the button that loads again. T3 Code
-  // and sync problems show in the banner over the board.
-  const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
+  // The app reads Jira and GitLab each minute by itself, so the bar has a text
+  // only when that fails. The time of the last read is in the button's tooltip.
   const review = mrBoard();
   const err = review ? gitlabError() : snap.syncError;
-  const tip = review ? "Read GitLab again" : "Load the tickets from Jira again";
-  const sync = `<span class="fb-sync ${err && !snap.syncing ? "bad" : ""}"${err ? ` title="${esc(err)}"` : ""}><span class="lbl">${review ? gitlabBarText() : syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="${tip}" aria-label="${tip}" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
+  const last = review ? gitlabReads().map((x) => x.checked).sort().at(-1) : snap.lastSync;
+  const tip = review ? "Read GitLab now" : "Read Jira now";
+  // No seconds: the button must not be drawn again under the pointer. After an
+  // error `last` is the time of the try, not of a read.
+  const when = !last || err ? "" : `. Last read ${Date.now() - new Date(last) < 60000 ? "less than a minute" : ago(last)} ago.`;
+  const text = err ? (review ? "GitLab failed" : "Sync failed") : review ? sourcesText() : "";
+  const sync = `<span class="fb-sync ${err ? "bad" : ""}"${err ? ` title="${esc(err)}"` : ""}>${text ? `<span class="lbl">${text}</span>` : ""}<button class="btn ghost-muted icon-xs" id="btn-sync" title="${tip}${when}" aria-label="${tip}" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
   // The main button adds the cards that the user picks in Jira or GitLab.
   const main = addCardsBtn("xs fb-new");
   const add = `<button class="btn ${main ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(main ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
