@@ -415,7 +415,7 @@ Prompt Factory finds a ticket's merge request in its agent's T3 Code thread, or 
 
 A ticket with an agent run always stays loaded, so **Needs you** still shows it.
 
-Prompt Factory reads the tickets from Jira, and the merge requests from GitLab, each minute. The round arrow at the end of the bar over the board reads both now; its tooltip says when the last read was. It stays in reach when the sidebar is hidden. If the Jira sync fails or T3 Code is not running, a banner over the board says so. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the bar still says "Sync failed", and the Start dialog still says when T3 Code is not running.
+Prompt Factory reads the tickets from Jira, and the merge requests from GitLab, each minute, and at once when you come back to its window (when the last read is 15 or more seconds old). So a change that you make in Jira shows when you return to the board. If the Jira sync fails or T3 Code is not running, a banner over the board says so. **Try again** reads Jira and GitLab again. Each banner over the board has a close button (×). A closed banner comes back only when its problem changes: a new sync error, T3 Code that runs and then stops again, another file that cannot be read, or another status with no lane. After you close the sync banner, the bar over the board says "Sync failed", with **Try again**, and the Start dialog still says when T3 Code is not running.
 
 ## Git
 
