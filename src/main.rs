@@ -319,7 +319,7 @@ commands! {
     /// Puts the Jira tickets of the keys and links in the text on the board,
     /// in the lane (empty: the lane of the Jira status).
     async fn add_jira_tickets(&sh, board: String, text: String, lane: String) -> adding::Added {
-        adding::add(&sh, &board, &text, &lane, true).await.map_err(|e| err(format!("{e:#}")))
+        adding::add(&sh, &board, &text, &lane, None).await.map_err(|e| err(format!("{e:#}")))
     }
 
     /// The Add merge requests dialog: the merge requests of the links in the

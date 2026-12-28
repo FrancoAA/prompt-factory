@@ -42,6 +42,8 @@ pub struct Shared {
     pub added_keys: Mutex<BTreeMap<String, Vec<String>>>,
     /// `hold_key(board, ticket key)` → when the user added the card. Saved.
     pub added_at: Mutex<BTreeMap<String, String>>,
+    /// `hold_key(board, ticket key)` → the bot that added the card. Saved.
+    pub added_by: Mutex<BTreeMap<String, AddedBy>>,
     pub live: Mutex<HashSet<String>>,
     /// Runs whose turn ended and whose result Prompt Factory still handles (the
     /// push for a draft merge request, the start of QA). The thread watcher
@@ -64,6 +66,20 @@ pub struct Shared {
     pub queue_order: Mutex<BTreeMap<String, Vec<String>>>,
     /// The newest release on GitHub.
     pub updates: Mutex<crate::updates::Updates>,
+}
+
+/// The bot that added a Jira ticket to a board (mcp.rs). It counts only for
+/// the card with this time in `added_at`: a card that the user removes and
+/// adds again is the user's, and Undo gives a bot its card back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedBy {
+    pub bot: String,
+    pub at: String,
+}
+
+/// The bot that added the card, when the card is still the one that it added.
+pub(super) fn added_by_bot(by: &BTreeMap<String, AddedBy>, times: &BTreeMap<String, String>, hk: &str) -> Option<String> {
+    by.get(hk).filter(|a| times.get(hk) == Some(&a.at)).map(|a| a.bot.clone())
 }
 
 /// The result of a GitLab search for a ticket's merge request.
@@ -132,6 +148,10 @@ pub(super) fn added_at_path() -> std::path::PathBuf {
     app_data_dir().join("added-times.json")
 }
 
+fn added_by_path() -> std::path::PathBuf {
+    app_data_dir().join("added-bots.json")
+}
+
 /// A card leaves its board when its ticket is done and did not change for 14
 /// days, and the user added it 14 or more days ago (`added`: when; None: before
 /// Prompt Factory kept the time). So an old done ticket that the user adds stays.
@@ -195,6 +215,10 @@ impl Shared {
                 r.mr_error = "Prompt Factory stopped before the push finished. Try again.".into();
             }
         }
+        let added_at: BTreeMap<String, String> = crate::store::load_json(&added_at_path());
+        let mut added_by: BTreeMap<String, AddedBy> = crate::store::load_json(&added_by_path());
+        // Cards that left their board: no Undo can bring them back now.
+        added_by.retain(|hk, a| added_at.get(hk) == Some(&a.at));
         Self {
             app,
             t3: T3::discover(),
@@ -211,7 +235,8 @@ impl Shared {
             board_keys: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(holds),
             added_keys: Mutex::new(crate::store::load_json(&added_path())),
-            added_at: Mutex::new(crate::store::load_json(&added_at_path())),
+            added_at: Mutex::new(added_at),
+            added_by: Mutex::new(added_by),
             live: Mutex::new(HashSet::new()),
             settling: Mutex::new(HashSet::new()),
             gitlab: Mutex::new(None),
@@ -504,6 +529,21 @@ impl Shared {
             times.insert(hold_key(board, key), now());
             save_json(&added_at_path(), &*times);
         }
+    }
+
+    /// A bot added the card (after `add_to_board`): it can move the card and answer its agent.
+    pub(crate) fn set_added_by(&self, board: &str, key: &str, bot: &str) {
+        let hk = hold_key(board, key);
+        let Some(at) = self.added_at.lock().unwrap().get(&hk).cloned() else { return };
+        let mut by = self.added_by.lock().unwrap();
+        by.insert(hk, AddedBy { bot: bot.to_string(), at });
+        save_json(&added_by_path(), &*by);
+    }
+
+    /// The bot that added the Jira ticket to the board. None: the user did.
+    pub(crate) fn added_by(&self, board: &str, key: &str) -> Option<String> {
+        let times = self.added_at.lock().unwrap();
+        added_by_bot(&self.added_by.lock().unwrap(), &times, &hold_key(board, key))
     }
 
     /// Changes which Jira tickets the user added to the boards, and when, and saves both.

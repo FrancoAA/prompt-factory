@@ -2,7 +2,7 @@ use super::lanes::{board_lane, lane_for, no_move_text, pick_transition, status_f
 use super::links::{percent_decode, thread_app_link, thread_url};
 use super::model::{Agent, Run};
 use super::mrs::best_mr;
-use super::state::{Hold, added_card_is_old};
+use super::state::{AddedBy, Hold, added_by_bot, added_card_is_old};
 use crate::actions::now;
 use crate::config::{Board, Config, Lane};
 use crate::gitlab::MergeRequest;
@@ -238,4 +238,14 @@ fn a_held_card_shows_in_its_lane_until_jira_changes() {
     // A local task has no hold.
     let local = Ticket { local: true, lane: "todo".into(), ..review };
     assert_eq!(board_lane(&local, Some(&off), &cfg), "todo");
+}
+
+#[test]
+fn a_card_that_the_user_adds_again_is_not_the_bots() {
+    let by = [("dev:AP-1".to_string(), AddedBy { bot: "claude".into(), at: "2026-12-28T10:00:00Z".into() })].into();
+    let times = |at: &str| [("dev:AP-1".to_string(), at.to_string())].into();
+    assert_eq!(added_by_bot(&by, &times("2026-12-28T10:00:00Z"), "dev:AP-1").as_deref(), Some("claude"));
+    assert_eq!(added_by_bot(&by, &times("2026-12-28T11:00:00Z"), "dev:AP-1"), None, "added again by the user");
+    assert_eq!(added_by_bot(&by, &[].into(), "dev:AP-1"), None, "not on the board");
+    assert_eq!(added_by_bot(&by, &times("2026-12-28T10:00:00Z"), "qa:AP-1"), None, "another board");
 }

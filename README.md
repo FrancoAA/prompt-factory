@@ -494,13 +494,13 @@ The bot gets these tools:
 | `create_task` | Adds a local task (for work that is not in Jira): title, description (Markdown, the agent reads it), type, priority, labels, board, lane. A board or lane can be its id or its name. |
 | `add_jira_tickets` | Adds tickets that are in Jira to a board, by key or link (50 at most in one call). The card is the Jira ticket itself, as with **Add from Jira**. With no lane, it goes to the lane of its Jira status. A ticket that the board has already stays in its lane. |
 | `get_task` | A card on a board (a task or a Jira ticket): its lane, the state of its agent, the agent's question, its merge request, and for a task its description and comments. |
-| `list_tasks` | The tasks that bots made, newest first. It can show one board, or one lane. |
-| `move_task` | Moves a task that a bot made to a different lane. The lane's steps run, as for a move by you. |
-| `comment_task` | Adds a comment to a task that a bot made. The comment does not go to the agent. |
-| `answer_question` | Answers the question of the agent of a task that a bot made. |
+| `list_tasks` | The tasks that bots made and the Jira tickets that they added, newest first. It can show one board, or one lane. |
+| `move_task` | Moves a task that a bot made, or a Jira ticket that a bot added, to a different lane. The lane's steps run, as for a move by you. When Jira does not follow, the answer says why. |
+| `comment_task` | Adds a comment to a task that a bot made, not to a Jira ticket. The comment does not go to the agent. |
+| `answer_question` | Answers the question of the agent of a task that a bot made, or of a Jira ticket that a bot added. |
 
-- **What a bot can change.** A bot adds tasks and Jira tickets, and it can read any card. It moves, comments on and answers only the tasks that a bot made. It cannot change settings, your tasks or a Jira ticket that is on the board already, and it cannot open the board or the browser commands.
-- **Jira.** A bot sees only the Jira tickets that you can see. To add a ticket does not change it in Jira. Only when the bot names a lane, the ticket can also move in Jira, by the same board setting as for a move by you.
+- **What a bot can change.** A bot adds tasks and Jira tickets, and it can read any card. It moves a card and answers its agent only when a bot made the task or added the Jira ticket to that board. It cannot change settings or your cards, and it cannot open the board or the browser commands. A Jira ticket that you remove and add again yourself is your card.
+- **Jira.** A bot sees only the Jira tickets that you can see. To add a ticket does not change it in Jira. When a bot names a lane, or moves its card later, the ticket can also move in Jira, by the same board setting as for a move by you.
 - **Agents.** A card that a bot puts in Autopilot's lane (with `create_task`, `add_jira_tickets` or `move_task`) starts an agent, as a card that you put there does. Give the MCP config only to bots that you trust with that.
 - **The bot's name.** The task panel shows "Reported by *name* (bot)", and the bot's comments have the same name. The name is the one that the MCP client gives when it connects.
 - **The MCP token** is not the access token of the browsers, and the browsers' link does not open MCP. **New MCP token** stops all bots until you give them the new config. The token is kept in the system keyring.
