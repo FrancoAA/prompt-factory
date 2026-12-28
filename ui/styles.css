@@ -394,13 +394,12 @@ body.sb-hidden .tb-tools { display: flex; }
 .chip[aria-expanded="true"] { color: var(--text); background: var(--accent-surface); }
 /* An active filter: solid and filled, in neutral tones. The accent means "an agent works". */
 .chip.on { border-style: solid; color: var(--text); border-color: color-mix(in srgb, var(--text-muted) 55%, var(--input)); background: var(--row-active); }
-/* Jira sync at the end of the board bar: always in reach, also with the sidebar hidden. */
-.fb-sync { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; color: var(--text-muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.fb-sync .lbl { padding-right: 2px; }
-.fb-sync.bad .lbl { color: var(--error-fg); }
-.fb-sync .link-btn { all: unset; cursor: pointer; color: var(--text); font-weight: 550; }
-.fb-sync .link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
-.fb-sync .link-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+/* The end of the board bar: a failed read, or what the sources add. */
+.fb-end { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.fb-end.bad { color: var(--error-fg); }
+.fb-end .link-btn { all: unset; cursor: pointer; color: var(--text); font-weight: 550; }
+.fb-end .link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fb-end .link-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 .fmenu { left: 0; right: auto; width: 248px; max-height: 340px; overflow: auto; transform-origin: top left; }
 .fmenu button { align-items: center; width: 100%; font: inherit; color: var(--text); }
 .fmenu .box { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 4px; border: 1px solid var(--input); }
@@ -1307,11 +1306,11 @@ select.input:disabled { opacity: 0.6; cursor: not-allowed; }
 :where(.compact) .tb-needs { height: 26px; padding: 0 9px; font-size: 12px; }
 /* Compact: the count and the icon only. The title and the label keep the words. */
 :where(.compact) .tb-needs-txt { display: none; }
-/* The board bar: one tight row. */
-:where(.compact) .boardbar { flex-wrap: nowrap; gap: 6px; padding: 6px 12px; }
+/* The board bar: one tight row. On a phone, a text at its end that does not fit goes under the buttons. */
+:where(.compact) .boardbar { gap: 6px; padding: 6px 12px; }
 :where(.compact) .chip-wrap { flex: none; }
 :where(.compact) .chip { flex: none; height: 26px; padding: 0 9px; gap: 5px; max-width: 200px; font-size: 12px; }
-:where(.compact) .fb-sync { flex: none; }
+:where(.compact) .fb-end { flex: none; }
 /* Board */
 :where(.compact) .board { --board-pt: 6px; --board-pb: 12px; --lane-gap: 8px; padding: var(--board-pt) calc(10px - var(--lane-gap) / 2) var(--board-pb); }
 :where(.compact) .col-h { height: 30px; margin-bottom: 4px; font-size: 13px; }

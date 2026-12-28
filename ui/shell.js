@@ -383,7 +383,7 @@ function renderShell() {
   setHtml(
     $("#banner"),
     (snap.syncError && ui.syncErrorSeen !== snap.syncError
-      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}</div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The bar over the board still shows Sync failed.")}</div>`
+      ? `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Jira sync failed</b>${esc(snap.syncError)}<div class="alert-acts">${tryAgainBtn("outline sm")}</div></div>${closeX("data-hide-sync", "Hide until the sync fails for another reason. The bar over the board then shows Sync failed.")}</div>`
       : !snap.t3Online && store.get("hiddenT3", "") !== t3State()
         ? `<div class="alert warning">${ic("alert")}<div class="alert-body"><b>T3 Code is not running</b>${
             snap.t3Installed ? "Agents cannot start until T3 Code runs again." : "T3 Code is not installed on this computer. Agents cannot start."
@@ -415,9 +415,11 @@ function gitlabBanner(stats) {
   const err = stats ? "" : gitlabError();
   if (!err) ui.gitlabErrorSeen = "";
   if (!err || ui.gitlabErrorSeen === err) return "";
-  return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read merge requests</b>${esc(err)}<div class="alert-acts"><button class="btn outline sm" data-sync-now ${snap.syncing ? "disabled" : ""}>${ic("refresh")}Try again</button><button class="btn ghost sm" data-open-gitlab>GitLab settings</button></div></div>${closeX("data-hide-gitlab", "Hide until GitLab fails for another reason. The bar over the board still shows GitLab failed.")}</div>`;
+  return `<div class="alert error">${ic("alert")}<div class="alert-body"><b>Could not read merge requests</b>${esc(err)}<div class="alert-acts">${tryAgainBtn("outline sm")}<button class="btn ghost sm" data-open-gitlab>GitLab settings</button></div></div>${closeX("data-hide-gitlab", "Hide until GitLab fails for another reason. The bar over the board then shows GitLab failed.")}</div>`;
 }
 
+/** Reads Jira and GitLab again after an error. */
+const tryAgainBtn = (cls) => `<button class="btn ${cls}" data-sync-now ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}Try again</button>`;
 /** The close button of a board banner. A closed banner comes back only when its message changes. */
 const closeX = (attr, title) => `<button class="btn ghost icon-xs alert-x" ${attr} title="${esc(title)}" aria-label="${esc(title)}">${ic("x")}</button>`;
 /** Why T3 Code is not running: "missing" or "stopped". A closed T3 banner stays closed for the same reason. */
@@ -492,38 +494,34 @@ $("#banner").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------ board bar
 
-/** The end of the bar on a review board: what it reads from GitLab, and when. */
-function gitlabBarText() {
-  const err = gitlabError();
-  if (snap.syncing) return "Reading…";
-  if (err) return "GitLab failed";
-  const last = gitlabReads().map((x) => x.checked).sort().at(-1);
-  const when = last ? `read ${ago(last)} ago` : "not read yet";
-  const src = curBoard().sources || [];
-  if (src.length) {
-    const what = sourceShort(src[0]) + (src.length > 1 ? `, and ${src.length - 1} more` : "");
-    return `Adds by itself: <button class="link-btn" data-open-sources title="${esc(`${src.map(sourceShort).join("; ")}. Change it in Settings.`)}">${esc(what)}</button> · ${when}`;
-  }
-  return last ? `GitLab ${when}` : "";
+/** The merge requests that the sources of a review board add by themselves. */
+function sourcesText() {
+  const src = curBoard().sources;
+  const what = sourceShort(src[0]) + (src.length > 1 ? `, and ${src.length - 1} more` : "");
+  return `Adds by itself: <button class="link-btn" data-open-sources title="${esc(`${src.map(sourceShort).join("; ")}. Change it in Settings.`)}">${esc(what)}</button>`;
 }
 
-// The bar over the board: the buttons that add cards, and the Jira sync (on a review board, the GitLab reads).
+// The bar over the board: the buttons that add cards. The app reads Jira and
+// GitLab by itself (each minute, and see readOnReturn), so the end of the bar
+// says something only when that failed and the user closed the banner, or when
+// a source adds cards.
 function renderBar() {
   const bar = $("#boardbar");
   // The bar is drawn again on each change; keep the focus on the same control.
   const had = bar.contains(document.activeElement) ? document.activeElement : null;
-  const keep = had && (had.id === "btn-sync" ? "#btn-sync" : had.matches("[data-add-cards]") ? "[data-add-cards]" : had.matches("[data-new-task]") ? "[data-new-task]" : null);
-  // Jira sync: the time of the last load, and the button that loads again. T3 Code
-  // and sync problems show in the banner over the board.
-  const syncText = snap.syncing ? "Syncing…" : snap.syncError ? "Sync failed" : snap.lastSync ? `Synced ${ago(snap.lastSync)} ago` : "Not synced";
+  const keep = had && ["[data-sync-now]", "[data-add-cards]", "[data-new-task]"].find((x) => had.matches(x));
   const review = mrBoard();
-  const err = review ? gitlabError() : snap.syncError;
-  const tip = review ? "Read GitLab again" : "Load the tickets from Jira again";
-  const sync = `<span class="fb-sync ${err && !snap.syncing ? "bad" : ""}"${err ? ` title="${esc(err)}"` : ""}><span class="lbl">${review ? gitlabBarText() : syncText}</span><button class="btn ghost-muted icon-xs" id="btn-sync" title="${tip}" aria-label="${tip}" ${snap.syncing ? "disabled" : ""}>${snap.syncing ? spinner() : ic("refresh")}</button></span>`;
+  const err = review ? gitlabError() : snap.connected ? snap.syncError : "";
+  const closed = (review ? ui.gitlabErrorSeen : ui.syncErrorSeen) === err;
+  const end = err && closed
+    ? `<span class="fb-end bad" title="${esc(err)}">${review ? "GitLab failed" : "Sync failed"}${tryAgainBtn("ghost xs")}</span>`
+    : review && snap.gitlab && curBoard().sources?.length
+      ? `<span class="fb-end">${sourcesText()}</span>`
+      : "";
   // The main button adds the cards that the user picks in Jira or GitLab.
   const main = addCardsBtn("xs fb-new");
   const add = `<button class="btn ${main ? "outline" : "primary"} xs fb-new" data-new-task title="New task (N)">${ic(main ? "pencil" : "plus")}<span class="fb-text">New task</span></button>`;
-  setHtml(bar, `${main}${add}${(review ? snap.gitlab : snap.connected) ? sync : ""}`);
+  setHtml(bar, main + add + end);
   if (keep && bar.querySelector(keep)) bar.querySelector(keep).focus();
 }
 
@@ -537,7 +535,7 @@ function addCardsBtn(cls) {
 $("#boardbar").addEventListener("click", (e) => {
   if (e.target.closest("[data-open-sources]")) return openSettings("sources");
   if (e.target.closest("[data-open-gitlab]")) return openSettings("gitlab");
-  if (e.target.closest("#btn-sync")) return syncNow();
+  if (e.target.closest("[data-sync-now]")) return syncNow();
   if (e.target.closest("[data-new-task]")) return openTaskDialog();
   if (e.target.closest("[data-add-cards]")) return openAddDialog({ kind: mainPick() });
 });
@@ -595,11 +593,11 @@ document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#board .card") || $("#board-view").classList.contains("hidden")) return;
   if (openAgentThread(ui.drawerKey)) e.preventDefault();
 });
-/** Reads Jira and GitLab again (the button at the end of the board bar). */
+/** Reads Jira and GitLab again (Try again). */
 async function syncNow() {
   if (snap.syncing) return;
   snap.syncing = true;
-  renderBar();
+  renderShell();
   try {
     applySnapshot(await invoke("refresh"));
   } catch (err) {
@@ -609,6 +607,21 @@ async function syncNow() {
     } catch (_) {}
   }
 }
+/**
+ * The user comes back to the window, often from Jira or GitLab: reads both now,
+ * not at the next minute. A problem shows as after each read, with no toast.
+ */
+const RETURN_MS = 15000;
+let returned = 0;
+async function readOnReturn() {
+  if (!snap || document.hidden || snap.syncing || !(snap.connected || snap.gitlab)) return;
+  if (Date.now() - Math.max(returned, Date.parse(snap.lastSync) || 0) < RETURN_MS) return;
+  returned = Date.now();
+  await invoke("refresh").then(applySnapshot, () => {});
+}
+window.addEventListener("focus", readOnReturn);
+// A phone's browser tells it only this way.
+document.addEventListener("visibilitychange", readOnReturn);
 $("#btn-settings").addEventListener("click", () => openSettings());
 $("#btn-settings-compact").addEventListener("click", () => openSettings());
 $("#btn-debug").addEventListener("click", () => openSettings("debug"));
