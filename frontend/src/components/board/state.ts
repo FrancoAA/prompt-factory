@@ -126,6 +126,8 @@ const stored = <T, E>(name: string, schema: Schema.Codec<T, E>, first: T) => ({
 
 export const settingsStore = stored("settings", Settings, FIRST_SETTINGS);
 export const viewStore = stored("view", View, FIRST_VIEW);
+/** The board opened by itself once. */
+export const openedStore = stored("opened", Schema.Boolean, false);
 export const filterStore = stored("filter", Filter, NO_FILTER);
 export const startsStore = stored("starts", Schema.Array(Start), []);
 export const pendingStore = stored("autopilot", Schema.Array(Pending), []);

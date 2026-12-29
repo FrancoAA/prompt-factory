@@ -9,6 +9,7 @@ import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IssueRef, ThreadIssueLink } from "@t3tools/contracts/issue";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -30,6 +31,7 @@ import { branchName, firstMessage, freeName, ticketValues } from "./logic";
 import {
   changePending,
   changeStart,
+  openedStore,
   pendingStore,
   settingsStore,
   startsStore,
@@ -102,7 +104,18 @@ export function useAutopilotPath() {
   return path;
 }
 
+/** T3 Code looks the same with the board in it. So the first time, the board opens by itself. */
+function useFirstVisit() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (openedStore.read()) return;
+    openedStore.write(true);
+    void navigate({ to: "/board", search: {} });
+  }, [navigate]);
+}
+
 export function BoardWorker() {
+  useFirstVisit();
   const works = useOnlyWorker();
   const cards = useCards();
   const [starts] = startsStore.useValue();

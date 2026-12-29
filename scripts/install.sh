@@ -50,7 +50,8 @@ mv "$new" "$page"
 echo
 echo "Installed. In T3 Code, choose View → Use Custom Frontend… and paste this folder:"
 echo "  $page"
-echo "Then open Board in the sidebar. (Linux and Windows: the Alt key shows the menu.)"
+echo "The Alt key shows the menu on Linux and Windows. The first time, the board opens by itself."
+echo "Later, click the Board icon at the bottom of the sidebar, next to the gear."
 if [ -z "$hook" ]; then
   echo
   echo "Autopilot is not ready. T3 Code must run, and Settings → Labs → Workflows must be on."

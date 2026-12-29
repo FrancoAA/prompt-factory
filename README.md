@@ -17,7 +17,7 @@ You need the T3 Code desktop app on Linux or macOS, Git and Node.js 26 (the vers
 1. In T3 Code, turn on **Settings → Labs → Workflows**. Autopilot needs it.
 2. Run `scripts/install.sh`. The first time takes about two minutes and uses 2.5 GB in `/var/tmp`.
 3. In T3 Code, choose **View → Use Custom Frontend…**, paste the folder that the script shows, and choose **Trust and Use**. On Linux, the `Alt` key shows the menu.
-4. Open **Board** in the sidebar.
+4. The window loads again and shows the board. Later, open it with the **Board** icon at the bottom of the sidebar, next to the gear. **Back** shows your threads again.
 
 **After each update of T3 Code, run `scripts/install.sh` again.** The page must have the same version as T3 Code. The window loads the new page by itself. If the board does not fit the new version, the script says it and changes nothing. Then choose **View → Restore Bundled Frontend** until the board has an update.
 
