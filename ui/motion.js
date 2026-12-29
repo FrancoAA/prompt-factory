@@ -1,6 +1,6 @@
 "use strict";
-// The board's motion: a card that changes its lane (an agent, Autopilot, Jira
-// or a button moved it) flies to its new place, and the other cards make room.
+// The board's motion: a card that changes its lane flies to its new place, and
+// the other cards make room.
 // A redraw makes new card elements, so each motion goes on with the new ones.
 
 const FLY_MS = 640; // plus a little more for a longer way
@@ -8,33 +8,26 @@ const SLIDE_MS = 460;
 const LIFT = 0.16; // the part of a flight that lifts the card
 const LAND = 0.14; // the part that puts it down
 const EASE_SLIDE = "cubic-bezier(0.32, 0.72, 0, 1)";
-/** The colour of the ring on a card that lands, by the lane's role. */
-const RING = { work: "--run-text", qa: "--qa", done: "--success" };
+/** The colour of the ring on a card that lands, by lane. */
+const RING = { working: "--run-t", needs: "--amber", mr: "--qa", done: "--green" };
 const lessMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 
-/** What the board showed last: the board, its lanes, and the lane of each card. */
+/** The lane of each card at the last draw. Null: nothing was drawn yet. */
 let shown = null;
-/** The motions that run, by id: a card's key, or `count:` and `empty:` with the lane. */
+/** The motions that run, by id: a card's uid, or `count:` with the lane. */
 const motions = new Map();
 
-/** A card that the user dropped: it is under the pointer already, so it does not fly. */
-function noFlight(key, to) {
-  shown?.at.set(key, to);
-  motions.delete(key);
-}
-
-/** Draws the board's HTML. Cards that changed their lane since the last time fly there. */
-function drawBoard(board, html) {
+/** Draws the board's HTML. `at`: the lane of each card. Cards that changed their lane fly there. */
+function drawBoard(board, html, at) {
   const was = shown;
-  shown = { board: curBoard().id, lanes: lanes().map((l) => l.id).join(), at: new Map(visibleTickets().map((t) => [t.key, t.column])) };
+  shown = at;
   if (board._html === html) return;
   const now = performance.now();
   for (const [id, m] of motions) if (now - m.start >= m.ms) motions.delete(id);
-  // Another board, or other lanes: that is a new picture, not a move.
-  const same = was && was.board === shown.board && was.lanes === shown.lanes;
-  if (!same || lessMotion?.matches || document.hidden || !board.offsetWidth) motions.clear();
-  const moved = new Set(same ? [...shown.at].filter(([key, col]) => was.at.has(key) && was.at.get(key) !== col).map(([key]) => key) : []);
-  if ((!moved.size && !motions.size) || lessMotion?.matches || document.hidden || !board.offsetWidth) return setHtml(board, html);
+  const still = !was || lessMotion?.matches || document.hidden || !board.offsetWidth;
+  if (still) motions.clear();
+  const moved = new Set(still ? [] : [...at].filter(([key, col]) => was.has(key) && was.get(key) !== col).map(([key]) => key));
+  if (!moved.size && !motions.size) return setHtml(board, html);
 
   const from = cardPlaces(board);
   setHtml(board, html);
@@ -47,11 +40,10 @@ function drawBoard(board, html) {
     if (moved.has(key) && far) {
       // Many at a time start one after the other, but the last one does not wait long.
       const wait = Math.min(n++ * 80, 480);
-      const ms = fly(key, b.el, a, b, wait, m?.flies);
-      land(board, b.el.dataset.col, was.at.get(key), wait + ms);
+      land(board, at.get(key), wait + fly(key, at.get(key), b.el, a, b, wait, m?.flies));
     } else if (m && Math.hypot(m.x - b.x, m.y - b.y) <= 1) play(m, b.el);
     // Its place changed on the way: go on from where it is now.
-    else if (m?.flies && far) fly(key, b.el, a, b, 0, true);
+    else if (m?.flies && far) fly(key, at.get(key), b.el, a, b, 0, true);
     else if ((m || moved.size) && far) slide(key, b.el, a, b, moved.size ? 100 : 0);
     else motions.delete(key);
   }
@@ -63,11 +55,10 @@ function drawBoard(board, html) {
 
 /** Where each card is on the board, also in the middle of a motion (a lift and a tilt keep the centre). */
 function cardPlaces(board) {
-  const sc = board.parentElement;
   return new Map(
     [...board.querySelectorAll(".card")].map((el) => {
       const r = el.getBoundingClientRect();
-      return [el.dataset.key, { el, x: r.left + (r.width - el.offsetWidth) / 2 + sc.scrollLeft, y: r.top + (r.height - el.offsetHeight) / 2 + sc.scrollTop }];
+      return [el.dataset.uid, { el, x: r.left + (r.width - el.offsetWidth) / 2 + board.scrollLeft, y: r.top + (r.height - el.offsetHeight) / 2 + board.scrollTop }];
     })
   );
 }
@@ -93,7 +84,7 @@ function startMotion(id, el, parts, more = {}) {
  * Lifts the card, carries it in a low arc with a small tilt, as the card of a
  * drag, and puts it down. `up`: it is in the air already. Returns the time.
  */
-function fly(key, el, a, b, delay, up) {
+function fly(key, lane, el, a, b, delay, up) {
   const dx = a.x - b.x;
   const dy = a.y - b.y;
   const way = Math.hypot(dx, dy);
@@ -115,13 +106,13 @@ function fly(key, el, a, b, delay, up) {
   // The card keeps its own shadow (the amber edge of a card that waits) under the others.
   const own = getComputedStyle(el).boxShadow;
   const base = own === "none" ? "" : `${own}, `;
-  const ring = (size, part) => `${base}0 0 0 ${size}px color-mix(in srgb, var(${RING[laneRole(lane(el.dataset.col))] || "--accent"}) ${part}%, transparent)`;
+  const ring = (size, part) => `${base}0 0 0 ${size}px color-mix(in srgb, var(${RING[lane] || "--run"}) ${part}%, transparent)`;
   startMotion(
     key,
     el,
     [
       [path, { duration: ms, delay }],
-      [[{}, { offset: 0.2, boxShadow: `${base}var(--shadow-pop)` }, { offset: 0.85, boxShadow: `${base}var(--shadow-pop)` }, {}], { duration: ms, delay }],
+      [[{}, { offset: 0.2, boxShadow: `${base}var(--pop)` }, { offset: 0.85, boxShadow: `${base}var(--pop)` }, {}], { duration: ms, delay }],
       [[{ boxShadow: ring(0, 70) }, { offset: 0.25, boxShadow: ring(3, 60) }, { boxShadow: ring(7, 0) }], { duration: 760, delay: delay + ms - 60, fill: "none", easing: "ease-out" }],
     ],
     { x: b.x, y: b.y, flies: true }
@@ -132,11 +123,8 @@ function fly(key, el, a, b, delay, up) {
 function slide(key, el, a, b, delay) {
   startMotion(key, el, [[[{ transform: `translate(${a.x - b.x}px, ${a.y - b.y}px)` }, { transform: "none" }], { duration: SLIDE_MS, delay, easing: EASE_SLIDE }]], { x: b.x, y: b.y });
 }
-/** The new lane's number jumps when the card lands. The text of a lane that is empty now comes when the card is away. */
-function land(board, to, from, ms) {
-  const part = (col, sel) => () => board.querySelector(`.col[data-col="${CSS.escape(col)}"] ${sel}`);
-  const count = part(to, ".count");
+/** The new lane's number jumps when the card lands. */
+function land(board, to, ms) {
+  const count = () => board.querySelector(`.col[data-col="${to}"] .n`);
   startMotion(`count:${to}`, count(), [[[{ scale: 1 }, { scale: 1.35, color: "var(--text)" }, { scale: 1 }], { duration: 420, delay: ms - 80, easing: "ease-out" }]], { find: count });
-  const empty = part(from, ".col-empty");
-  if (empty()) startMotion(`empty:${from}`, empty(), [[[{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 260 }]], { find: empty });
 }

@@ -1,12 +1,6 @@
-//! The Jira tickets of a board: the user picks them. The Add from Jira
-//! dialog finds them (links or keys, or a Jira search with filters), and a
-//! paste or a link dropped on a lane adds them too, as does a bot's
-//! `add_jira_tickets` (see mcp.rs). A ticket stays on the
-//! board (see `Shared::add_to_board`) until the user removes it, or until it
-//! is done and old (see `engine::sync`).
+//! The Jira list: finds tickets by keys and links, or by words and filters.
 
-use crate::engine::{self, S};
-use crate::jira::{Jira, JiraProject, StatusInfo, Ticket};
+use crate::jira::{Jira, JiraProject, Ticket};
 use anyhow::{Result, bail};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -17,7 +11,7 @@ const MAX_KEYS: usize = 50;
 /// The most tickets that one search shows ("Show 50 more" asks for more).
 const MAX_FOUND: usize = 500;
 
-/// The dialog's search: words, and the Jira filters. Empty lists mean "all".
+/// The user's search: words, and the Jira filters. Empty lists mean "all".
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Query {
@@ -41,12 +35,12 @@ pub struct Query {
     pub exclude: BTreeMap<String, Vec<String>>,
 }
 
-/// The values of the dialog's filter menus.
+/// The values of the filter menus.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
     pub projects: Vec<JiraProject>,
-    pub statuses: Vec<StatusInfo>,
+    pub statuses: Vec<String>,
     pub types: Vec<String>,
     pub priorities: Vec<String>,
 }
@@ -58,7 +52,7 @@ pub struct Choice {
     pub label: String,
 }
 
-/// One ticket that Jira gave for the Add from Jira dialog.
+/// One ticket of the Jira list.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
@@ -71,8 +65,25 @@ pub struct Found {
     pub assignee: String,
     pub updated: String,
     pub url: String,
-    /// The board has the ticket already.
-    pub on_board: bool,
+    /// The Jira project key.
+    pub project: String,
+}
+
+impl From<Ticket> for Found {
+    fn from(t: Ticket) -> Self {
+        Found {
+            key: t.key,
+            summary: t.summary,
+            status: t.status,
+            status_category: t.status_category,
+            issue_type: t.issue_type,
+            priority: t.priority,
+            assignee: t.assignee,
+            updated: t.updated,
+            url: t.url,
+            project: t.project_key,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -87,18 +98,6 @@ pub struct Lookup {
     pub more: bool,
     /// A search: its JQL. Empty when there is nothing to search for.
     pub jql: String,
-}
-
-#[derive(Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Added {
-    /// The keys put on the board now.
-    pub added: Vec<String>,
-    /// The keys that the board had already.
-    pub already: Vec<String>,
-    pub missing: Vec<String>,
-    /// "KEY: why" for each card that Jira did not follow to the lane.
-    pub problems: Vec<String>,
 }
 
 /// The Jira keys in a text (keys, links, a pasted e-mail), in upper case, each once.
@@ -138,7 +137,7 @@ pub fn keys_in(text: &str) -> Vec<String> {
 }
 
 /// True when each part of the text (between spaces, commas and semicolons)
-/// is a key or a link with a key: the dialog then reads these tickets, not a search.
+/// is a key or a link with a key: the list then shows these tickets, not a search.
 fn only_keys(text: &str) -> bool {
     let mut parts = text.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|p| !p.is_empty()).peekable();
     parts.peek().is_some() && parts.all(|p| !keys_in(p).is_empty())
@@ -189,7 +188,7 @@ fn none_of(exclude: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     out
 }
 
-/// The JQL of the dialog's search, newest change first. Empty when the
+/// The JQL of the search, newest change first. Empty when the
 /// search has no words (2 or more letters) and no filter.
 pub fn query_jql(q: &Query) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -255,42 +254,15 @@ async fn read_all(jira: &Jira, keys: &[String]) -> Vec<(String, Option<Ticket>)>
         .await
 }
 
-/// True when the board has the ticket: it shows it, or (before the first sync
-/// after a start) will show it, because somebody added it or an agent worked on it.
-fn on_board(sh: &S, board: &str, key: &str) -> bool {
-    let has = |m: &BTreeMap<String, Vec<String>>| m.get(board).is_some_and(|l| l.iter().any(|k| k == key));
-    let shows = has(&sh.board_keys.lock().unwrap());
-    let added = has(&sh.added_keys.lock().unwrap());
-    shows || added || sh.get_run(key).is_some_and(|r| sh.config().board_or_first(&r.board) == board)
-}
-
-fn found(sh: &S, board: &str, t: &Ticket) -> Found {
-    Found {
-        key: t.key.clone(),
-        summary: t.summary.clone(),
-        status: t.status.clone(),
-        status_category: t.status_category.clone(),
-        issue_type: t.issue_type.clone(),
-        priority: t.priority.clone(),
-        assignee: t.assignee.clone(),
-        updated: t.updated.clone(),
-        url: t.url.clone(),
-        on_board: on_board(sh, board, &t.key),
-    }
-}
-
-/// The Add from Jira dialog: the tickets of the keys and links in the text
-/// (the filters do not apply), else a Jira search of the words and the
-/// filters. At most `limit` tickets.
-pub async fn find(sh: &S, board: &str, q: &Query, limit: usize) -> Result<Lookup> {
-    let jira = sh.jira()?;
-    let board = sh.config().board_or_first(board);
+/// The tickets of the keys and links in the text (the filters do not apply),
+/// else a Jira search of the words and the filters. At most `limit` tickets.
+pub async fn find(jira: &Jira, q: &Query, limit: usize) -> Result<Lookup> {
     if only_keys(&q.text) {
         let mut out = Lookup::default();
-        for (k, t) in read_all(&jira, &keys_in(&q.text)).await {
+        for (k, t) in read_all(jira, &keys_in(&q.text)).await {
             match t {
                 // Jira gives the new key of a ticket that moved to another project.
-                Some(t) if !out.tickets.iter().any(|f| f.key == t.key) => out.tickets.push(found(sh, &board, &t)),
+                Some(t) if !out.tickets.iter().any(|f| f.key == t.key) => out.tickets.push(t.into()),
                 Some(_) => {}
                 None => out.missing.push(k),
             }
@@ -302,86 +274,25 @@ pub async fn find(sh: &S, board: &str, q: &Query, limit: usize) -> Result<Lookup
         return Ok(Lookup { search: true, ..Lookup::default() });
     }
     let (list, more) = jira.search_more(&jql, limit.clamp(1, MAX_FOUND)).await?;
-    Ok(Lookup { search: true, tickets: list.iter().map(|t| found(sh, &board, t)).collect(), missing: Vec::new(), more, jql })
+    Ok(Lookup { search: true, tickets: list.into_iter().map(Found::from).collect(), missing: Vec::new(), more, jql })
 }
 
-/// The values of the dialog's filter menus. A list that Jira does not give is empty.
-pub async fn options(sh: &S) -> Result<Options> {
-    let jira = sh.jira()?;
-    let (projects, statuses, types, priorities) = futures_util::future::join4(jira.projects(), jira.statuses(&[]), jira.type_names(), jira.priority_names()).await;
+/// The values of the filter menus. A list that Jira does not give is empty.
+pub async fn options(jira: &Jira) -> Result<Options> {
+    let (projects, statuses, types, priorities) = futures_util::future::join4(jira.projects(), jira.statuses(), jira.type_names(), jira.priority_names()).await;
     // No projects: Jira did not answer. Say why.
-    let projects = projects?;
-    Ok(Options { projects, statuses: statuses.unwrap_or_default(), types: types.unwrap_or_default(), priorities: priorities.unwrap_or_default() })
+    Ok(Options { projects: projects?, statuses: statuses.unwrap_or_default(), types: types.unwrap_or_default(), priorities: priorities.unwrap_or_default() })
 }
 
 /// Jira's suggestions for the Assignee, Label and Component filters.
-pub async fn suggest(sh: &S, field: &str, text: &str) -> Result<Vec<Choice>> {
+pub async fn suggest(jira: &Jira, field: &str, text: &str) -> Result<Vec<Choice>> {
     let field = match field {
         "assignees" => "assignee",
         "labels" => "labels",
         "components" => "component",
         _ => bail!("Jira suggests no values for \"{field}\"."),
     };
-    let jira = sh.jira()?;
     Ok(jira.suggest(field, text.trim()).await?.into_iter().map(|(value, label)| Choice { value, label }).collect())
-}
-
-/// Moves an added card to the lane. Some: why it did not go there, or what
-/// Jira did not do. An empty lane: the card stays where it is.
-pub async fn place_problem(sh: &S, board: &str, key: &str, lane: &str) -> Option<String> {
-    if lane.is_empty() {
-        return None;
-    }
-    match engine::place(sh, board, key, lane).await {
-        Ok(m) => m.problem.map(|p| format!("{key}: {p}")),
-        Err(e) => Some(format!("{key}: {e:#}")),
-    }
-}
-
-/// Puts the tickets of the keys and links in the text on the board. With a
-/// lane, each card goes to that lane as with a move (`engine::place`: Jira
-/// follows by the board's setting, and no lane step starts). Without one,
-/// the card shows in the lane of its Jira status. `bot`: a bot adds them. Then
-/// the cards that the board has already stay in their lane, and the new ones
-/// are the bot's cards.
-pub async fn add(sh: &S, board: &str, text: &str, lane: &str, bot: Option<&str>) -> Result<Added> {
-    let jira = sh.jira()?;
-    let b = sh.board(board);
-    let keys = keys_in(text);
-    if keys.is_empty() {
-        bail!("There is no Jira key or link in the text.");
-    }
-    if !lane.is_empty() && b.lane(lane).is_none() {
-        bail!("The board has no lane \"{lane}\".");
-    }
-    let mut out = Added::default();
-    for (k, t) in read_all(&jira, &keys).await {
-        let Some(t) = t else {
-            out.missing.push(k);
-            continue;
-        };
-        let key = t.key.clone();
-        if out.added.contains(&key) || out.already.contains(&key) {
-            continue;
-        }
-        sh.put_ticket(&key, t);
-        let old = on_board(sh, &b.id, &key);
-        sh.add_to_board(&b.id, &key);
-        if old {
-            out.already.push(key.clone());
-            if bot.is_some() {
-                continue;
-            }
-        } else {
-            out.added.push(key.clone());
-            if let Some(bot) = bot {
-                sh.set_added_by(&b.id, &key, bot);
-            }
-        }
-        out.problems.extend(place_problem(sh, &b.id, &key, lane).await);
-    }
-    sh.emit();
-    Ok(out)
 }
 
 #[cfg(test)]

@@ -1,11 +1,15 @@
-//! T3 Code client. The T3 MCP endpoint accepts only credentials that T3
-//! issues to its own agents, so this app drives T3 Code through its `t3` CLI,
-//! which talks to the same running server.
+//! T3 Code client. Two doors to the same running server:
+//!
+//! - **Read:** T3 Code's MCP endpoint, with a session that can only read
+//!   (`orchestration:read`). One list of all threads takes a few milliseconds.
+//! - **Write:** the `t3` CLI, the documented way for a program on this
+//!   computer. The endpoint refuses a write on a full-access thread, and the
+//!   threads of this app are full-access.
 
-use crate::config::{Harness, provider_display_name};
+use crate::config::Harness;
 use crate::store::json_list;
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,21 +18,11 @@ use tokio::process::Command;
 
 #[derive(Clone)]
 pub struct T3 {
-    /// The CLI can change while the app runs: the setup checklist installs it.
-    cli: std::sync::Arc<std::sync::RwLock<PathBuf>>,
+    cli: PathBuf,
     home: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Project {
-    pub id: String,
-    pub title: String,
-    pub root: String,
-    pub is_git: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
     pub id: String,
@@ -36,7 +30,7 @@ pub struct Choice {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
     pub id: String,
@@ -44,7 +38,7 @@ pub struct ModelOption {
     pub choices: Vec<Choice>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub slug: String,
@@ -52,7 +46,7 @@ pub struct ModelInfo {
     pub options: Vec<ModelOption>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInfo {
     pub id: String,
@@ -69,148 +63,49 @@ pub struct Branches {
     pub default: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadState {
-    pub id: String,
-    pub title: String,
-    pub status: String,
-    pub pending_requests: u64,
-    pub latest_run_id: String,
-    pub active_run_id: String,
-    pub branch: String,
-    pub worktree_path: String,
-    pub link: String,
-    pub last_assistant: String,
-    /// The pull and merge requests that T3 Code links to the thread.
-    pub pull_requests: Vec<ThreadPr>,
-    pub archived: bool,
-    /// The provider instance and the model of the thread.
-    pub provider: String,
-    pub model: String,
-}
-
-/// A pull or merge request that T3 Code links to a thread.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadPr {
-    pub host: String,
-    /// The project path, for example `group/app`.
-    pub repository: String,
-    pub number: u64,
-    pub url: String,
-    /// What T3 Code knows: open | merged | closed, or "" when it does not know.
-    pub state: String,
-}
-
-impl ThreadState {
-    pub fn is_busy(&self) -> bool {
-        !self.active_run_id.is_empty()
-            || matches!(
-                self.status.as_str(),
-                "running" | "starting" | "queued" | "pending"
-            )
-    }
-    /// A new turn can go to the thread with this harness: no agent works in
-    /// it, it waits for nothing, it is not archived, and it has the same
-    /// provider and model (a changed setting gets a new thread).
-    pub fn can_take_turn(&self, h: &Harness) -> bool {
-        !self.is_busy()
-            && self.pending_requests == 0
-            && !self.archived
-            && (h.provider.is_empty() || h.provider == self.provider)
-            && (h.model.is_empty() || h.model == self.model)
-    }
-    pub fn is_failed(&self) -> bool {
-        let s = self.status.to_ascii_lowercase();
-        s.contains("fail") || s.contains("error")
+fn provider_display_name(id: &str) -> String {
+    match id {
+        "claudeAgent" => "Claude".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "cursor" => "Cursor".into(),
+        "antigravity" => "Antigravity".into(),
+        other => other.to_string(),
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadSummary {
-    pub id: String,
-    pub title: String,
-    pub created_at: String,
-    pub link: String,
-}
-
-/// The text with its first letter in upper case.
-pub(crate) fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-/// "Claude · Haiku 5.5 · Low" from a harness list.
-pub fn harness_label_in(infos: &[HarnessInfo], h: &Harness) -> String {
-    if h.provider.trim().is_empty() {
-        return "Default harness".into();
-    }
-    let info = infos.iter().find(|i| i.id == h.provider);
-    let prov = info
-        .map(|i| i.name.clone())
-        .unwrap_or_else(|| provider_display_name(&h.provider));
-    let model = info
-        .and_then(|i| i.models.iter().find(|m| m.slug == h.model))
-        .map(|m| m.name.trim_start_matches("Claude ").to_string())
-        .unwrap_or_else(|| h.model.clone());
-    let mut parts = vec![prov, model];
-    if let Some(o) = h.options.iter().find(|o| !o.value.is_empty()) {
-        // Same casing as the UI's labels: "Low", not "low".
-        parts.push(capitalize(&o.value));
-    }
-    parts
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// One agent turn: start a new thread, or send a message to an existing one.
-#[derive(Debug, Clone)]
-pub enum TurnTarget {
-    Start {
-        project_id: String,
-        title: String,
-        harness: Harness,
-        worktree_base: String,
-        branch: String,
-    },
-    Send {
-        thread_id: String,
-    },
-}
-
-impl TurnTarget {
-    /// A new thread with no worktree: in "No project" or in a project's folder.
-    pub fn scratch(project_id: String, title: String, harness: Harness) -> Self {
-        TurnTarget::Start { project_id, title, harness, worktree_base: String::new(), branch: String::new() }
-    }
-
-    /// The title of a new thread. Empty for a message to a thread.
-    pub fn title(&self) -> String {
-        match self {
-            TurnTarget::Start { title, .. } => title.clone(),
-            TurnTarget::Send { .. } => String::new(),
-        }
-    }
-}
-
+/// A new thread.
 #[derive(Debug, Clone, Default)]
-pub struct TurnResult {
-    /// 0 = finished, 1 = the run failed, 2 = the agent waits for an answer.
-    pub exit_code: i32,
-    pub thread_id: String,
-    pub reply: String,
-    pub error: String,
-    pub output: Option<Value>,
+pub struct NewThread {
+    pub project: String,
+    pub title: String,
+    pub agent: Harness,
+    /// The branch that the new worktree starts from. Empty: no worktree.
+    pub base: String,
+    pub branch: String,
 }
 
-impl TurnResult {
-    /// Why the turn gave no result: its error, else its reply, else `fallback`.
-    pub fn why(&self, fallback: &str) -> String {
-        [self.error.trim(), self.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback).to_string()
+impl NewThread {
+    fn args(&self) -> Vec<String> {
+        let mut a: Vec<String> = ["thread", "start", "--json", "--title", &self.title].map(String::from).to_vec();
+        let mut flag = |name: &str, v: &str| {
+            if !v.is_empty() {
+                a.extend([name.to_string(), v.to_string()]);
+            }
+        };
+        if !self.agent.provider.is_empty() && !self.agent.model.is_empty() {
+            flag("--provider", &self.agent.provider);
+            flag("--model", &self.agent.model);
+            for o in self.agent.options.iter().filter(|o| !o.id.is_empty() && !o.value.is_empty()) {
+                flag("--option", &format!("{}={}", o.id, o.value));
+            }
+        }
+        if !self.base.is_empty() {
+            flag("--worktree", &self.base);
+            flag("--branch", &self.branch);
+        }
+        a.extend([self.project.clone(), "-".into()]);
+        a
     }
 }
 
@@ -240,16 +135,7 @@ impl T3 {
             .map(PathBuf::from)
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".t3"));
         let cli = find_cli(&home);
-        Self { cli: std::sync::Arc::new(std::sync::RwLock::new(cli)), home }
-    }
-
-    /// Looks for the CLI again, for example after an install.
-    pub fn rediscover(&self) -> PathBuf {
-        let cli = find_cli(&self.home);
-        if let Ok(mut w) = self.cli.write() {
-            *w = cli.clone();
-        }
-        cli
+        Self { cli, home }
     }
 }
 
@@ -274,8 +160,13 @@ pub fn find_cli(home: &Path) -> PathBuf {
 }
 
 impl T3 {
-    pub fn cli_path(&self) -> PathBuf {
-        self.cli.read().map(|c| c.clone()).unwrap_or_else(|_| PathBuf::from("t3"))
+    pub fn cli_path(&self) -> &Path {
+        &self.cli
+    }
+
+    /// The folder of T3 Code's "No project" threads.
+    pub fn scratch(&self) -> PathBuf {
+        self.home.join("scratch")
     }
 
     pub fn userdata(&self) -> PathBuf {
@@ -301,33 +192,6 @@ impl T3 {
         }
     }
 
-    /// True when the T3 Code CLI is a file on this computer.
-    pub fn cli_installed(&self) -> bool {
-        let p = self.cli_path();
-        p.is_absolute() && p.is_file()
-    }
-
-    /// Runs the CLI with these arguments and returns its output.
-    pub async fn cli(&self, args: &[&str]) -> Result<String> {
-        self.run(args).await
-    }
-
-    /// Runs the CLI with `input` on stdin and waits until it ends. The caller
-    /// traces the end: only it knows which exit codes are good.
-    async fn run_piped<A: AsRef<str> + AsRef<std::ffi::OsStr>>(&self, args: &[A], input: &str) -> Result<std::process::Output> {
-        let mut child = self
-            .command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .inspect_err(|e| spawn_failed(args, e))
-            .context("Cannot run the T3 Code CLI")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-        }
-        Ok(child.wait_with_output().await?)
-    }
-
     fn command(&self) -> Command {
         let mut c = Command::new(self.cli_path());
         c.current_dir(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
@@ -339,90 +203,64 @@ impl T3 {
         c
     }
 
-    async fn run(&self, args: &[&str]) -> Result<String> {
+    /// Runs the CLI with `input` on stdin and returns its output. The error
+    /// is the CLI's own text.
+    async fn run<A: AsRef<str> + AsRef<std::ffi::OsStr>>(&self, args: &[A], input: &str) -> Result<String> {
         let t0 = std::time::Instant::now();
-        let out = self
+        let mut child = self
             .command()
             .args(args)
-            .output()
-            .await
+            .stdin(Stdio::piped())
+            .spawn()
             .inspect_err(|e| spawn_failed(args, e))
             .with_context(|| format!("Cannot run the T3 Code CLI at {}", self.cli_path().display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A CLI that ends early closes its input: its exit code says why.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+        let out = child.wait_with_output().await?;
         trace(args, t0, &out, out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            let msg = if err.trim().is_empty() {
-                String::from_utf8_lossy(&out.stdout).to_string()
-            } else {
-                err.to_string()
-            };
-            bail!(
-                "t3 {}: {}",
-                args.first().copied().unwrap_or(""),
-                first_lines(&msg, 4)
-            );
+            bail!("T3 Code: {}", first_lines(if err.trim().is_empty() { &text } else { &err }, 4));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        Ok(text)
     }
 
-    // ---------- projects ----------
+    // ---------- threads ----------
 
-    /// T3 Code has no `project list` command. Read the server's state
-    /// database in read-only mode instead.
-    pub fn projects(&self) -> Result<Vec<Project>> {
-        let db = self.userdata().join("statev2.sqlite");
-        let conn = rusqlite::Connection::open_with_flags(
-            &db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .with_context(|| format!("Cannot open {}", db.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        let mut stmt = conn.prepare(
-            "SELECT project_id, title, workspace_root FROM projection_projects
-             WHERE deleted_at IS NULL AND archived_at IS NULL
-             ORDER BY pinned_at IS NULL, updated_at DESC",
-        )?;
-        let scratch = self.home.join("scratch");
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, title, root) = row?;
-            if Path::new(&root) == scratch {
-                continue;
-            }
-            let is_git = Path::new(&root).join(".git").exists();
-            out.push(Project {
-                id,
-                title,
-                root,
-                is_git,
-            });
+    /// Starts a thread and returns its id. Does not wait for the agent.
+    pub async fn start(&self, new: &NewThread, message: &str) -> Result<String> {
+        let out = self.run(&new.args(), message).await?;
+        let id = last_json(&out).map(|v| str_of(&v["threadId"])).unwrap_or_default();
+        if id.is_empty() {
+            bail!("T3 Code started the thread but gave no id.");
         }
-        Ok(out)
+        Ok(id)
     }
 
-    /// The "No project" project. Each thread started in it gets its own new
-    /// scratch folder, and the agent decides where to work.
-    pub fn no_project_id(&self) -> Result<String> {
-        let db = self.userdata().join("statev2.sqlite");
-        let conn =
-            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .with_context(|| format!("Cannot open {}", db.display()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        let scratch = self.home.join("scratch").to_string_lossy().to_string();
-        conn.query_row(
-            "SELECT project_id FROM projection_projects WHERE workspace_root = ?1 AND deleted_at IS NULL LIMIT 1",
-            [scratch],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(|_| anyhow!("T3 Code has no \"No project\" folder yet. Start one thread without a project in T3 Code, then try again."))
+    /// Sends a message to a thread. When the thread waits for one answer, the message is the answer.
+    pub async fn send(&self, thread: &str, message: &str) -> Result<()> {
+        self.run(&["thread", "send", "--json", thread, "-"], message).await.map(|_| ())
     }
+
+    pub async fn settle(&self, thread: &str) -> Result<()> {
+        self.run(&["thread", "settle", thread], "").await.map(|_| ())
+    }
+
+    pub async fn unsettle(&self, thread: &str) -> Result<()> {
+        self.run(&["thread", "unsettle", thread], "").await.map(|_| ())
+    }
+
+    /// A thread with its last message, why it failed, and all its pull
+    /// requests (the endpoint's list has only the open ones).
+    pub async fn show(&self, thread: &str) -> Result<Value> {
+        let out = self.run(&["thread", "show", "--json", "--messages", "1", thread], "").await?;
+        serde_json::from_str(&out).context("t3 thread show returned bad JSON")
+    }
+
+    // ---------- git ----------
 
     pub async fn branches(&self, root: &str) -> Result<Branches> {
         let git = |args: Vec<&str>| {
@@ -498,234 +336,16 @@ impl T3 {
         let caches = self.home.join("caches");
         harness_list(&read("model-manifest.json"), &read("settings.json"), &|id| read_json(caches.join(format!("{id}.json"))))
     }
-
-    /// "Claude · Haiku 5.5 · Low" for timeline text.
-    pub fn harness_label(&self, h: &Harness) -> String {
-        harness_label_in(&self.harnesses(), h)
-    }
-
-    // ---------- threads ----------
-
-    /// The link of a thread. Empty when there is no thread or T3 Code does not know it.
-    pub async fn thread_link(&self, id: &str) -> String {
-        if id.is_empty() {
-            return String::new();
-        }
-        self.thread_show(id).await.map(|t| t.link).unwrap_or_default()
-    }
-
-    pub async fn thread_show(&self, id: &str) -> Result<ThreadState> {
-        let out = self
-            .run(&["thread", "show", "--json", "--messages", "4", id])
-            .await?;
-        let v: Value = serde_json::from_str(&out).context("t3 thread show returned bad JSON")?;
-        let t = &v["thread"];
-        let last_assistant = json_list(&v["messages"])
-            .rev()
-            .find(|m| m["role"].as_str() == Some("assistant"))
-            .and_then(|m| m["text"].as_str())
-            .unwrap_or_default()
-            .to_string();
-        Ok(ThreadState {
-            id: str_of(&t["threadId"]),
-            title: str_of(&t["title"]),
-            status: str_of(&t["status"]),
-            pending_requests: t["pendingRequestCount"].as_u64().unwrap_or(0),
-            latest_run_id: str_of(&t["latestRunId"]),
-            active_run_id: str_of(&t["activeRunId"]),
-            branch: str_of(&t["branch"]),
-            worktree_path: str_of(&t["worktreePath"]),
-            link: str_of(&t["link"]),
-            last_assistant,
-            pull_requests: json_list(&t["pullRequests"])
-                .map(|p| ThreadPr {
-                    host: str_of(&p["host"]),
-                    repository: str_of(&p["repository"]),
-                    number: p["number"].as_u64().unwrap_or(0),
-                    url: str_of(&p["url"]),
-                    state: str_of(&p["state"]),
-                })
-                .filter(|p| p.number > 0 && !p.repository.is_empty())
-                .collect(),
-            archived: t["archived"].as_bool().unwrap_or(false),
-            provider: str_of(&t["providerInstanceId"]),
-            model: str_of(&t["model"]),
-        })
-    }
-
-    /// The thread, when a new turn with this harness can go to it (see
-    /// `ThreadState::can_take_turn`). None for an empty id or a thread that is gone.
-    pub async fn reusable(&self, id: &str, h: &Harness) -> Option<ThreadState> {
-        if id.is_empty() {
-            return None;
-        }
-        self.thread_show(id).await.ok().filter(|s| s.can_take_turn(h))
-    }
-
-    /// Looks for a new thread by its title every 3 s, at most `tries` times,
-    /// until `stop` is true. A thread made more than 90 s before the search
-    /// does not count.
-    pub async fn find_new_thread(&self, project_id: &str, title: &str, tries: u32, stop: impl Fn() -> bool) -> Option<ThreadSummary> {
-        let started = chrono::Utc::now() - chrono::Duration::seconds(90);
-        for _ in 0..tries {
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            if stop() {
-                return None;
-            }
-            let Ok(list) = self.thread_list(project_id).await else { continue };
-            let found = list.into_iter().find(|t| {
-                t.title == title && chrono::DateTime::parse_from_rfc3339(&t.created_at).map(|d| d >= started).unwrap_or(true)
-            });
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
-    }
-
-    pub async fn thread_list(&self, project_id: &str) -> Result<Vec<ThreadSummary>> {
-        let out = self
-            .run(&["thread", "list", "--json", "--project", project_id])
-            .await?;
-        let v: Value = serde_json::from_str(&out).context("t3 thread list returned bad JSON")?;
-        Ok(json_list(&v)
-            .map(|t| ThreadSummary {
-                id: str_of(&t["threadId"]),
-                title: str_of(&t["title"]),
-                created_at: str_of(&t["createdAt"]),
-                link: str_of(&t["link"]),
-            })
-            .collect())
-    }
-
-    /// Sends a message and returns at once (no result tracking).
-    pub async fn send_no_wait(&self, thread_id: &str, message: &str) -> Result<()> {
-        let args = ["thread", "send", "--json", thread_id, "-"];
-        let t0 = std::time::Instant::now();
-        let out = self.run_piped(&args, message).await?;
-        trace(&args, t0, &out, out.status.success());
-        if !out.status.success() {
-            bail!(
-                "t3 thread send: {}",
-                first_lines(&String::from_utf8_lossy(&out.stderr), 4)
-            );
-        }
-        Ok(())
-    }
-
-    /// Runs one agent turn and waits until it ends. The agent must return
-    /// data that matches `schema`; it comes back in `TurnResult::output`.
-    pub async fn run_turn(
-        &self,
-        target: &TurnTarget,
-        message: &str,
-        schema: &Value,
-    ) -> Result<TurnResult> {
-        let schema_dir = crate::config::app_data_dir().join("schemas");
-        std::fs::create_dir_all(&schema_dir)?;
-        let schema_text = serde_json::to_string_pretty(schema)?;
-        let schema_path = schema_dir.join(format!("{:016x}.json", fnv1a(schema_text.as_bytes())));
-        if !schema_path.exists() {
-            std::fs::write(&schema_path, &schema_text)?;
-        }
-        let schema_arg = schema_path.to_string_lossy().to_string();
-
-        let mut args: Vec<String> = Vec::new();
-        match target {
-            TurnTarget::Start {
-                project_id,
-                title,
-                harness,
-                worktree_base,
-                branch,
-            } => {
-                args.extend(["thread", "start", "--title"].map(String::from));
-                args.push(title.clone());
-                if !harness.provider.is_empty() && !harness.model.is_empty() {
-                    args.extend([
-                        "--provider".into(),
-                        harness.provider.clone(),
-                        "--model".into(),
-                        harness.model.clone(),
-                    ]);
-                    for o in &harness.options {
-                        if !o.id.is_empty() && !o.value.is_empty() {
-                            args.extend(["--option".into(), format!("{}={}", o.id, o.value)]);
-                        }
-                    }
-                }
-                if !worktree_base.is_empty() {
-                    args.extend(["--worktree".into(), worktree_base.clone()]);
-                    if !branch.is_empty() {
-                        args.extend(["--branch".into(), branch.clone()]);
-                    }
-                }
-                args.extend([
-                    "--output-schema".into(),
-                    schema_arg,
-                    "--wait".into(),
-                    "--json".into(),
-                ]);
-                args.extend([project_id.clone(), "-".into()]);
-            }
-            TurnTarget::Send { thread_id } => {
-                args.extend(["thread", "send", "--output-schema"].map(String::from));
-                args.push(schema_arg);
-                args.extend([
-                    "--wait".into(),
-                    "--json".into(),
-                    thread_id.clone(),
-                    "-".into(),
-                ]);
-            }
-        }
-
-        let t0 = std::time::Instant::now();
-        crate::debug::log("t3", &format!("t3 {} started ({} message)", crate::debug::args_text(&args), crate::debug::size(message.len())));
-        let out = self.run_piped(&args, message).await?;
-        let code = out.status.code().unwrap_or(1);
-        // 2 = the agent waits for an answer: a normal end of a turn.
-        trace(&args, t0, &out, code == 0 || code == 2);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let parsed = stdout
-            .lines()
-            .rev()
-            .find_map(|l| {
-                serde_json::from_str::<Value>(l.trim())
-                    .ok()
-                    .filter(|v| v.is_object())
-            })
-            .or_else(|| serde_json::from_str::<Value>(stdout.trim()).ok());
-        let Some(v) = parsed else {
-            let msg = if stderr.trim().is_empty() {
-                stdout.to_string()
-            } else {
-                stderr.to_string()
-            };
-            bail!("T3 Code CLI failed (exit {code}): {}", first_lines(&msg, 6));
-        };
-        Ok(TurnResult {
-            exit_code: code,
-            thread_id: str_of(&v["threadId"]),
-            reply: str_of(&v["reply"]),
-            error: match &v["error"] {
-                Value::Null => String::new(),
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            },
-            output: v.get("output").filter(|o| !o.is_null()).cloned(),
-        })
-    }
 }
 
 // ---------- MCP ----------
 
-/// A short session with T3 Code's MCP endpoint, for the tools that the CLI
-/// does not have: settle, and read, steer or stop a thread (threads.rs). The endpoint takes only MCP client sessions, so the CLI
-/// issues one (`t3 auth session issue --subject mcp-client`, 5 minutes, the
-/// orchestration scopes). The token stays in memory and is never logged;
-/// `close` revokes it.
+/// How long a session's token lasts. The board opens a new one before that.
+const TTL: &str = "30m";
+
+/// A session with T3 Code's MCP endpoint that can only read. The CLI issues
+/// it (`t3 auth session issue --subject mcp-client`). The token stays in
+/// memory and is never logged; `close` revokes it.
 pub struct Mcp {
     t3: T3,
     http: reqwest::Client,
@@ -755,9 +375,9 @@ impl T3 {
         let url = format!("{}/mcp", self.origin()?.trim_end_matches('/'));
         let out = self
             .run(&[
-                "auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m",
-                "--label", "Prompt Factory", "--json",
-            ])
+                "auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--ttl", TTL,
+                "--label", "Prompt Factory 2", "--json",
+            ], "")
             .await?;
         let v: Value = serde_json::from_str(out.trim()).map_err(|_| anyhow!("t3 auth session issue did not return JSON"))?;
         let (token, auth_id) = (str_of(&v["token"]), str_of(&v["sessionId"]));
@@ -769,7 +389,7 @@ impl T3 {
         let init = serde_json::json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": { "name": "prompt-factory", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "prompt-factory-2", "version": env!("CARGO_PKG_VERSION") },
         });
         let started = match m.request("initialize", init).await {
             Ok(_) => m.notify("notifications/initialized").await,
@@ -831,18 +451,13 @@ impl Mcp {
         Ok(serde_json::from_str(text).unwrap_or(Value::Null))
     }
 
-    /// Settles the thread, like Settle in T3 Code's sidebar.
-    pub async fn settle(&mut self, thread_id: &str) -> Result<()> {
-        self.tool("t3_thread_organize", serde_json::json!({ "threadId": thread_id, "action": "settle" })).await.map(|_| ())
-    }
-
     /// Ends the MCP session and revokes the token. Failures are only logged:
-    /// the token ends by itself after 5 minutes.
+    /// the token ends by itself.
     pub async fn close(self) {
         if !self.session.is_empty() {
             let _ = self.http.delete(&self.url).bearer_auth(&self.token).header("Mcp-Session-Id", &self.session).send().await;
         }
-        if let Err(e) = self.t3.run(&["auth", "session", "revoke", &self.auth_id]).await {
+        if let Err(e) = self.t3.run(&["auth", "session", "revoke", &self.auth_id], "").await {
             crate::debug::error("t3", &format!("Could not revoke Prompt Factory's MCP session: {e}"));
         }
     }
@@ -986,6 +601,12 @@ fn codex_effort() -> ModelOption {
     }
 }
 
+/// The last line of the output that is a JSON object, else the whole output as JSON.
+fn last_json(out: &str) -> Option<Value> {
+    let line = out.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(Value::is_object));
+    line.or_else(|| serde_json::from_str(out.trim()).ok())
+}
+
 /// The JSON in the file. Null when the file is missing or bad.
 fn read_json(path: PathBuf) -> Value {
     std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
@@ -1005,32 +626,11 @@ fn first_lines(s: &str, n: usize) -> String {
         .to_string()
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::HarnessOption;
     use serde_json::json;
-
-    #[test]
-    fn a_new_turn_goes_only_to_a_free_thread_with_the_same_model() {
-        let h = Harness { provider: "claudeAgent".into(), model: "m1".into(), options: vec![] };
-        let free = ThreadState { status: "completed".into(), provider: "claudeAgent".into(), model: "m1".into(), ..Default::default() };
-        assert!(free.can_take_turn(&h));
-        assert!(free.can_take_turn(&Harness::default()), "the default agent: any model");
-        assert!(!ThreadState { active_run_id: "r".into(), ..free.clone() }.can_take_turn(&h), "busy");
-        assert!(!ThreadState { pending_requests: 1, ..free.clone() }.can_take_turn(&h), "waits for an approval");
-        assert!(!ThreadState { archived: true, ..free.clone() }.can_take_turn(&h), "archived");
-        assert!(!ThreadState { model: "m2".into(), ..free.clone() }.can_take_turn(&h), "another model");
-        assert!(!ThreadState { provider: "codex".into(), ..free }.can_take_turn(&h), "another provider");
-    }
 
     #[test]
     fn harnesses_follow_the_provider_lists() {
@@ -1072,10 +672,18 @@ mod tests {
         assert_eq!((w.name.as_str(), w.default_model.as_str(), w.models.len()), ("Work box", "oc/x", 1));
         // Disabled providers go last.
         assert_eq!(list.last().unwrap().id, "codex");
+    }
 
-        let h = Harness { provider: "codex".into(), model: "gpt-a".into(), options: vec![] };
-        assert_eq!(harness_label_in(&list, &h), format!("{} · GPT A", x.name));
-        assert_eq!(harness_label_in(&list, &Harness::default()), "Default harness");
+    #[test]
+    fn a_start_gives_only_the_flags_that_it_needs() {
+        let mut n = NewThread { project: "p1".into(), title: "PAY-1 Fix".into(), branch: "pay-1-fix".into(), ..Default::default() };
+        assert_eq!(n.args(), ["thread", "start", "--json", "--title", "PAY-1 Fix", "p1", "-"], "no base: no worktree and no branch");
+        n.base = "main".into();
+        n.agent = Harness { provider: "codex".into(), model: "gpt".into(), options: vec![HarnessOption { id: "reasoningEffort".into(), value: "high".into() }] };
+        let a = n.args();
+        assert_eq!(a[5..], ["--provider", "codex", "--model", "gpt", "--option", "reasoningEffort=high", "--worktree", "main", "--branch", "pay-1-fix", "p1", "-"]);
+        assert_eq!(last_json("note\n{\"threadId\":\"t1\"}\n").unwrap()["threadId"], "t1");
+        assert_eq!(last_json("{\n \"threadId\": \"t2\"\n}").unwrap()["threadId"], "t2");
     }
 
     #[test]

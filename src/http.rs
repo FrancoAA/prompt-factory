@@ -1,12 +1,12 @@
-//! One request to Jira, GitLab or GitHub, with its lines in the debug log.
+//! One request to Jira or GitLab, with its lines in the debug log.
 
 use crate::debug;
 use anyhow::{Context, Result};
 use reqwest::{Client, RequestBuilder, StatusCode};
 
 /// Sends a request and reads the body as text. `name` is the service, for the
-/// log and the errors. With `missing_ok` a 404 is a normal answer, not an error.
-pub async fn fetch(client: &Client, req: RequestBuilder, name: &str, unreachable: &'static str, missing_ok: bool) -> Result<(StatusCode, String)> {
+/// log and the errors.
+pub async fn fetch(client: &Client, req: RequestBuilder, name: &str, unreachable: &'static str) -> Result<(StatusCode, String)> {
     let area = name.to_lowercase();
     let req = req
         .header("Accept", "application/json")
@@ -25,12 +25,6 @@ pub async fn fetch(client: &Client, req: RequestBuilder, name: &str, unreachable
     };
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    if missing_ok && status == StatusCode::NOT_FOUND {
-        if let Some(w) = &what {
-            debug::log(&area, &format!("{w} → 404 in {} ms (not there)", debug::ms(t0)));
-        }
-    } else {
-        debug::http(&area, &what, t0, status, &text);
-    }
+    debug::http(&area, &what, t0, status, &text);
     Ok((status, text))
 }

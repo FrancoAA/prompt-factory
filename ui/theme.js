@@ -1,7 +1,6 @@
 "use strict";
-// Wears a theme: the one chosen in Settings → App → Appearance, else the one T3 Code
-// uses. Themes are JSON files in theme folders (src/themes.rs, themes/README.md);
-// none is built in. The palette engine below is a port of T3 Code's own
+// Wears the theme that the user has in T3 Code (src/themes.rs has the built-in
+// ones). The palette engine below is a port of T3 Code's own
 // (apps/web/src/themePalette.ts, createVividThemeColors), so a theme made from a
 // canvas and an accent gets the same colours here as in T3 Code.
 
@@ -212,63 +211,29 @@ const Theme = (() => {
 
   /**
    * The palette to wear, or null to keep the stock palette in styles.css.
-   * `prefs`: Settings → App → Appearance. `t3`: T3 Code's theme (the t3_theme command).
-   * `themes`: the theme files (the list_themes command).
+   * `t3`: T3 Code's theme (T3::theme). `themes`: the built-in ones.
    */
-  function resolve(prefs, t3, themes) {
-    const byId = (id) => (themes || []).find((t) => t.id === id && t.data);
+  function resolve(t3, themes) {
+    const byId = (id) => themes.find((t) => t.id === id && t.data);
     const stock = byId("t3-code");
     const base = stock ? (dark) => (dark ? stock.data.variants?.dark : stock.data.colors) : null;
     const sys = systemDark();
-    const chosen = prefs && prefs.theme ? byId(prefs.theme) : null;
-    if (chosen) {
-      const dark = prefs.mode === "dark" || (prefs.mode !== "light" && sys);
-      return palette(chosen.data, dark, base);
-    }
-    // Follow T3 Code: its custom theme file, else its built-in theme by id.
-    const file = t3 && t3.file && typeof t3.file === "object" ? t3.file : null;
+    // Its custom theme file, else its built-in theme by id.
+    const file = t3.file && typeof t3.file === "object" ? t3.file : null;
     if (file && (file.canvas || file.colors)) return palette(file, sys, base);
-    const id = (t3 && t3.id) || "";
+    const id = t3.id || "";
     const builtin = byId(id.replace(/^t3-(?!code|chat)/, "")) || stock;
     if (!builtin) return null;
     const dark = id === "light" ? false : id === "dark" ? true : sys;
     return palette(builtin.data, dark, base);
   }
 
-  /**
-   * Settings → App → Appearance → Contrast, 50 to 200 percent, as in T3 Code: the
-   * contrast of borders and muted text. More moves them toward the text
-   * colour, less toward the canvas.
-   */
-  function withContrast(colors, percent) {
-    const k = (percent || 100) / 100;
-    const canvas = parse(colors.canvas);
-    const text = parse(colors.text);
-    if (Math.abs(k - 1) < 0.001 || !canvas || !text) return colors;
-    const out = { ...colors };
-    const shift = (key, strength) => {
-      const c = parse(colors[key]);
-      if (!c) return;
-      out[key] = rgbStr(k > 1 ? mix(c, text, Math.min(0.9, (k - 1) * strength)) : mix(c, canvas, Math.min(0.9, (1 - k) * strength * 1.6)));
-    };
-    for (const key of ["border", "input", "toolbarBorder", "sidebarBorder"]) shift(key, 0.45);
-    for (const key of ["textMuted", "placeholder", "iconMuted", "sidebarMutedForeground"]) shift(key, 0.6);
-    return out;
-  }
-
+  /** The colour roles that styles.css uses. */
   const VARS = {
-    canvas: "--canvas", surface: "--surface", surfaceRaised: "--surface-raised", surfaceOverlay: "--surface-overlay",
+    canvas: "--canvas", surface: "--surface", surfaceOverlay: "--surface-overlay",
     text: "--text", textMuted: "--text-muted", border: "--border", input: "--input", focus: "--focus",
-    accent: "--accent", accentForeground: "--accent-fg", secondary: "--secondary", secondaryForeground: "--secondary-fg",
-    muted: "--muted", placeholder: "--placeholder", iconMuted: "--icon-muted",
-    error: "--error", errorForeground: "--error-fg", errorSurface: "--error-surface",
-    warning: "--warning", warningForeground: "--warning-fg", warningSurface: "--warning-surface",
-    accentSurface: "--accent-surface",
-    messageAction: "--qa",
-    codeBackground: "--code-bg", codeForeground: "--code-fg",
-    sidebar: "--sidebar", sidebarForeground: "--sidebar-fg", sidebarMutedForeground: "--sidebar-muted-fg",
-    sidebarControlSurface: "--sidebar-control", sidebarRowHover: "--row-hover", sidebarRowActive: "--row-active",
-    sidebarRowSelected: "--row-selected", sidebarBorder: "--sidebar-border", toolbarBorder: "--toolbar-border",
+    accent: "--accent", accentForeground: "--accent-fg",
+    error: "--error", warning: "--warning", messageAction: "--qa",
   };
 
   /**
@@ -307,7 +272,7 @@ const Theme = (() => {
     return pal ? pal.appearance : "dark";
   }
 
-  return { apply, resolve, palette, withContrast, vivid };
+  return { apply, resolve };
 })();
 
 // macOS: T3 Code shows the Apple system font there, so the sans stack puts it first (styles.css).

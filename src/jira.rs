@@ -45,62 +45,14 @@ pub struct Ticket {
     pub updated: String,
     pub url: String,
     pub description: String,
-    /// A local task: it lives only in Prompt Factory (see tasks.rs).
-    pub local: bool,
-    /// The lane of a local task. Empty for a Jira ticket.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub lane: String,
-    /// The board source that made the card, for example a GitLab source. Empty: Jira or the user.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
-    pub id: String,
     pub author: String,
-    /// Cloud `accountId`, or the Data Center user name. Used for mentions and "is it mine".
-    pub author_id: String,
     pub created: String,
-    pub updated: String,
     pub body: String,
-}
-
-/// A file attached to a ticket. The URLs stay in the backend: the page asks for
-/// the file by id, and the backend adds the Jira credentials.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Attachment {
-    pub id: String,
-    pub filename: String,
-    pub mime_type: String,
-    pub size: u64,
-    pub created: String,
-    pub author: String,
-    pub has_thumbnail: bool,
-    #[serde(skip)]
-    pub content_url: String,
-    #[serde(skip)]
-    pub thumbnail_url: String,
-}
-
-/// What the ticket panel reads on open: the description and comments with
-/// image markers (`!att:<id>!` or `!<file name>!`), and the attachments.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Details {
-    pub description: String,
-    pub comments: Vec<Comment>,
-    pub attachments: Vec<Attachment>,
-}
-
-/// The user a reply mentions.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Mention {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,13 +62,6 @@ pub struct Transition {
     pub name: String,
     pub to_status: String,
     pub to_category: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusInfo {
-    pub name: String,
-    pub category: String,
 }
 
 const FIELDS: &str =
@@ -138,7 +83,7 @@ impl Jira {
             format!("Bearer {}", token.trim())
         };
         let http = reqwest::Client::builder()
-            .user_agent("prompt-factory/0.1")
+            .user_agent("prompt-factory-2")
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self {
@@ -147,10 +92,6 @@ impl Jira {
             auth,
             cloud,
         })
-    }
-
-    pub fn is_cloud(&self) -> bool {
-        self.cloud
     }
 
     fn api(&self, path: &str) -> String {
@@ -168,7 +109,7 @@ impl Jira {
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
         let req = req.header("Authorization", &self.auth);
-        let (status, text) = crate::http::fetch(&self.http, req, "Jira", "Cannot reach Jira", false).await?;
+        let (status, text) = crate::http::fetch(&self.http, req, "Jira", "Cannot reach Jira").await?;
         if !status.is_success() {
             let detail = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -316,7 +257,7 @@ impl Jira {
             )
             .await?;
         let mut list: Vec<Comment> = json_list(&v["comments"])
-            .map(|c| comment_of(c, None))
+            .map(comment_of)
             .collect();
         // Some servers ignore orderBy. Keep the newest `max`, oldest first.
         list.sort_by(|a, b| a.created.cmp(&b.created));
@@ -350,160 +291,6 @@ impl Jira {
         Ok(())
     }
 
-    pub async fn set_label(&self, key: &str, label: &str, present: bool) -> Result<()> {
-        let op = if present { "add" } else { "remove" };
-        self.send(
-            self.http
-                .put(self.api(&format!("issue/{key}")))
-                .json(&json!({ "update": { "labels": [ { op: label } ] } })),
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn add_comment(&self, key: &str, text: &str) -> Result<()> {
-        self.post_comment(key, text, None).await.map(|_| ())
-    }
-
-    fn comment_body(&self, text: &str, mention: Option<&Mention>) -> Value {
-        if self.cloud {
-            let mut doc = adf_from_text(text);
-            if let Some(m) = mention.filter(|m| !m.id.is_empty()) {
-                let node = json!({ "type": "mention", "attrs": { "id": m.id, "text": format!("@{}", m.name) } });
-                match doc["content"].as_array_mut().and_then(|c| c.first_mut()) {
-                    Some(first) => {
-                        let inline = first["content"].as_array_mut().expect("paragraph content");
-                        inline.insert(0, json!({ "type": "text", "text": " " }));
-                        inline.insert(0, node);
-                    }
-                    None => doc["content"] = json!([{ "type": "paragraph", "content": [node] }]),
-                }
-            }
-            json!({ "body": doc })
-        } else {
-            let text = wiki_from_text(text);
-            let text = match mention.filter(|m| !m.id.is_empty()) {
-                Some(m) => format!("[~{}] {text}", m.id),
-                None => text,
-            };
-            json!({ "body": text })
-        }
-    }
-
-    /// Adds a comment. `mention`: the author of the comment this one answers.
-    pub async fn post_comment(&self, key: &str, text: &str, mention: Option<&Mention>) -> Result<Comment> {
-        let v = self
-            .send(
-                self.http
-                    .post(self.api(&format!("issue/{key}/comment")))
-                    .json(&self.comment_body(text, mention)),
-            )
-            .await?;
-        Ok(comment_of(&v, None))
-    }
-
-    pub async fn delete_comment(&self, key: &str, id: &str) -> Result<()> {
-        self.send(self.http.delete(self.api(&format!("issue/{key}/comment/{id}"))))
-            .await?;
-        Ok(())
-    }
-
-    /// The description, all comments (up to 300) and the attachments, for the ticket panel.
-    /// Images keep their place in the text as markers the page can show.
-    pub async fn details(&self, key: &str) -> Result<Details> {
-        let v = self
-            .send(
-                self.http
-                    .get(self.api(&format!("issue/{key}")))
-                    .query(&[("fields", "description,attachment"), ("expand", "renderedFields")]),
-            )
-            .await?;
-        let description = rich_text_marked(&v["fields"]["description"], &attachment_ids(&v["renderedFields"]["description"]));
-        let attachments = json_list(&v["fields"]["attachment"])
-            .map(attachment_of)
-            .collect();
-        let mut comments = Vec::new();
-        let mut start = 0usize;
-        loop {
-            let page = self
-                .send(
-                    self.http
-                        .get(self.api(&format!("issue/{key}/comment")))
-                        .query(&[
-                            ("orderBy", "created"),
-                            ("expand", "renderedBody"),
-                            ("maxResults", "100"),
-                            ("startAt", &start.to_string()),
-                        ]),
-                )
-                .await?;
-            let list = page["comments"].as_array().cloned().unwrap_or_default();
-            let n = list.len();
-            comments.extend(list.iter().map(|c| comment_of(c, Some(&attachment_ids(&c["renderedBody"])))));
-            start += n;
-            let total = page["total"].as_u64().unwrap_or(0) as usize;
-            if n == 0 || start >= total || comments.len() >= 300 {
-                break;
-            }
-        }
-        comments.sort_by(|a, b| a.created.cmp(&b.created));
-        Ok(Details { description, comments, attachments })
-    }
-
-    pub async fn attachment(&self, id: &str) -> Result<Attachment> {
-        let v = self.send(self.http.get(self.api(&format!("attachment/{id}")))).await?;
-        Ok(attachment_of(&v))
-    }
-
-    /// Downloads a file from the Jira site with the Jira credentials. Refuses
-    /// any other host, so the credentials never go to a different server.
-    pub async fn download(&self, url: &str) -> Result<(Vec<u8>, String)> {
-        const MAX: usize = 60 * 1024 * 1024;
-        let site = reqwest::Url::parse(&self.site)?;
-        let target = reqwest::Url::parse(url).context("Bad attachment URL")?;
-        if target.scheme() != site.scheme() || target.host_str() != site.host_str() || target.port_or_known_default() != site.port_or_known_default() {
-            bail!("The attachment is not on the Jira site.");
-        }
-        let what = crate::debug::on().then(|| format!("GET {} (file)", crate::debug::url_text(&target)));
-        let t0 = std::time::Instant::now();
-        let resp = self
-            .http
-            .get(target)
-            .header("Authorization", &self.auth)
-            .header("Accept", "*/*")
-            .timeout(std::time::Duration::from_secs(120))
-            .send()
-            .await
-            .inspect_err(|e| {
-                if let Some(w) = &what {
-                    crate::debug::error("jira", &format!("{w} failed: {}", crate::debug::chain(e)));
-                }
-            })
-            .context("Cannot reach Jira")?;
-        if let Some(w) = &what {
-            let line = format!("{w} → {} in {} ms, {}", resp.status().as_u16(), crate::debug::ms(t0), resp.content_length().map_or("unknown size".into(), |n| crate::debug::size(n as usize)));
-            if resp.status().is_success() { crate::debug::log("jira", &line) } else { crate::debug::error("jira", &line) }
-        }
-        if !resp.status().is_success() {
-            bail!("Jira returned {} for the attachment.", resp.status());
-        }
-        if resp.content_length().is_some_and(|n| n as usize > MAX) {
-            bail!("The attachment is larger than 60 MB.");
-        }
-        let mime = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/octet-stream")
-            .to_string();
-        let bytes = resp.bytes().await?;
-        if bytes.len() > MAX {
-            bail!("The attachment is larger than 60 MB.");
-        }
-        Ok((bytes.to_vec(), mime))
-    }
-
-    /// Statuses used by the given projects. Falls back to all statuses.
     /// The projects the user can see, by name.
     pub async fn projects(&self) -> Result<Vec<JiraProject>> {
         let mut out = Vec::new();
@@ -532,113 +319,10 @@ impl Jira {
         Ok(out)
     }
 
-    /// The issue types that can be created in a project (no sub-tasks).
-    pub async fn issue_types(&self, project: &str) -> Result<Vec<IssueType>> {
-        let v = self
-            .send(self.http.get(self.api(&format!("issue/createmeta/{project}/issuetypes"))).query(&[("maxResults", "100")]))
-            .await?;
-        // Cloud names the list `issueTypes`, Data Center `values`.
-        let list = v["issueTypes"].as_array().or_else(|| v["values"].as_array()).cloned().unwrap_or_default();
-        Ok(list
-            .iter()
-            .filter(|t| !t["subtask"].as_bool().unwrap_or(false))
-            .map(|t| IssueType { id: s(&t["id"]), name: s(&t["name"]) })
-            .collect())
-    }
-
-    /// The fields of the create screen of a project and issue type.
-    pub async fn create_fields(&self, project: &str, type_id: &str) -> Result<CreateScreen> {
-        let v = self
-            .send(
-                self.http
-                    .get(self.api(&format!("issue/createmeta/{project}/issuetypes/{type_id}")))
-                    .query(&[("maxResults", "200")]),
-            )
-            .await?;
-        let list = v["fields"].as_array().or_else(|| v["values"].as_array()).cloned().unwrap_or_default();
-        Ok(create_screen(&list))
-    }
-
-    /// Makes a Jira issue. Returns its key.
-    pub async fn create_issue(&self, new: &NewIssue, screen: &CreateScreen, me: Option<&Me>) -> Result<String> {
-        let has = |id: &str| screen.on_screen.iter().any(|f| f == id);
-        let mut fields = serde_json::Map::new();
-        fields.insert("project".into(), json!({ "key": new.project }));
-        fields.insert("issuetype".into(), json!({ "id": new.issue_type }));
-        fields.insert("summary".into(), json!(new.summary.trim()));
-        if has("description") && !new.description.trim().is_empty() {
-            let d = new.description.trim();
-            fields.insert("description".into(), if self.cloud { adf_from_text(d) } else { json!(wiki_from_text(d)) });
-        }
-        if has("priority") && !new.priority.is_empty() {
-            fields.insert("priority".into(), json!({ "name": new.priority }));
-        }
-        if has("labels") && !new.labels.is_empty() {
-            let labels: Vec<String> = new.labels.iter().map(|l| l.replace(' ', "-")).collect();
-            fields.insert("labels".into(), json!(labels));
-        }
-        if new.assign_to_me
-            && has("assignee")
-            && let Some(m) = me
-        {
-            fields.insert("assignee".into(), if self.cloud { json!({ "accountId": m.account_id }) } else { json!({ "name": m.account_id }) });
-        }
-        // Each field that Jira needs must have a value.
-        for f in &screen.fields {
-            let value = new.fields.get(&f.id).cloned().unwrap_or(Value::Null);
-            if let Some(v) = field_value(f, &value)? {
-                fields.insert(f.id.clone(), v);
-            }
-        }
-        let v = self.send(self.http.post(self.api("issue")).json(&json!({ "fields": fields }))).await?;
-        let key = s(&v["key"]);
-        if key.is_empty() {
-            bail!("Jira did not return the key of the new issue.");
-        }
-        Ok(key)
-    }
-
-    /// Links two issues with Jira's "Relates" link type.
-    pub async fn relate(&self, a: &str, b: &str) -> Result<()> {
-        let body = json!({ "type": { "name": "Relates" }, "inwardIssue": { "key": a }, "outwardIssue": { "key": b } });
-        self.send(self.http.post(self.api("issueLink")).json(&body)).await.map(|_| ())
-    }
-
-    /// Assigns the issue to me. For a create screen with no assignee field.
-    pub async fn assign(&self, key: &str, me: &Me) -> Result<()> {
-        let body = if self.cloud { json!({ "accountId": me.account_id }) } else { json!({ "name": me.account_id }) };
-        self.send(self.http.put(self.api(&format!("issue/{key}/assignee"))).json(&body)).await.map(|_| ())
-    }
-
-    pub async fn statuses(&self, project_keys: &[String]) -> Result<Vec<StatusInfo>> {
-        let mut out: Vec<StatusInfo> = Vec::new();
-        for p in project_keys {
-            if let Ok(v) = self
-                .send(self.http.get(self.api(&format!("project/{p}/statuses"))))
-                .await
-            {
-                for it in json_list(&v) {
-                    for st in json_list(&it["statuses"]) {
-                        out.push(StatusInfo {
-                            name: s(&st["name"]),
-                            category: s(&st["statusCategory"]["key"]),
-                        });
-                    }
-                }
-            }
-        }
-        if out.is_empty() {
-            let v = self.send(self.http.get(self.api("status"))).await?;
-            for st in json_list(&v) {
-                out.push(StatusInfo {
-                    name: s(&st["name"]),
-                    category: s(&st["statusCategory"]["key"]),
-                });
-            }
-        }
-        out.sort();
-        out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
-        Ok(out)
+    /// All statuses, by name, each once.
+    pub async fn statuses(&self) -> Result<Vec<String>> {
+        let v = self.send(self.http.get(self.api("status"))).await?;
+        Ok(unique_names(json_list(&v).map(|st| s(&st["name"]))))
     }
 
     fn ticket(&self, i: &Value) -> Ticket {
@@ -666,7 +350,6 @@ impl Jira {
             created: s(&f["created"]),
             updated: s(&f["updated"]),
             description: rich_text(&f["description"]),
-            ..Default::default()
         }
     }
 }
@@ -679,59 +362,8 @@ fn s(v: &Value) -> String {
     }
 }
 
-/// `media`: the attachment ids of the comment's images, in order (from its rendered HTML).
-/// With them the body keeps image markers; without them, plain text for prompts.
-fn comment_of(c: &Value, media: Option<&[String]>) -> Comment {
-    let a = &c["author"];
-    Comment {
-        id: s(&c["id"]),
-        author: s(&a["displayName"]),
-        author_id: if a["accountId"].is_string() { s(&a["accountId"]) } else { s(&a["name"]) },
-        created: s(&c["created"]),
-        updated: s(&c["updated"]),
-        body: match media {
-            Some(ids) => rich_text_marked(&c["body"], ids),
-            None => rich_text(&c["body"]),
-        },
-    }
-}
-
-fn attachment_of(a: &Value) -> Attachment {
-    let thumbnail_url = s(&a["thumbnail"]);
-    Attachment {
-        id: s(&a["id"]),
-        filename: s(&a["filename"]),
-        mime_type: s(&a["mimeType"]),
-        size: a["size"].as_u64().unwrap_or(0),
-        created: s(&a["created"]),
-        author: s(&a["author"]["displayName"]),
-        has_thumbnail: !thumbnail_url.is_empty(),
-        content_url: s(&a["content"]),
-        thumbnail_url,
-    }
-}
-
-/// The attachment ids in rendered Jira HTML, in order. An image inside a link
-/// to the same file counts once.
-fn attachment_ids(html: &Value) -> Vec<String> {
-    let html = html.as_str().unwrap_or("");
-    const PATTERNS: [&str; 4] = ["attachment/content/", "secure/attachment/", "attachment/thumbnail/", "data-attachment-id=\""];
-    let mut found: Vec<(usize, String)> = Vec::new();
-    for p in PATTERNS {
-        let mut from = 0;
-        while let Some(i) = html[from..].find(p) {
-            let at = from + i + p.len();
-            let id: String = html[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !id.is_empty() {
-                found.push((from + i, id));
-            }
-            from = at;
-        }
-    }
-    found.sort();
-    let mut ids: Vec<String> = found.into_iter().map(|(_, id)| id).collect();
-    ids.dedup();
-    ids
+fn comment_of(c: &Value) -> Comment {
+    Comment { author: s(&c["author"]["displayName"]), created: s(&c["created"]), body: rich_text(&c["body"]) }
 }
 
 /// Names with no empty or double entry, in A-Z order.
@@ -808,48 +440,23 @@ fn jira_error_text(v: &Value) -> String {
 /// Converts a Jira description or comment to plain text.
 /// Cloud returns Atlassian Document Format (JSON). Data Center returns wiki text.
 pub fn rich_text(v: &Value) -> String {
-    rich_text_with(v, &mut Media { ids: &[], next: 0, marked: false })
-}
-
-/// Like `rich_text`, but each image becomes a marker for the ticket panel:
-/// `!att:<id>!` when its attachment is known, else `!<file name>!` (wiki style,
-/// as Data Center writes it).
-pub fn rich_text_marked(v: &Value, ids: &[String]) -> String {
-    rich_text_with(v, &mut Media { ids, next: 0, marked: true })
-}
-
-struct Media<'a> {
-    ids: &'a [String],
-    next: usize,
-    marked: bool,
-}
-
-fn rich_text_with(v: &Value, media: &mut Media) -> String {
     match v {
         Value::String(s) => s.trim().to_string(),
         Value::Object(_) => {
             let mut out = String::new();
-            adf_walk(v, &mut out, 0, media);
+            adf_walk(v, &mut out, 0);
             collapse_blank_lines(out.trim())
         }
         _ => String::new(),
     }
 }
 
-fn adf_walk(node: &Value, out: &mut String, depth: usize, media: &mut Media) {
+fn adf_walk(node: &Value, out: &mut String, depth: usize) {
     let t = node["type"].as_str().unwrap_or("");
     match t {
         "media" => {
             let alt = node["attrs"]["alt"].as_str().unwrap_or("").trim();
-            let id = media.ids.get(media.next).cloned();
-            media.next += 1;
-            let mark = match (media.marked, id) {
-                (true, Some(id)) => format!("!att:{id}!"),
-                (true, None) if !alt.is_empty() && !alt.contains('!') => format!("!{alt}!"),
-                _ if !alt.is_empty() => format!("[image: {alt}]"),
-                _ => "[image]".to_string(),
-            };
-            out.push_str(&mark);
+            out.push_str(&if alt.is_empty() { "[image]".to_string() } else { format!("[image: {alt}]") });
             out.push('\n');
         }
         "text" => out.push_str(node["text"].as_str().unwrap_or("")),
@@ -887,7 +494,7 @@ fn adf_walk(node: &Value, out: &mut String, depth: usize, media: &mut Media) {
                     } else {
                         out.push_str("- ");
                     }
-                    adf_walk(item, out, depth + 1, media);
+                    adf_walk(item, out, depth + 1);
                     if !out.ends_with('\n') {
                         out.push('\n');
                     }
@@ -896,14 +503,14 @@ fn adf_walk(node: &Value, out: &mut String, depth: usize, media: &mut Media) {
                 out.push_str("| ");
                 for c in children.into_iter().flatten() {
                     let mut cell = String::new();
-                    adf_walk(c, &mut cell, depth, media);
+                    adf_walk(c, &mut cell, depth);
                     out.push_str(cell.trim().replace('\n', " ").as_str());
                     out.push_str(" | ");
                 }
                 out.push('\n');
             } else {
                 for c in children.into_iter().flatten() {
-                    adf_walk(c, out, depth, media);
+                    adf_walk(c, out, depth);
                 }
             }
             if t == "codeBlock" {
@@ -938,7 +545,7 @@ fn collapse_blank_lines(s: &str) -> String {
     out.trim().to_string()
 }
 
-/// A Jira project, for the New task dialog.
+/// A Jira project, for the Project filter.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JiraProject {
@@ -950,276 +557,6 @@ fn project_of(v: &Value) -> JiraProject {
     JiraProject { key: s(&v["key"]), name: s(&v["name"]) }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IssueType {
-    pub id: String,
-    pub name: String,
-}
-
-/// A value the user can choose for a field.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FieldOption {
-    pub id: String,
-    pub name: String,
-}
-
-/// A field of the create screen that Prompt Factory asks for: a required
-/// field with no default value that is not one of the usual fields.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateField {
-    pub id: String,
-    pub name: String,
-    /// text | textarea | number | date | select | multiselect | unsupported
-    pub kind: String,
-    pub options: Vec<FieldOption>,
-}
-
-/// The create screen of a project and issue type.
-#[derive(Debug, Clone, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateScreen {
-    /// The ids of all fields on the screen. Jira refuses a field that is not on it.
-    pub on_screen: Vec<String>,
-    /// The required fields that Prompt Factory must ask for.
-    pub fields: Vec<CreateField>,
-    /// The priorities the screen allows.
-    pub priorities: Vec<String>,
-}
-
-/// What the New task dialog sends to make a Jira issue.
-#[derive(Debug, Clone, serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-pub struct NewIssue {
-    pub project: String,
-    /// The issue type id.
-    pub issue_type: String,
-    pub summary: String,
-    pub description: String,
-    pub priority: String,
-    pub labels: Vec<String>,
-    pub assign_to_me: bool,
-    /// The values of the required fields, by field id: a string, or a list of
-    /// option ids for a multiselect.
-    pub fields: std::collections::BTreeMap<String, Value>,
-    /// The board lane to put the new ticket in. Jira does not get it; empty
-    /// leaves the ticket where its first status puts it.
-    pub lane: String,
-    /// The board that shows the new ticket (its JQL may not return it). Empty: the first board.
-    pub board: String,
-}
-
-/// Fields that the dialog fills by itself, or that Jira fills.
-const OWN_FIELDS: [&str; 9] = ["project", "issuetype", "summary", "description", "priority", "labels", "assignee", "reporter", "attachment"];
-
-fn create_screen(list: &[Value]) -> CreateScreen {
-    let mut screen = CreateScreen::default();
-    for f in list {
-        let id = if f["fieldId"].is_string() { s(&f["fieldId"]) } else { s(&f["key"]) };
-        if id.is_empty() {
-            continue;
-        }
-        screen.on_screen.push(id.clone());
-        let options: Vec<FieldOption> = json_list(&f["allowedValues"])
-            .map(|o| FieldOption {
-                id: s(&o["id"]),
-                name: if o["value"].is_string() { s(&o["value"]) } else { s(&o["name"]) },
-            })
-            .filter(|o| !o.id.is_empty())
-            .collect();
-        if id == "priority" {
-            screen.priorities = options.iter().map(|o| o.name.clone()).collect();
-        }
-        let required = f["required"].as_bool().unwrap_or(false);
-        let has_default = f["hasDefaultValue"].as_bool().unwrap_or(false);
-        if !required || has_default || OWN_FIELDS.contains(&id.as_str()) {
-            continue;
-        }
-        let schema = &f["schema"];
-        let custom = s(&schema["custom"]);
-        let kind = match (s(&schema["type"]).as_str(), s(&schema["items"]).as_str()) {
-            ("string", _) if custom.ends_with(":textarea") => "textarea",
-            ("string", _) => "text",
-            ("number", _) => "number",
-            ("date", _) => "date",
-            ("option" | "component" | "version" | "priority", _) if !options.is_empty() => "select",
-            ("array", "option" | "component" | "version") if !options.is_empty() => "multiselect",
-            ("array", "string") => "labels",
-            _ => "unsupported",
-        };
-        screen.fields.push(CreateField { id, name: s(&f["name"]), kind: kind.into(), options });
-    }
-    screen
-}
-
-/// The JSON value of a field from what the user gave.
-fn field_value(f: &CreateField, v: &Value) -> Result<Option<Value>> {
-    let text = match v {
-        Value::String(t) => t.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    };
-    let ids: Vec<String> = match v {
-        Value::Array(a) => a.iter().map(s).filter(|x| !x.is_empty()).collect(),
-        _ if !text.is_empty() => vec![text.clone()],
-        _ => vec![],
-    };
-    if ids.is_empty() {
-        bail!("Fill \"{}\": Jira needs it.", f.name);
-    }
-    Ok(Some(match f.kind.as_str() {
-        "text" | "textarea" | "date" => json!(text),
-        "number" => json!(text.parse::<f64>().map_err(|_| anyhow!("\"{}\" must be a number.", f.name))?),
-        "select" => json!({ "id": ids[0] }),
-        "multiselect" => json!(ids.iter().map(|i| json!({ "id": i })).collect::<Vec<_>>()),
-        "labels" => json!(ids.iter().flat_map(|i| i.split([',', ' '])).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>()),
-        _ => bail!("Prompt Factory cannot fill \"{}\". Create the task in Prompt Factory only, or create it in Jira.", f.name),
-    }))
-}
-
-/// Text as an ADF document, with the light Markdown that agents write:
-/// paragraphs (a blank line between them), lines in a paragraph, `- ` or
-/// `* ` bullets, `1.` numbered items, `code` and **bold**.
-fn adf_from_text(text: &str) -> Value {
-    let mut content: Vec<Value> = Vec::new();
-    for block in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
-        // Lines of a block: a run of list items becomes one list.
-        let mut lines: Vec<&str> = Vec::new();
-        let mut items: Vec<Value> = Vec::new();
-        let mut ordered = false;
-        let flush_lines = |lines: &mut Vec<&str>, content: &mut Vec<Value>| {
-            if lines.is_empty() {
-                return;
-            }
-            let mut inline = Vec::new();
-            for (i, line) in lines.iter().enumerate() {
-                if i > 0 {
-                    inline.push(json!({ "type": "hardBreak" }));
-                }
-                inline.extend(adf_inline(line));
-            }
-            content.push(json!({ "type": "paragraph", "content": inline }));
-            lines.clear();
-        };
-        let flush_items = |items: &mut Vec<Value>, ordered: bool, content: &mut Vec<Value>| {
-            if !items.is_empty() {
-                content.push(json!({ "type": if ordered { "orderedList" } else { "bulletList" }, "content": std::mem::take(items) }));
-            }
-        };
-        for line in block.lines() {
-            match list_item(line) {
-                Some((num, rest)) => {
-                    flush_lines(&mut lines, &mut content);
-                    if !items.is_empty() && num != ordered {
-                        flush_items(&mut items, ordered, &mut content);
-                    }
-                    ordered = num;
-                    items.push(json!({ "type": "listItem", "content": [{ "type": "paragraph", "content": adf_inline(rest) }] }));
-                }
-                None => {
-                    flush_items(&mut items, ordered, &mut content);
-                    lines.push(line);
-                }
-            }
-        }
-        flush_lines(&mut lines, &mut content);
-        flush_items(&mut items, ordered, &mut content);
-    }
-    json!({ "type": "doc", "version": 1, "content": content })
-}
-
-/// A Markdown list line: (numbered, the text after the marker).
-fn list_item(line: &str) -> Option<(bool, &str)> {
-    let t = line.trim_start();
-    if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-        return Some((false, rest));
-    }
-    let digits = t.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && digits < 4 {
-        let rest = &t[digits..];
-        if let Some(r) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
-            return Some((true, r));
-        }
-    }
-    None
-}
-
-/// The text nodes of one line: `code` and **bold** get their marks.
-fn adf_inline(line: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut push = |text: &str, mark: Option<&str>| {
-        if text.is_empty() {
-            return;
-        }
-        match mark {
-            Some(m) => out.push(json!({ "type": "text", "text": text, "marks": [{ "type": m }] })),
-            None => out.push(json!({ "type": "text", "text": text })),
-        }
-    };
-    let mut rest = line;
-    while !rest.is_empty() {
-        let code = rest.find('`');
-        let bold = rest.find("**");
-        // The first marker that has its end on the line.
-        let next = match (code, bold) {
-            (Some(c), Some(b)) if b < c => Some((b, "**", "strong")),
-            (Some(c), _) => Some((c, "`", "code")),
-            (None, Some(b)) => Some((b, "**", "strong")),
-            (None, None) => None,
-        };
-        let Some((at, marker, mark)) = next else { break };
-        let after = &rest[at + marker.len()..];
-        match after.find(marker).filter(|&end| end > 0) {
-            Some(end) => {
-                push(&rest[..at], None);
-                push(&after[..end], Some(mark));
-                rest = &after[end + marker.len()..];
-            }
-            None => {
-                // No end: the marker is ordinary text.
-                push(&rest[..at + marker.len()], None);
-                rest = after;
-            }
-        }
-    }
-    push(rest, None);
-    // Next to each other, plain texts make one node (fewer nodes, same text).
-    let mut merged: Vec<Value> = Vec::new();
-    for v in out {
-        match (merged.last_mut(), v.get("marks").is_none()) {
-            (Some(last), true) if last.get("marks").is_none() => {
-                let joined = format!("{}{}", last["text"].as_str().unwrap_or_default(), v["text"].as_str().unwrap_or_default());
-                last["text"] = json!(joined);
-            }
-            _ => merged.push(v),
-        }
-    }
-    merged
-}
-
-/// The same light Markdown as Jira Data Center wiki markup: `code` becomes
-/// {{code}} and **bold** becomes *bold*. Bullets and numbers stay: "- " and
-/// "1. " lines read as lists there too.
-fn wiki_from_text(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let mut out = String::new();
-            for v in adf_inline(line) {
-                let t = v["text"].as_str().unwrap_or_default();
-                match v["marks"][0]["type"].as_str() {
-                    Some("code") => out.push_str(&format!("{{{{{t}}}}}")),
-                    Some("strong") => out.push_str(&format!("*{t}*")),
-                    _ => out.push_str(t),
-                }
-            }
-            out
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1228,30 +565,6 @@ mod tests {
     fn error_text_names_the_field_not_its_id() {
         let v = json!({ "errorMessages": [], "errors": { "customfield_11142": "Planned Fix version is required.", "summary": "Too long." } });
         assert_eq!(jira_error_text(&v), "Planned Fix version is required. summary: Too long.");
-    }
-
-    #[test]
-    fn create_screen_asks_only_for_required_fields_with_no_default() {
-        let list = json!([
-            { "fieldId": "summary", "name": "Summary", "required": true, "schema": { "type": "string" } },
-            { "fieldId": "priority", "name": "Priority", "required": false, "schema": { "type": "priority" },
-              "allowedValues": [{ "id": "2", "name": "High" }, { "id": "3", "name": "Medium" }] },
-            { "fieldId": "components", "name": "Component", "required": true, "schema": { "type": "array", "items": "component" },
-              "allowedValues": [{ "id": "10", "name": "Web" }] },
-            { "fieldId": "customfield_1", "name": "Team", "required": true, "schema": { "type": "option", "custom": "x:select" },
-              "allowedValues": [{ "id": "7", "value": "Blue" }] },
-            { "fieldId": "customfield_2", "name": "Notes", "required": true, "hasDefaultValue": true, "schema": { "type": "string" } },
-            { "fieldId": "customfield_3", "name": "Who", "required": true, "schema": { "type": "user" } }
-        ]);
-        let sc = create_screen(list.as_array().unwrap());
-        assert_eq!(sc.priorities, vec!["High", "Medium"]);
-        assert!(sc.on_screen.contains(&"priority".to_string()));
-        let kinds: Vec<(&str, &str)> = sc.fields.iter().map(|f| (f.id.as_str(), f.kind.as_str())).collect();
-        assert_eq!(kinds, vec![("components", "multiselect"), ("customfield_1", "select"), ("customfield_3", "unsupported")]);
-        assert_eq!(sc.fields[1].options[0].name, "Blue");
-        assert_eq!(field_value(&sc.fields[0], &json!(["10"])).unwrap(), Some(json!([{ "id": "10" }])));
-        assert!(field_value(&sc.fields[1], &json!("")).is_err());
-        assert!(field_value(&sc.fields[2], &json!("x")).is_err());
     }
 
     #[test]
@@ -1297,54 +610,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn images_become_markers() {
-        let doc = json!({"type":"doc","version":1,"content":[
-            {"type":"paragraph","content":[{"type":"text","text":"See:"}]},
-            {"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"uuid-1","type":"file","alt":"shot.png"}}]},
-            {"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"uuid-2","type":"file","alt":"second.png"}}]}
-        ]});
-        assert_eq!(rich_text(&doc), "See:\n\n[image: shot.png]\n[image: second.png]");
-        let ids = attachment_ids(&json!(
-            "<p>See:</p><a href=\"/secure/attachment/10010/shot.png\"><img src=\"/rest/api/3/attachment/content/10010\"></a><img src=\"/rest/api/3/attachment/thumbnail/10011\">"
-        ));
-        assert_eq!(ids, ["10010", "10011"]);
-        assert_eq!(rich_text_marked(&doc, &ids), "See:\n\n!att:10010!\n!att:10011!");
-        assert_eq!(rich_text_marked(&doc, &ids[..1]), "See:\n\n!att:10010!\n!second.png!");
-    }
-
-    #[test]
-    fn reply_mentions_the_author() {
-        let j = Jira::new("https://acme.atlassian.net", "a@b.c", "t").unwrap();
-        let m = Mention { id: "acc-1".into(), name: "Sam Lee".into() };
-        let b = j.comment_body("Done.", Some(&m));
-        assert_eq!(b["body"]["content"][0]["content"][0]["type"], "mention");
-        assert_eq!(b["body"]["content"][0]["content"][0]["attrs"]["id"], "acc-1");
-        assert_eq!(b["body"]["content"][0]["content"][2]["text"], "Done.");
-        let dc = Jira::new("https://jira.corp.com", "", "t").unwrap();
-        assert_eq!(dc.comment_body("Done.", Some(&Mention { id: "slee".into(), name: "Sam".into() }))["body"], "[~slee] Done.");
-    }
-
-    #[test]
-    fn agent_markdown_becomes_adf_lists_and_marks() {
-        let v = adf_from_text("Done: `abc123` is **live**.\n- one `a/b`\n- two\n1. first\n\nlast `open");
-        let c = &v["content"];
-        assert_eq!(c[0]["type"], "paragraph");
-        assert_eq!(c[0]["content"][1], json!({ "type": "text", "text": "abc123", "marks": [{ "type": "code" }] }));
-        assert_eq!(c[0]["content"][3], json!({ "type": "text", "text": "live", "marks": [{ "type": "strong" }] }));
-        assert_eq!(c[1]["type"], "bulletList");
-        assert_eq!(c[1]["content"].as_array().unwrap().len(), 2);
-        assert_eq!(c[1]["content"][0]["content"][0]["content"][1]["marks"][0]["type"], "code");
-        assert_eq!(c[2]["type"], "orderedList");
-        // A backtick with no end stays text.
-        assert_eq!(c[3]["content"], json!([{ "type": "text", "text": "last `open" }]));
-        assert_eq!(rich_text(&v).lines().next(), Some("Done: abc123 is live."));
-        assert_eq!(wiki_from_text("`a` and **b**\n- c"), "{{a}} and *b*\n- c");
-    }
-
-    #[test]
-    fn adf_roundtrip_paragraphs() {
-        let v = adf_from_text("a\nb\n\nc");
-        assert_eq!(rich_text(&v), "a\nb\n\nc");
-    }
 }

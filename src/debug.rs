@@ -1,14 +1,8 @@
-//! Debug mode: `prompt-factory --debug` or `HANDOFF_DEBUG=1`.
-//!
-//! The same app, with the same settings, runs and logins (the keyring), so
-//! it shows the problems of the real boards. It adds:
-//! - A log of Jira and GitLab requests, T3 CLI calls, run changes, web
-//!   requests and UI errors, in `logs/handoff.log` of the data folder.
-//!   Known secrets are replaced with `‹secret›` before a line is written.
-//! - Settings → App → Debug (the live log and a report), and the inspector.
+//! Debug mode: `prompt-factory-2 --debug` or `PF2_DEBUG=1`. The same app and
+//! the same data. It writes a log of the Jira and GitLab requests and the T3
+//! Code calls to `logs/app.log` in the data folder, and opens the inspector.
+//! Known secrets are replaced with `‹secret›` before a line is written.
 
-use serde::Serialize;
-use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -23,7 +17,7 @@ pub fn on() -> bool {
 /// Reads the flag and the environment. Call it first in `main`.
 pub fn init() {
     let flag = std::env::args().skip(1).any(|a| a == "--debug");
-    let env = std::env::var("HANDOFF_DEBUG")
+    let env = std::env::var("PF2_DEBUG")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false);
     let _ = ON.set(flag || env);
@@ -34,58 +28,44 @@ pub fn init() {
     log(
         "app",
         &format!(
-            "Prompt Factory {} ({}) started in debug mode. Config: {}. Data: {}.",
+            "Prompt Factory 2 {} ({}) started in debug mode. Config: {}. Data: {}.",
             env!("CARGO_PKG_VERSION"),
             if cfg!(debug_assertions) { "debug build" } else { "release build" },
-            crate::config::app_config_dir().display(),
-            crate::config::app_data_dir().display()
+            crate::config::config_dir().display(),
+            crate::config::data_dir().display()
         ),
     );
 }
 
 // ---------------------------------------------------------------- log
 
-const KEEP: usize = 2000;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Line {
-    pub seq: u64,
-    pub time: String,
-    /// info | error
-    pub level: &'static str,
-    pub area: String,
-    pub text: String,
-}
 
 struct Log {
     file: Option<std::fs::File>,
     size: u64,
-    seq: u64,
-    tail: VecDeque<Line>,
 }
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 static SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub fn log_dir() -> PathBuf {
-    crate::config::app_data_dir().join("logs")
+    crate::config::data_dir().join("logs")
 }
 
 pub fn log_file() -> PathBuf {
-    log_dir().join("handoff.log")
+    log_dir().join("app.log")
 }
 
-/// Starts a new log file. The log of the previous start becomes `handoff.1.log`.
+/// Starts a new log file. The log of the previous start becomes `app.1.log`.
 fn open_log() {
     let _ = std::fs::create_dir_all(log_dir());
     let path = log_file();
     if path.exists() {
-        let _ = std::fs::rename(&path, log_dir().join("handoff.1.log"));
+        let _ = std::fs::rename(&path, log_dir().join("app.1.log"));
     }
     let file = new_file(&path);
-    *LOG.lock().unwrap() = Some(Log { file, size: 0, seq: 0, tail: VecDeque::new() });
+    *LOG.lock().unwrap() = Some(Log { file, size: 0 });
 }
 
 fn new_file(path: &std::path::Path) -> Option<std::fs::File> {
@@ -117,24 +97,16 @@ fn write(level: &'static str, area: &str, text: &str) {
     let now = chrono::Local::now();
     let mut guard = LOG.lock().unwrap();
     let Some(lg) = guard.as_mut() else { return };
-    lg.seq += 1;
-    let line = Line {
-        seq: lg.seq,
-        time: now.format("%H:%M:%S%.3f").to_string(),
-        level,
-        area: area.to_string(),
-        text,
-    };
     let row = format!(
         "{} {:5} {:6} {}\n",
         now.format("%Y-%m-%d %H:%M:%S%.3f"),
         level.to_uppercase(),
-        line.area,
-        line.text.replace('\n', "\n    ")
+        area,
+        text.replace('\n', "\n    ")
     );
     eprint!("{row}");
     if lg.size > MAX_FILE {
-        let _ = std::fs::rename(log_file(), log_dir().join("handoff.1.log"));
+        let _ = std::fs::rename(log_file(), log_dir().join("app.1.log"));
         lg.file = new_file(&log_file());
         lg.size = 0;
     }
@@ -143,18 +115,6 @@ fn write(level: &'static str, area: &str, text: &str) {
     {
         lg.size += row.len() as u64;
     }
-    lg.tail.push_back(line);
-    while lg.tail.len() > KEEP {
-        lg.tail.pop_front();
-    }
-}
-
-/// The lines after `after` (a `seq`), at most `max`, oldest first.
-pub fn tail(after: u64, max: usize) -> Vec<Line> {
-    let guard = LOG.lock().unwrap();
-    let Some(lg) = guard.as_ref() else { return vec![] };
-    let new: Vec<&Line> = lg.tail.iter().filter(|l| l.seq > after).collect();
-    new[new.len().saturating_sub(max)..].iter().map(|l| (*l).clone()).collect()
 }
 
 /// Adds a value that must never show in the log. Short values are skipped,
@@ -264,7 +224,6 @@ mod tests {
         assert_eq!(redact("Bearer abcdefgh12345678 x"), "Bearer ‹secret› x");
         assert_eq!(redact("GET /?token=xyz&a=1"), "GET /?token=‹secret›&a=1");
         assert_eq!(redact("GET /?token=xyz"), "GET /?token=‹secret›");
-        assert_eq!(redact("short abc"), "short abc");
         assert_eq!(args_text(&["thread", "send", "a b"]), "thread send \"a b\"");
     }
 

@@ -1,4 +1,4 @@
-//! Loads the app's own JSON files: settings, runs, tasks and logs.
+//! Loads and saves the app's own JSON files: the settings and the board's data.
 //!
 //! A file that does not parse (a bad hand edit, or a field that a later
 //! version changed) must not become empty data: the next save would then
@@ -75,8 +75,19 @@ pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(value) {
-        let _ = crate::config::write_atomic(path, text.as_bytes());
+        let _ = write_atomic(path, text.as_bytes());
     }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // A temp name for each write: two saves at the same time must not share one.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// The items of a JSON array. Nothing when the value is not an array.
@@ -110,7 +121,7 @@ mod tests {
     #[test]
     fn a_good_file_loads() {
         let d = dir("good");
-        let p = d.join("runs.json");
+        let p = d.join("data.json");
         std::fs::write(&p, r#"{"a": 1}"#).unwrap();
         let v: BTreeMap<String, u32> = read(&p).unwrap();
         assert_eq!(v["a"], 1);

@@ -1,177 +1,42 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Prompt Factory</title>
-  <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="stylesheet" href="styles.css">
-</head>
-<body>
-  <div id="loading-view" class="center-view"><div class="loading"><span class="spinner" data-icon="loader"></span>Connecting to Jira…</div></div>
-
-  <!-- First run: the setup checklist (ui/setup.js). Step 5 holds the Jira form. -->
-  <div id="connect-view" class="center-view hidden">
-    <div class="setup">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Prompt Factory</span></div>
-      <h1>Set up Prompt Factory</h1>
-      <p class="lead">Prompt Factory gives your tickets to coding agents in T3 Code. Do these steps one time.</p>
-      <ol class="su-list" id="su-steps" aria-label="Setup steps"></ol>
-      <ol class="su-list" start="5">
-        <li class="su" id="su-tickets">
-          <span class="step-dot">5</span>
-          <div class="step-main">
-            <div class="su-h"><b>Choose where your tickets come from</b><span class="step-state" id="su-tickets-state">Jira, or tasks that you make here</span></div>
-            <div class="step-acts su-tickets-pick hidden" id="su-tickets-pick">
-              <button type="button" class="btn outline sm" id="su-jira-open"><span data-icon="ticket"></span>Connect Jira…</button>
-              <button type="button" class="btn ghost sm" id="su-local"><span data-icon="list"></span>Use local tasks</button>
-            </div>
-            <form class="step-card connect hidden" id="connect-form" autocomplete="off">
-              <p>Connect Jira, or start with local tasks and connect Jira later.</p>
-              <div class="field">
-                <label for="c-site">Jira site</label>
-                <input class="input" id="c-site" placeholder="https://your-team.atlassian.net" spellcheck="false">
-              </div>
-              <div class="field">
-                <label for="c-email">Atlassian email <span class="hint">Jira Cloud only. Leave empty for a Data Center personal token.</span></label>
-                <input class="input" id="c-email" placeholder="you@company.com" spellcheck="false">
-              </div>
-              <div class="field">
-                <label for="c-token">API token <span class="hint" id="c-token-hint"></span></label>
-                <input class="input" id="c-token" type="password" placeholder="Paste the token" spellcheck="false">
-                <p class="help">Create a Cloud token at <a class="link" data-url="https://id.atlassian.com/manage-profile/security/api-tokens">id.atlassian.com → Security → API tokens</a>. Prompt Factory keeps the token in <span class="token-home">the system keyring</span>.</p>
-              </div>
-              <div id="c-error" class="alert error hidden"></div>
-              <div class="connect-actions">
-                <button type="button" class="btn ghost" id="c-local">Use local tasks</button>
-                <span class="spacer"></span>
-                <button type="submit" class="btn primary" id="c-submit">Connect</button>
-              </div>
-            </form>
-          </div>
-        </li>
-      </ol>
-      <div class="setup-foot">
-        <p class="help">You can do the steps later in Settings → Connections → Setup.</p>
-        <button type="button" class="btn ghost" id="su-skip">Skip for now</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Main: T3-style shell -->
-  <div id="board-view" class="shell hidden">
-    <aside class="sidebar" id="sidebar" aria-label="Navigation">
-      <div class="sb-head">
-        <div class="brand"><span>Prompt Factory</span></div>
-        <span class="spacer"></span>
-        <button class="btn ghost-muted icon-sm" id="btn-settings" title="Settings" aria-label="Settings" data-icon="settings"></button>
-      </div>
-      <label class="sb-search">
-        <span data-icon="search"></span>
-        <input id="search" placeholder="Search tickets" spellcheck="false" aria-label="Search tickets">
-        <kbd>/</kbd>
-      </label>
-      <nav class="sb-views" id="sb-boards" aria-label="Boards"></nav>
-      <nav class="sb-scroll" id="sb-nav"></nav>
-      <div class="sb-foot">
-        <div class="sb-me" id="me"></div>
-      </div>
-    </aside>
-
-    <main class="main">
-      <header class="topbar">
-        <button class="btn ghost-muted icon-sm sb-toggle" id="btn-sidebar" aria-controls="sidebar" data-icon="panelLeft"></button>
-        <div class="tb-info" id="topbar"></div>
-        <span id="ap-slot"></span>
-        <button class="debug-pill hidden" id="btn-debug" title="Debug mode: open the log"><span data-icon="bug"></span>Debug</button>
-        <!-- Narrow windows hide the sidebar; these replace its search and settings. -->
-        <div class="tb-tools">
-          <select class="input tb-boards" id="tb-boards" aria-label="Board"></select>
-          <label class="sb-search tb-search">
-            <span data-icon="search"></span>
-            <input id="search-compact" placeholder="Search" spellcheck="false" aria-label="Search tickets">
-          </label>
- <button class="btn ghost-muted icon-sm" id="btn-view-compact" title="Stats" aria-label="Stats" data-open-stats data-icon="chart"></button>
-          <button class="btn ghost-muted icon-sm" id="btn-settings-compact" title="Settings" aria-label="Settings" data-icon="settings"></button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prompt Factory 2</title>
+    <link rel="icon" href="favicon.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="win" class="win">
+      <aside id="jira" class="jira" aria-label="Jira tickets">
+        <div class="head">
+          <b class="app">Prompt Factory</b><span class="grow"></span>
+          <button class="ib" data-act="side" title="Hide the Jira list (Ctrl+B)" aria-label="Hide the Jira list" data-icon="panelLeft"></button>
         </div>
-      </header>
-      <div class="boardbar" id="boardbar" role="toolbar" aria-label="Add tickets"></div>
-      <div id="banner"></div>
-      <div class="work">
-        <!-- The board area draws the logo behind the lanes (styles.css: .board-area::before). -->
-        <div class="board-area"><div class="board-scroll"><div class="board" id="board" aria-label="Board. Arrow keys or J and K move between cards. Enter opens a card. S starts an agent. X selects a card. Delete removes a card. Alt with the up or down arrow changes the order in Autopilot's lane."></div></div><div id="pickbar"></div></div>
-      </div>
-      <!-- The ticket panel floats over the board bar and the board, under the top bar. -->
-      <aside class="drawer hidden" id="drawer" aria-labelledby="drawer-title">
-        <div class="drawer-resize" id="drawer-resize" role="separator" aria-orientation="vertical" aria-label="Panel width. Left and right arrow keys change it." tabindex="0" title="Drag to resize. Double-click for the default width."></div>
-        <div class="dh" id="drawer-head"></div>
-        <div class="tabs" id="drawer-tabs" role="tablist" aria-label="Ticket panel">
-          <button data-tab="thread" role="tab" id="tab-thread" aria-controls="drawer-body" aria-selected="false" tabindex="-1" class="hidden">Thread</button>
-          <button data-tab="agent" class="on" role="tab" id="tab-agent" aria-controls="drawer-body" aria-selected="true">Activity</button>
-          <button data-tab="ticket" role="tab" id="tab-ticket" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Ticket</button>
-          <button data-tab="comments" role="tab" id="tab-comments" aria-controls="drawer-body" aria-selected="false" tabindex="-1">Comments<span class="tab-count" id="tab-comments-count"></span></button>
-          <button data-tab="mr" role="tab" id="tab-mr" aria-controls="drawer-body" aria-selected="false" tabindex="-1" class="hidden">Merge request<span class="tab-dot" id="tab-mr-dot"></span></button>
-        </div>
-        <div class="db" id="drawer-body" role="tabpanel" tabindex="-1"></div>
-        <div class="composer-wrap hidden" id="composer">
-          <button class="composer-quiet" id="composer-quiet"><span data-icon="message"></span>Message the agent…</button>
-          <div class="composer">
-            <div class="chips hidden" id="composer-chips" role="group" aria-label="Answer with an option"></div>
-            <textarea id="composer-text" rows="1" placeholder="Answer the agent…" aria-label="Answer the agent"></textarea>
-            <div class="composer-bar">
-              <span class="composer-hint" id="composer-hint"></span>
-              <button class="send" id="composer-send" title="Send (Enter)" aria-label="Send" data-icon="arrowUp"></button>
-            </div>
-          </div>
-        </div>
-        <div class="composer-wrap hidden" id="jcomposer">
-          <div class="composer">
-            <div class="reply-to hidden" id="jc-reply"></div>
-            <textarea id="jc-text" rows="1" placeholder="Comment in Jira…" aria-label="Comment in Jira"></textarea>
-            <div class="composer-bar">
-              <span class="composer-hint" id="jc-hint">Posts to Jira as you. Ctrl+Enter sends.</span>
-              <button class="send" id="jc-send" title="Post to Jira (Ctrl+Enter)" aria-label="Post to Jira" data-icon="arrowUp" disabled></button>
-            </div>
-          </div>
-        </div>
+        <div id="jbody" class="jbody"></div>
+        <div id="rsz" class="rsz" role="separator" aria-orientation="vertical" aria-label="Width of the Jira list" tabindex="0" title="Drag to resize. Double-click for the normal width."></div>
       </aside>
-      <!-- Stats (ui/stats.js): shows in place of the board bar and the board. -->
-      <section class="stats-view" id="stats-view" tabindex="-1" aria-label="Stats"></section>
-    </main>
-  </div>
-
-  <div id="settings-root"></div>
-  <div id="modal-root"></div>
-  <div id="toasts" aria-live="polite" aria-label="Notifications"></div>
-  <script src="theme.js"></script>
-  <script src="core.js"></script>
-  <script src="icons.js"></script>
-  <script src="helpers.js"></script>
-  <script src="state.js"></script>
-  <script src="shell.js"></script>
-  <script src="motion.js"></script>
-  <script src="board.js"></script>
-  <script src="many.js"></script>
-  <script src="drawer.js"></script>
-  <script src="results.js"></script>
-  <script src="thread.js"></script>
-  <script src="details.js"></script>
-  <script src="reviews.js"></script>
-  <script src="modals.js"></script>
-  <script src="dispatch.js"></script>
-  <script src="newboard.js"></script>
-  <script src="settings.js"></script>
-  <script src="settings-connections.js"></script>
-  <script src="settings-board.js"></script>
-  <script src="settings-stages.js"></script>
-  <script src="settings-actions.js"></script>
-  <script src="settings-app.js"></script>
-  <script src="settings-worktrees.js"></script>
-  <script src="stats.js"></script>
-  <script src="tasks.js"></script>
-  <script src="adding.js"></script>
-  <script src="setup.js"></script>
-  <script src="autopilot.js"></script>
-  <script src="boot.js"></script>
-</body>
+      <aside id="rail" class="jira rail" aria-label="Jira tickets">
+        <div class="head"><button class="ib" data-act="side" title="Show the Jira list (Ctrl+B)" aria-label="Show the Jira list" data-icon="panelLeft"></button></div>
+        <button class="open" data-act="side" aria-label="Show the Jira list"><span data-icon="ticket"></span><span class="v">Jira</span><i id="railn" class="nbadge" hidden></i></button>
+      </aside>
+      <main class="main">
+        <div id="bar" class="head"></div>
+        <div id="note"></div>
+        <div id="lanes" class="lanes"></div>
+      </main>
+    </div>
+    <div id="layer"></div>
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+    <script src="theme.js"></script>
+    <script src="icons.js"></script>
+    <script src="core.js"></script>
+    <script src="motion.js"></script>
+    <script src="jira.js"></script>
+    <script src="board.js"></script>
+    <script src="dialogs.js"></script>
+    <script src="settings.js"></script>
+    <script src="boot.js"></script>
+  </body>
 </html>

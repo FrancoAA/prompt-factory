@@ -1,10 +1,10 @@
-# Builds Prompt Factory for macOS and Windows.
+# Builds Prompt Factory 2 for macOS and Windows.
 #
-# Only releases build. Pull requests and merges to master do not.
+# Only a tag "v2.*" builds (for example v2.0.0-alpha.1). It puts the installers
+# in a draft GitHub release. Read the draft, then publish it.
 #
-# - A tag "v*" (for example v0.2.0), or "Run workflow" on the Actions page:
-#   builds both and puts the installers in a draft GitHub release. Read the
-#   draft, then publish it.
+# The release must stay a PRE-RELEASE: Prompt Factory 1 reads the "latest"
+# release of this repository to tell its users about a new version.
 #
 # The builds are not signed with a paid certificate. macOS gets an ad-hoc
 # signature (tauri.conf.json → bundle.macOS.signingIdentity "-").
@@ -12,8 +12,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch:
+    tags: ["v2.*"]
 
 permissions:
   contents: write
@@ -35,7 +34,8 @@ jobs:
           - name: Windows x64
             runner: windows-latest
             rust-targets: ""
-            args: --bundles nsis,msi
+            # No .msi: it does not take a version such as 2.0.0-alpha.1.
+            args: --bundles nsis
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -62,18 +62,18 @@ jobs:
         with:
           tauriScript: tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.event_name == 'push' && github.ref_name || 'v__VERSION__' }}
-          releaseName: Prompt Factory v__VERSION__
+          tagName: ${{ github.ref_name }}
+          releaseName: Prompt Factory 2 v__VERSION__
           releaseDraft: true
-          prerelease: false
+          prerelease: true
           releaseBody: |
-            Prompt Factory: a Jira kanban board that hands tickets to T3 Code agents.
+            Prompt Factory 2: your T3 Code threads as a board, with your Jira tickets next to it. It is a separate app: Prompt Factory 1 stays on your computer.
 
             **Downloads**
             - macOS (Apple silicon and Intel): the `.dmg`.
-            - Windows: the `-setup.exe` installer, or the `.msi`.
+            - Windows: the `-setup.exe` installer.
             - Linux: build it from the source with `scripts/install.sh` (see the README).
 
             **These builds are not signed with a paid certificate.**
-            - macOS: if macOS says that the app "is damaged" or "cannot be opened", move it to Applications, then run `xattr -cr "/Applications/Prompt Factory.app"` in Terminal and open it again.
+            - macOS: if macOS says that the app "is damaged" or "cannot be opened", move it to Applications, then run `xattr -cr "/Applications/Prompt Factory 2.app"` in Terminal and open it again.
             - Windows: if SmartScreen stops the installer, click **More info**, then **Run anyway**.

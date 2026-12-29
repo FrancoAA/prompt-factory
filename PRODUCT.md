@@ -6,45 +6,40 @@
 
 web
 
-(A Tauri 2 desktop app on Linux. The UI is plain HTML, CSS and JS in `ui/`, shown by WebKitGTK. No build step.)
+(A Tauri 2 desktop app. The page is plain HTML, CSS and JS in `ui/`. No build step.)
 
 ## Users
 
-One developer who has Jira tickets assigned to them and runs coding agents in T3 Code on the same machine. They keep Prompt Factory open next to T3 Code during the work day, look at it often, and act on a ticket when an agent needs them.
+One developer who has Jira tickets and runs coding agents in T3 Code on the same computer. The board is open next to T3 Code during the work day.
 
 ## Product Purpose
 
-Prompt Factory shows the user's assigned Jira tickets as a kanban board and hands tickets to T3 Code agents. Dragging a ticket to In Progress starts an implementation agent. When it finishes, a second agent does QA. Prompt Factory moves the ticket in Jira at each step. Success: the user only acts when an agent asks a question or QA fails.
+Show the user's T3 Code threads as a board, and start new threads from Jira tickets with one drag. Success: the user sees in one look which thread needs them, and starts five tickets in less than a minute.
 
 ## Positioning
 
-It is a thin control surface over two tools the user already has: Jira (the work) and T3 Code (the agents). It does not replace either one; it links to both.
-
-## Operating Context
-
-- Jira Cloud (API token) or Data Center (personal access token), or no Jira: local tasks live only in Prompt Factory and work like tickets.
-- T3 Code runs locally; Prompt Factory calls the `t3` CLI and reads T3 Code's data in `~/.t3`.
-- There is no mapping from Jira projects to repositories. By default the agent finds the repository itself.
+A thin layer between Jira (the work) and T3 Code (the agents). It has no chat, no diff view and no second list of tasks. It links to both.
 
 ## Capabilities and Constraints
 
-- Columns: To Do, In Progress, QA, Done. Jira statuses map to them; a label stands in for QA when the workflow has none.
-- Agent states: implementing, needs input, finished, QA, passed, QA failed (needs you), failed.
-- The app cannot stop an agent, and approval requests must be answered in T3 Code.
+- A lane is the state of the thread. The app never stores a lane, and the user cannot make lanes.
+- A drop is an order. A drop that is not possible says why.
+- Reading goes through T3 Code's MCP endpoint, writing through the `t3` command. The app does not go around a limit of T3 Code.
+- Jira status names are never in the code. Proposals come from Jira's status categories, and the user chooses.
+- There is no mapping from Jira projects to repositories. The app remembers the last choice, and the agent can find the repository itself.
 
 ## Brand Commitments
 
-- Prompt Factory must look like part of T3 Code: T3 Code's type, controls and density, and the user's current T3 Code theme colours (read at start from `~/.t3/userdata`), with the stock T3 Code palette as the fallback. (User decision, 2026-12-03.)
-- Layout follows T3 Code's shell: a left sidebar and a slim header over the main area. (User decision, 2026-12-03.)
-- The user writes in ASD-STE100 Simplified Technical English; UI copy follows it.
+- It must look like a part of T3 Code: its type, its controls, its density and the user's current theme.
+- UI text is ASD-STE100 Simplified Technical English. One short sentence says what happens. The details go in the README.
 
 ## Evidence on Hand
 
-No real customer data. Tests use a local mock Jira with demo tickets (DEMO-1..3).
+No customer data. Tests use a stand-in Jira, GitLab and T3 Code with sample tickets (PAY-241).
 
 ## Product Principles
 
-1. Show what needs the user first; everything else is quiet.
-2. One clear next step per ticket state.
-3. Never hide what an agent did: link to the Jira ticket and the T3 Code threads.
-4. Feel native next to T3 Code, not like a separate product.
+1. Show what needs the user first. Everything else is quiet.
+2. Say what a drop does before the user lets go.
+3. A start and a message ask first. Done has an Undo.
+4. When T3 Code has it, link to it.

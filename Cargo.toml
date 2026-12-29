@@ -1,34 +1,23 @@
 [package]
-name = "prompt-factory"
-version = "0.21.0"
+name = "prompt-factory-2"
+version = "2.0.0-alpha.1"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
 base64 = "0.23.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
 futures-util = "0.3"
-getrandom = "0.3"
 keyring = "4.2.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tauri = { version = "2", features = ["devtools", "tray-icon"] }
-tauri-plugin-autostart = "2.7"
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-opener = "2"
-tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2.5"
 tokio = { version = "1.54.1", features = ["process", "time", "sync", "macros", "rt-multi-thread", "io-util", "net"] }
-
-# Desktop notifications with a click (notices.rs). Linux uses notify-send.
-[target.'cfg(target_os = "macos")'.dependencies]
-mac-usernotifications = "0.3.1"
-
-[target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.9"
 
 [build-dependencies]
 tauri-build = "2"
@@ -36,6 +25,8 @@ tauri-build = "2"
 [features]
 # Production build: serves the UI from the embedded assets. `cargo tauri build` turns it on.
 custom-protocol = ["tauri/custom-protocol"]
+# Tests only: `PF2_BRIDGE=<port>` serves the page to a browser on this computer (src/bridge.rs).
+bridge = ["dep:axum"]
 
 [profile.release]
 strip = true
