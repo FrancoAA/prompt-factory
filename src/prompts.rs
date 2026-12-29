@@ -942,6 +942,10 @@ fn quote(text: &str) -> String {
     text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
 }
 
+/// After the agent worked on a message that the user sent during its turn.
+pub const RESULT_NOW: &str = "Now give the result of your task in the required output. Include what the user asked for after the task. \
+If the task is not finished, finish it first. If it is finished, change nothing.";
+
 pub fn recovery_message(key: &str, qa: bool) -> String {
     if qa {
         format!(

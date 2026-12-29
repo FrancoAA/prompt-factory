@@ -300,12 +300,12 @@ impl Run {
             None => self.branch.clone(),
         }
     }
-    /// The agent whose thread is active in the current phase.
+    /// The agent whose thread is active in the current phase, or that waits for the user.
     pub(super) fn active_agent(&self) -> Option<Agent> {
         match self.phase {
             Phase::Implementing => Some(Agent::Implement),
             Phase::Qa => Some(Agent::Qa),
-            Phase::NeedsInput => Some(self.waiting_on),
+            Phase::NeedsInput | Phase::Stopped => Some(self.waiting_on),
             _ => None,
         }
     }

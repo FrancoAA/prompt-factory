@@ -63,7 +63,7 @@ pub(super) fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, m
         Agent::Qa => prompts::qa_schema(),
     };
     tauri::async_runtime::spawn(async move {
-        let res = crate::threads::stoppable(&crate::threads::run_handle(&key), sh.t3.run_turn(&target, &message, &schema)).await;
+        let res = sh.t3.run_turn(&target, &message, &schema).await;
         sh.settling.lock().unwrap().insert(key.clone());
         sh.live.lock().unwrap().remove(&key);
         handle_result(&sh, &key, agent, res).await;
@@ -72,18 +72,6 @@ pub(super) fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, m
 }
 
 async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>) {
-    // The user stopped the agent: the turn's end changes nothing.
-    if sh.get_run(key).is_some_and(|r| r.phase == Phase::Stopped) {
-        let id = res.as_ref().map(|r| r.thread_id.clone()).unwrap_or_default();
-        sh.update(key, |r| {
-            r.pending = None;
-            let t = r.thread_mut(agent).get_or_insert_with(ThreadRef::default);
-            if t.id.is_empty() {
-                t.id = id;
-            }
-        });
-        return;
-    }
     let res = match res {
         Ok(r) => r,
         Err(e) => {
@@ -131,6 +119,7 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
     });
 
     match res.exit_code {
+        _ if res.is_stopped() => return stopped(sh, key, agent),
         2 => {
             let q = if res.reply.trim().is_empty() {
                 state
@@ -187,6 +176,15 @@ async fn handle_result(sh: &S, key: &str, agent: Agent, res: Result<TurnResult>)
         Agent::Implement => on_impl_result(sh, key, &out, &res.reply).await,
         Agent::Qa => on_qa_result(sh, key, &out, &res.reply).await,
     }
+}
+
+/// The user stopped the agent in T3 Code. Its work stays; the card waits for the user.
+pub(super) fn stopped(sh: &S, key: &str, agent: Agent) {
+    sh.update(key, |r| {
+        r.waiting_on = agent;
+        r.set_phase(Phase::Stopped);
+        r.event("stop", if agent == Agent::Qa { "You stopped the QA agent" } else { "You stopped the agent" });
+    });
 }
 
 pub(super) fn str_field(v: &Value, k: &str) -> String {

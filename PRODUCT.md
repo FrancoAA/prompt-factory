@@ -29,8 +29,8 @@ It is a thin control surface over two tools the user already has: Jira (the work
 ## Capabilities and Constraints
 
 - Columns: To Do, In Progress, QA, Done. Jira statuses map to them; a label stands in for QA when the workflow has none.
-- Agent states: implementing, needs input, finished, QA, passed, QA failed (needs you), failed.
-- The app cannot stop an agent, and approval requests must be answered in T3 Code.
+- Agent states: implementing, needs input, finished, QA, passed, QA failed (needs you), failed, stopped.
+- The app cannot stop an agent: the user stops it in T3 Code, and the card follows. Approval requests must be answered in T3 Code.
 
 ## Brand Commitments
 

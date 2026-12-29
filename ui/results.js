@@ -202,10 +202,10 @@ function stageCard(t, x) {
       meta: [ago(x.started), (WORKSPACES[st?.workspace]?.short || "").replace(/\.$/, "")].filter(Boolean).join(" · "),
       tip: "The result shows here.",
       html: bar,
-      actions: x.thread ? [{ act: `stop-step:${x.id}`, label: "Stop", icon: "stop", kind: "danger-outline", tip: "Stop the agent. Its work stays." }] : thread,
+      actions: stopLink(x.link),
     };
   if (x.state === "stopped")
-    return { tone: "wait", icon: `<span class="st">${ic("stop")}</span>`, title: `${x.name}: stopped`, meta: `By you, ${ago(x.finished || x.started)} ago`, html: bar, actions: [...again, ...thread, dismiss] };
+    return { tone: "wait", icon: `<span class="st">${ic("stop")}</span>`, title: `${x.name}: stopped`, meta: `In T3 Code, ${ago(x.finished || x.started)} ago`, html: bar, actions: [...again, ...thread, dismiss] };
   if (x.state === "input")
     return { tone: "wait", icon: `<span class="st">${ic("help")}</span>`, title: `${x.name}: waiting for you`, meta: x.detail || "Answer it in the Thread tab", html: bar, actions: [...thread, dismiss] };
   if (x.state === "failed")

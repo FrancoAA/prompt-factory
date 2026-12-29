@@ -7,17 +7,19 @@ use super::reviews::read_reviews;
 use super::state::S;
 use super::sync::sync;
 use super::talk::recover;
+use super::turns::stopped;
 use crate::t3::ThreadState;
 use std::time::Duration;
 
 /// Checks runs that no CLI process waits for: after an app restart, or when
-/// the user answered the agent inside T3 Code.
+/// the user answered or continued the agent inside T3 Code.
 pub async fn watch_once(sh: &S) {
-    let runs: Vec<Run> = sh.runs.lock().unwrap().values().cloned().collect();
-    for run in runs {
-        if sh.is_live(&run.key) {
+    let keys: Vec<String> = sh.runs.lock().unwrap().keys().cloned().collect();
+    for key in keys {
+        if sh.is_live(&key) {
             continue;
         }
+        let Some(run) = sh.get_run(&key) else { continue };
         let Some(agent) = run.active_agent() else {
             continue;
         };
@@ -55,47 +57,39 @@ pub async fn watch_once(sh: &S) {
             continue;
         };
         apply_thread_state(sh, &run, agent, &state);
-        if sh.is_live(&run.key) || sh.is_settling(&run.key) {
+        // The run changed while T3 Code answered: this state can be older than the run.
+        let same = |r: Run| r.phase == run.phase && r.seen_run_id == run.seen_run_id;
+        if sh.is_live(&key) || sh.is_settling(&key) || !sh.get_run(&key).is_some_and(same) {
             continue;
         }
         let new_run = state.latest_run_id != run.seen_run_id;
-        match run.phase {
-            Phase::NeedsInput => {
-                if state.is_busy() && new_run {
-                    sh.update(&run.key, |r| {
-                        r.question.clear();
-                        r.set_phase(if agent == Agent::Qa {
-                            Phase::Qa
-                        } else {
-                            Phase::Implementing
-                        });
-                        r.event("answer", "You answered in T3 Code");
-                    });
-                } else if !state.is_busy()
-                    && new_run
-                    && state.pending_requests == 0
-                    && !state.is_failed()
-                {
-                    let _ = recover(sh, &run.key, agent);
-                }
+        let waits = matches!(run.phase, Phase::NeedsInput | Phase::Stopped);
+        // An answer to a question or an approval in T3 Code continues the same run.
+        let answered = run.pending_requests > 0 && state.pending_requests == 0;
+        if waits && !new_run && !answered {
+            continue;
+        }
+        if state.is_busy() || state.pending_requests > 0 {
+            // The user went on with the agent inside T3 Code.
+            if waits && state.is_busy() {
+                sh.update(&run.key, |r| {
+                    r.question.clear();
+                    r.set_phase(if agent == Agent::Qa { Phase::Qa } else { Phase::Implementing });
+                    r.event("answer", if run.phase == Phase::Stopped { "You continued in T3 Code" } else { "You answered in T3 Code" });
+                });
             }
-            Phase::Implementing | Phase::Qa => {
-                if state.is_busy() || state.pending_requests > 0 {
-                    continue;
-                }
-                if state.is_failed() {
-                    sh.update(&run.key, |r| {
-                        r.set_phase(Phase::Failed);
-                        r.event(
-                            "error",
-                            format!("The agent thread ended with status \"{}\"", state.status),
-                        );
-                    });
-                } else {
-                    let _ = recover(sh, &run.key, agent);
-                }
+        } else if state.is_stopped() {
+            if run.phase != Phase::Stopped {
+                stopped(sh, &run.key, agent);
             }
-            _ => {}
+            sh.update(&run.key, |r| r.seen_run_id = state.latest_run_id.clone());
+        } else if !state.is_failed() {
+            let _ = recover(sh, &run.key, agent);
+        } else if !waits {
+            sh.update(&run.key, |r| {
+                r.set_phase(Phase::Failed);
+                r.event("error", format!("The agent thread ended with status \"{}\"", state.status));
+            });
         }
     }
 }

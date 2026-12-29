@@ -37,9 +37,7 @@ function threadTab(t) {
     c.seen = th.state;
     if (!c.loading) setTimeout(() => loadThread(t.key, th));
   }
-  // A step's Stop is here: the status card shows the run's state when the card has a run.
-  const stop = th.state === "running" && th.kind === "step" ? `<button class="btn danger-outline xs" data-thread-stop>${ic("stop")}Stop</button>` : "";
-  const head = `<div class="thr-bar"><span class="thr-who">${threadIcon(th)}<b>${esc(th.label)}</b>${th.where ? `<span>· ${esc(th.where)}</span>` : ""}</span><span class="spacer"></span>${stop}${
+  const head = `<div class="thr-bar"><span class="thr-who">${threadIcon(th)}<b>${esc(th.label)}</b>${th.where ? `<span>· ${esc(th.where)}</span>` : ""}</span><span class="spacer"></span>${
     th.link ? `<button class="btn ghost xs" data-url="${esc(th.link)}">${ic("external")}Open in T3 Code</button>` : ""
   }</div>`;
   const d = c.data;
@@ -73,13 +71,10 @@ function threadTab(t) {
   flush();
   if (d.approval) parts.push(`<div class="m-live tone-wait">${ic("alert")}Waiting for approval in T3 Code</div>`);
   else if (d.busy) parts.push(`<div class="m-live">${spinner()}Working${d.started ? `<span class="t">${ago(d.started)}</span>` : ""}</div>`);
+  if (d.waiting) parts.push(`<div class="m-live m-next">${ic("clock")}${d.waiting === 1 ? "1 message waits" : `${d.waiting} messages wait`} for the agent</div>`);
   if (!parts.length) parts.push(`<div class="empty-note">No messages yet.</div>`);
   return head + `<div class="thr">${parts.join("")}</div>`;
 }
-$("#drawer-body").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-thread-stop]");
-  if (b && ui.drawerKey) stopAgent(ui.drawerKey, laneThread(ticket(ui.drawerKey)), b);
-});
 $("#drawer-body").addEventListener(
   "toggle",
   (e) => {

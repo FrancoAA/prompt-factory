@@ -1,19 +1,13 @@
 //! The Thread tab of the ticket panel: the agent thread of the card's lane.
-//! Prompt Factory reads the thread, sends the user's messages to it and stops
-//! it through T3 Code's MCP endpoint, because the CLI cannot stop a turn.
-//!
-//! A stop interrupts the turn in T3 Code, then ends Prompt Factory's wait for
-//! that turn (`stoppable`), so the run shows "Stopped" at once.
+//! Prompt Factory reads the thread through T3 Code's MCP endpoint, and sends the
+//! user's messages to it with the CLI. It cannot stop an agent: T3 Code refuses
+//! that to other programs for a thread with full access, so the user stops it there.
 
 use crate::engine::{self, Agent, Phase, S};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
 
 /// The items that one read gets: the newest ones.
 const ITEMS: u32 = 60;
@@ -21,50 +15,6 @@ const ITEMS: u32 = 60;
 const ITEM_CHARS: u32 = 3000;
 /// The MCP token lasts 5 minutes: a new session after 4.
 const SESSION: Duration = Duration::from_secs(240);
-
-// ---------------------------------------------------------------- stop handles
-
-/// The turns that the user can stop now, by handle.
-static STOPS: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> = LazyLock::new(Default::default);
-
-/// The handle of a run's implementation or QA turn.
-pub fn run_handle(key: &str) -> String {
-    format!("run:{key}")
-}
-
-/// The handle of a stage or action turn.
-pub fn log_handle(id: &str) -> String {
-    format!("log:{id}")
-}
-
-/// Waits for the turn, or until the user stops it: then the result is an
-/// error and the CLI process that waited ends.
-pub async fn stoppable<T>(handle: &str, turn: impl Future<Output = Result<T>>) -> Result<T> {
-    let stop = Arc::new(Notify::new());
-    STOPS.lock().unwrap().insert(handle.to_string(), stop.clone());
-    let res = tokio::select! {
-        r = turn => r,
-        _ = stop.notified() => Err(anyhow!("Stopped by you.")),
-    };
-    let mut map = STOPS.lock().unwrap();
-    // A newer turn with the same handle keeps its own.
-    if map.get(handle).is_some_and(|s| Arc::ptr_eq(s, &stop)) {
-        map.remove(handle);
-    }
-    res
-}
-
-/// True when Prompt Factory waits for this turn now.
-fn waits(handle: &str) -> bool {
-    STOPS.lock().unwrap().contains_key(handle)
-}
-
-/// Ends the wait for the turn.
-fn signal(handle: &str) {
-    if let Some(s) = STOPS.lock().unwrap().get(handle) {
-        s.notify_one();
-    }
-}
 
 // ---------------------------------------------------------------- MCP
 
@@ -102,12 +52,12 @@ enum Owner {
     Agent(Agent),
     /// The run's finding reviewer: the panel reads it only.
     Reviewer,
-    /// A stage or action run (its log id).
-    Step(String),
+    /// A stage or action run.
+    Step,
 }
 
 /// The thread `id` of the card: one of its run's threads, or the thread of one
-/// of its stage or action runs (the running one first).
+/// of its stage or action runs.
 fn owner(sh: &S, key: &str, id: &str) -> Option<Owner> {
     if id.is_empty() {
         return None;
@@ -125,8 +75,7 @@ fn owner(sh: &S, key: &str, id: &str) -> Option<Owner> {
         }
     }
     let log = sh.action_runs.lock().unwrap();
-    let mine: Vec<_> = log.iter().filter(|r| r.key == key && r.thread == id).collect();
-    mine.iter().rev().find(|r| r.state == "running").or(mine.last()).map(|r| Owner::Step(r.id.clone()))
+    log.iter().any(|r| r.key == key && r.thread == id).then_some(Owner::Step)
 }
 
 // ---------------------------------------------------------------- read
@@ -143,6 +92,8 @@ pub struct ThreadView {
     pub started: String,
     /// The agent waits for an approval in T3 Code.
     pub approval: bool,
+    /// The messages that the agent did not read yet: its next turns.
+    pub waiting: usize,
     /// The thread has older items than these.
     pub earlier: bool,
     pub items: Vec<Item>,
@@ -188,12 +139,14 @@ fn view(v: &Value) -> ThreadView {
         busy: !active.is_empty(),
         started: started.into(),
         approval: t["pendingRequestCount"].as_u64().unwrap_or(0) > 0,
+        waiting: crate::store::json_list(&v["recentRuns"]).filter(|r| r["status"].as_str() == Some("queued")).count(),
         earlier: v["earlierPosition"].is_number() || v["hasMore"].as_bool() == Some(true),
         items: crate::store::json_list(&v["items"]).filter_map(|it| item(it, root)).collect(),
     }
 }
 
-/// One item of `t3_thread_read`, for the panel. None: not shown (the agent's thinking).
+/// One item of `t3_thread_read`, for the panel. None: not shown (the agent's
+/// thinking, and T3 Code's own steps).
 fn item(it: &Value, root: &str) -> Option<Item> {
     let s = |k: &str| it[k].as_str().unwrap_or_default();
     let text = s("text");
@@ -205,7 +158,8 @@ fn item(it: &Value, root: &str) -> Option<Item> {
     let mut x = match s("type") {
         "user_message" => msg("sent"),
         "assistant_message" => msg("agent"),
-        "reasoning" => return None,
+        "reasoning" | "checkpoint" | "run_interrupt_request" => return None,
+        "run_interrupt_result" => step("stop", "Stopped in T3 Code", ""),
         "command_execution" if !s("title").is_empty() => step("terminal", s("title"), ""),
         "command_execution" => step("terminal", "Ran", first.trim_start_matches("$ ")),
         "file_change" => step("pencil", "Changed", first),
@@ -260,7 +214,7 @@ fn target_text(t: &str, root: &str) -> String {
 
 /// Sends the user's message to the thread. To the run's agent when it does
 /// not work: a turn that Prompt Factory waits for (an answer, or "continue").
-/// Else the message steers the running turn, or starts a turn in T3 Code.
+/// Else the message is the thread's next turn (see `T3::run_turn`).
 pub async fn send(sh: &S, key: &str, id: &str, text: &str) -> Result<()> {
     let text = text.trim();
     if text.is_empty() {
@@ -275,83 +229,10 @@ pub async fn send(sh: &S, key: &str, id: &str, text: &str) -> Result<()> {
             return engine::answer(sh, key, text).await;
         }
     }
-    tool(sh, "t3_thread_send", json!({ "threadId": id, "message": text, "mode": "auto" })).await.context("Could not send the message to T3 Code")?;
+    sh.t3.send_no_wait(id, text).await.context("Could not send the message to T3 Code")?;
     if matches!(who, Owner::Agent(_)) {
         sh.event_detail(key, "answer", "You sent a message to the agent", text.to_string());
     }
-    Ok(())
-}
-
-// ---------------------------------------------------------------- stop
-
-/// Stops the agent of the thread: the run's implementation or QA agent, or a
-/// stage or action. Its work stays; the card waits for the user.
-pub async fn stop(sh: &S, key: &str, id: &str) -> Result<()> {
-    match owner(sh, key, id) {
-        Some(Owner::Agent(agent)) => stop_agent(sh, key, agent, id).await,
-        Some(Owner::Step(log_id)) => stop_step(sh, &log_id, id).await,
-        _ => bail!("Prompt Factory cannot stop this thread. Stop it in T3 Code."),
-    }
-}
-
-async fn stop_agent(sh: &S, key: &str, agent: Agent, id: &str) -> Result<()> {
-    let run = sh.run_of(key)?;
-    let works = matches!((run.phase, agent), (Phase::Implementing, Agent::Implement) | (Phase::Qa, Agent::Qa));
-    if !works {
-        bail!("The agent does not work now.");
-    }
-    let handle = run_handle(key);
-    // Live, but not in this turn: a short step (the push, the finding review).
-    if sh.is_live(key) && !waits(&handle) {
-        bail!("Prompt Factory does a short step now. Try again in a moment.");
-    }
-    // Stopped first, so the end of the turn changes nothing (see handle_result).
-    let before = run.phase;
-    sh.update(key, |r| {
-        r.waiting_on = agent;
-        r.set_phase(Phase::Stopped);
-    });
-    if let Err(e) = interrupt(sh, id).await {
-        sh.update(key, |r| {
-            if r.phase == Phase::Stopped {
-                r.set_phase(before);
-            }
-        });
-        return Err(e);
-    }
-    sh.update(key, |r| {
-        r.pending = None;
-        r.event("stop", if agent == Agent::Qa { "You stopped the QA agent" } else { "You stopped the agent" });
-    });
-    signal(&handle);
-    Ok(())
-}
-
-async fn stop_step(sh: &S, log_id: &str, id: &str) -> Result<()> {
-    let set = |state: &str, detail: &str, finished: String| {
-        if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == log_id) {
-            r.state = state.into();
-            r.detail = detail.into();
-            r.finished = finished;
-        }
-        crate::actions::save_log(sh);
-        sh.emit();
-    };
-    let running = sh.action_runs.lock().unwrap().iter().any(|r| r.id == log_id && r.state == "running");
-    if !running {
-        bail!("The step does not work now.");
-    }
-    set("stopped", "Stopped by you.", crate::actions::now());
-    if let Err(e) = interrupt(sh, id).await {
-        set("running", "", String::new());
-        return Err(e);
-    }
-    signal(&log_handle(log_id));
-    Ok(())
-}
-
-async fn interrupt(sh: &S, id: &str) -> Result<()> {
-    tool(sh, "t3_thread_interrupt", json!({ "threadId": id, "reason": "Stopped in Prompt Factory" })).await.context("Could not stop the agent in T3 Code")?;
     Ok(())
 }
 
@@ -363,7 +244,7 @@ mod tests {
     fn view_shows_messages_and_one_line_steps() {
         let v = json!({
             "thread": { "threadId": "t1", "link": "https://x/t1", "activeRunId": "r2", "worktreePath": "/w/app", "pendingRequestCount": 0 },
-            "recentRuns": [{ "runId": "r1", "startedAt": "2026-12-10T10:00:00Z" }, { "runId": "r2", "startedAt": "2026-12-10T11:00:00Z" }],
+            "recentRuns": [{ "runId": "r1", "startedAt": "2026-12-10T10:00:00Z" }, { "runId": "r2", "startedAt": "2026-12-10T11:00:00Z" }, { "runId": "r3", "status": "queued" }],
             "earlierPosition": 4,
             "items": [
                 { "type": "user_message", "itemId": "i1", "text": "Fix the bug.", "textTruncated": true, "status": "completed" },
@@ -374,11 +255,15 @@ mod tests {
                 { "type": "dynamic_tool", "text": "{\"toolName\":\"Edit\",\"input\":{\"file_path\":\"/w/app/src/b.rs\"}}" },
                 { "type": "dynamic_tool", "text": "{\"toolName\":\"ToolSearch\",\"input\":{}}" },
                 { "type": "dynamic_tool", "text": "{\"toolName\": \"mcp__t3__t3_thread_read\", \"input\": {\"threadId\": \"abc\", \"x\": " },
-                { "type": "assistant_message", "text": " Done. " }
+                { "type": "assistant_message", "text": " Done. " },
+                { "type": "run_interrupt_request", "title": "Interrupt requested", "text": "Stopped by user" },
+                { "type": "run_interrupt_result", "title": "Interrupted", "text": "Stopped by user" },
+                { "type": "checkpoint", "text": "[]" }
             ]
         });
         let t = view(&v);
         assert!(t.busy && t.earlier && !t.approval);
+        assert_eq!(t.waiting, 1);
         assert_eq!(t.started, "2026-12-10T11:00:00Z");
         let lines: Vec<(&str, &str, &str, bool)> = t.items.iter().map(|i| (i.kind, i.verb.as_str(), i.text.as_str(), i.failed)).collect();
         assert_eq!(
@@ -391,6 +276,7 @@ mod tests {
                 ("tool", "Edited", "src/b.rs", false),
                 ("tool", "t3_thread_read", "", false),
                 ("agent", "", "Done.", false),
+                ("tool", "Stopped in T3 Code", "", false),
             ]
         );
         assert!(t.items[0].cut);
@@ -398,24 +284,5 @@ mod tests {
         // An idle thread.
         let idle = view(&json!({ "thread": { "threadId": "t1", "activeRunId": null }, "items": [] }));
         assert!(!idle.busy && !idle.earlier && idle.started.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_stop_ends_the_wait() {
-        let h = log_handle("test-stop");
-        let turn = async {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            Ok::<_, anyhow::Error>(1)
-        };
-        let waiter = tokio::spawn(async move { stoppable(&log_handle("test-stop"), turn).await });
-        while !waits(&h) {
-            tokio::task::yield_now().await;
-        }
-        signal(&h);
-        let res = tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap();
-        assert_eq!(res.unwrap_err().to_string(), "Stopped by you.");
-        assert!(!waits(&h));
-        // A turn that ends by itself gives its result.
-        assert_eq!(stoppable("log:other", async { Ok::<_, anyhow::Error>(7) }).await.unwrap(), 7);
     }
 }

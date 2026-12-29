@@ -793,7 +793,7 @@ $("#board").addEventListener("keydown", (e) => {
     // A key that is held down removes one card only.
     if (e.repeat) return;
     if (ui.picked.has(key)) return removePicked();
-    if (cardWorks(ticket(key))) return toast(`An agent is at work on ${keyLabel(key)}`, "Stop it first.", "warn");
+    if (cardWorks(ticket(key))) return toast(`An agent is at work on ${keyLabel(key)}`, "Stop it in T3 Code first.", "warn");
     return removeCards([key]);
   }
   const grid = cardGrid();

@@ -549,34 +549,6 @@ $("#drawer-head").addEventListener("submit", (e) => {
   act(() => invoke("dismiss_finding", { key, index, reason }), { err: `Could not dismiss the finding` });
 });
 
-/**
- * Stops an agent after the user confirms: `th` is a step's thread
- * ({ id, kind: "step", label }), or { kind: "run" } for the run's agent that works.
- */
-async function stopAgent(key, th, btn) {
-  const r = run(key);
-  // The state card's Stop: the run's agent that works.
-  if (th?.kind === "run") {
-    const qa = r?.phase === "qa";
-    th = { kind: qa ? "qa" : "impl", id: (qa ? r?.qaThread : r?.implThread)?.id };
-  }
-  if (!th?.id) return;
-  const branch = r?.implThread?.branch || r?.branch;
-  const yes = await confirmDialog({
-    title: th.kind === "step" ? `Stop ${th.label}?` : `Stop the ${th.kind === "qa" ? "QA agent" : "agent"} of ${key}?`,
-    text:
-      th.kind === "step"
-        ? "The agent stops now. The card does not move."
-        : th.kind === "qa"
-          ? "The QA agent stops now. Nothing more happens until you continue or run QA again."
-          : `The agent stops now. Its work stays${branch ? ` on branch ${branch}` : ""}. Nothing more happens until you continue or start over.`,
-    ok: "Stop agent",
-    danger: true,
-  });
-  if (!yes) return;
-  return act(() => invoke("thread_stop", { key, thread: th.id }), { ok: `${key}: stopped`, err: `Could not stop the agent of ${key}`, btn: btn?.isConnected ? btn : null });
-}
-
 /** Actions from the panel head, its menu and the state card. */
 const ACT = {
   qa: (key) => ({ fn: () => invoke("start_qa", { key }), ok: `${key}: QA checking`, err: `Could not start QA for ${key}` }),
@@ -622,11 +594,6 @@ $("#drawer-head").addEventListener("click", async (e) => {
     ui.composerOpen = key;
     showTab("thread");
     return $("#composer-text").focus();
-  }
-  if (what === "stop") return stopAgent(key, { kind: "run" }, b);
-  if (what.startsWith("stop-step:")) {
-    const x = (snap.actionRuns || []).find((y) => y.id === what.slice(10));
-    return x && stopAgent(key, { id: x.thread, kind: "step", label: x.name }, b);
   }
   if (what === "answers-check" || what === "answers-start") {
     const v = readiness(key);
