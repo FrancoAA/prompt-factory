@@ -1,47 +1,55 @@
 #!/usr/bin/env bash
-# Builds the release app and installs it for the current user (no root):
-#   ~/.local/bin/prompt-factory-2
-#   ~/.local/share/applications/prompt-factory-2.desktop   (app launcher entry)
-#   ~/.local/share/icons/hicolor/*/apps/prompt-factory-2.png
-# Prompt Factory 1 stays as it is: no name and no folder is the same.
-# Run it again to update. `scripts/install.sh --uninstall` removes these files.
+# Builds the board and puts it on this computer, for your user only:
+#   ~/.local/share/prompt-factory-2/frontend    the page that T3 Code shows
+#   ~/.t3/workflows/prompt-factory.ts           Autopilot, a T3 Code workflow
+# Run it again after each update of T3 Code. `scripts/install.sh --uninstall` removes them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NAME=prompt-factory-2
-BIN="$HOME/.local/bin/$NAME"
-APPS="$HOME/.local/share/applications"
-ICONS="$HOME/.local/share/icons/hicolor"
+# macOS does not always have the t3 command in the PATH.
+export PATH="$PATH:${T3CODE_HOME:-$HOME/.t3}/bin"
+page=${XDG_DATA_HOME:-$HOME/.local/share}/prompt-factory-2/frontend
+workflow=${T3CODE_WORKFLOWS:-${T3CODE_HOME:-$HOME/.t3}/workflows}/prompt-factory.ts
 
-if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$BIN" "$APPS/$NAME.desktop" "$ICONS/128x128/apps/$NAME.png" "$ICONS/512x512/apps/$NAME.png"
-  command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" || true
-  echo "Removed Prompt Factory 2. Its settings stay in ~/.config/$NAME and ~/.local/share/$NAME."
+if [ "${1:-}" = --uninstall ]; then
+  rm -rf "$page" "$workflow" "/var/tmp/prompt-factory-2-$(id -u)"
+  echo "Removed. In T3 Code, choose View → Restore Bundled Frontend."
   exit 0
 fi
 
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release --features custom-protocol
+scripts/build.sh "$@"
 
-mkdir -p "$(dirname "$BIN")" "$APPS" "$ICONS/128x128/apps" "$ICONS/512x512/apps"
-# Copy to a temporary name, then rename: an app that runs keeps its old file.
-install -m 755 "target/release/$NAME" "$BIN.new"
-mv -f "$BIN.new" "$BIN"
-install -m 644 icons/128x128.png "$ICONS/128x128/apps/$NAME.png"
-install -m 644 icons/icon.png "$ICONS/512x512/apps/$NAME.png"
+mkdir -p "$(dirname "$workflow")"
+cmp -s workflows/prompt-factory.ts "$workflow" || cp workflows/prompt-factory.ts "$workflow"
 
-cat > "$APPS/$NAME.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Prompt Factory 2
-Comment=Your T3 Code threads as a board, with your Jira tickets next to it
-Exec=$BIN
-Icon=$NAME
-Terminal=false
-Categories=Development;
-StartupWMClass=$NAME
-DESKTOP
+# The board starts Autopilot at a secret address, which only the t3 command can read.
+hook=
+if command -v t3 >/dev/null; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    hook=$(t3 workflow hooks --json 2>/dev/null | node -e '
+      const hooks = JSON.parse(require("fs").readFileSync(0, "utf8"));
+      const hook = hooks.find((each) => each.workflow === "prompt-factory" && each.name === "start");
+      console.log(hook?.path ?? "")' 2>/dev/null) || hook=
+    [ -z "$hook" ] || break
+    sleep 1
+  done
+fi
 
-command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" || true
-command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$ICONS" || true
-echo "Installed Prompt Factory 2 $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2) to $BIN"
+# T3 Code loads the page again when the folder changes, so the folder must be complete first.
+new=$page.new
+rm -rf "$new"
+mkdir -p "$(dirname "$page")"
+cp -R dist "$new"
+[ -z "$hook" ] || (umask 077; printf '{"hook":"%s"}\n' "$hook" >"$new/prompt-factory.json")
+rm -rf "$page"
+mv "$new" "$page"
+
+echo
+echo "Installed. In T3 Code, choose View → Use Custom Frontend… and paste this folder:"
+echo "  $page"
+echo "Then open Board in the sidebar. (Linux and Windows: the Alt key shows the menu.)"
+if [ -z "$hook" ]; then
+  echo
+  echo "Autopilot is not ready. T3 Code must run, and Settings → Labs → Workflows must be on."
+  echo "Then run this script again."
+fi

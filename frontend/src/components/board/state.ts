@@ -1,0 +1,144 @@
+// What the board keeps between visits, in the local storage of this T3 Code window.
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { IssueRef } from "@t3tools/contracts/issue";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import * as Schema from "effect/Schema";
+import { create } from "zustand";
+
+import {
+  readLocalStorageValue,
+  useLocalStorage,
+  writeLocalStorageValue,
+} from "~/hooks/useLocalStorage";
+
+import { ANSWER_RULES, DEFAULT_PROMPT, NO_FILTER, QA_RULES, type Ticket } from "./logic";
+
+/** What the ticket list in the sidebar and the lanes share. It ends with the window. */
+export const useBoardStore = create<{
+  readonly picked: ReadonlyMap<string, Ticket>;
+  /** The ticket that shows at the right. */
+  readonly ticket: Ticket | null;
+  /** The tickets of the open start dialog. Empty for a written task. */
+  readonly start: ReadonlyArray<Ticket> | null;
+}>(() => ({ picked: new Map(), ticket: null, start: null }));
+
+const Names = Schema.Array(Schema.String);
+
+const Settings = Schema.Struct({
+  prompt: Schema.String,
+  /** The agent of the last start. Null: the default of the project. */
+  model: Schema.NullOr(ModelSelection),
+  worktree: Schema.Boolean,
+  /** How many agents work at the same time. The other starts wait. */
+  agents: Schema.Number,
+  autopilot: Schema.Boolean,
+  answerForMe: Schema.Boolean,
+  answerRules: Schema.String,
+  qaRules: Schema.String,
+  qaRounds: Schema.Number,
+  mergeRequest: Schema.Boolean,
+  /** The status that a ticket gets, by tracker project. Empty: do not move it. */
+  startStatus: Schema.Record(Schema.String, Schema.String),
+  doneStatus: Schema.Record(Schema.String, Schema.String),
+});
+export type BoardSettings = typeof Settings.Type;
+const FIRST_SETTINGS: BoardSettings = {
+  prompt: DEFAULT_PROMPT,
+  model: null,
+  worktree: true,
+  agents: 4,
+  autopilot: false,
+  answerForMe: false,
+  answerRules: ANSWER_RULES,
+  qaRules: QA_RULES,
+  qaRounds: 2,
+  mergeRequest: true,
+  startStatus: {},
+  doneStatus: {},
+};
+
+const View = Schema.Struct({
+  /** Width of the panel at the right, in pixels. */
+  side: Schema.Number,
+  project: Schema.String,
+});
+const FIRST_VIEW: typeof View.Type = { side: 620, project: "" };
+
+const Filter = Schema.Struct({
+  state: Schema.Literals(["open", "closed", "all"]),
+  who: Schema.Literals(["all", "assigned", "authored", "mentioned"]),
+  sort: Schema.Literals(["updated", "created"]),
+  labels: Names,
+  projects: Names,
+  only: Names,
+  hide: Names,
+});
+
+/** A thread that the board must start. It is a card in Working until the thread exists. */
+const Start = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  ticket: Schema.NullOr(
+    Schema.Struct({
+      ref: IssueRef,
+      host: Schema.String,
+      key: Schema.String,
+      title: Schema.String,
+      url: Schema.String,
+    }),
+  ),
+  title: Schema.String,
+  /** The prompt with its placeholders, or the text of a written task. */
+  prompt: Schema.String,
+  model: ModelSelection,
+  worktree: Schema.Boolean,
+  base: Schema.String,
+  fromOrigin: Schema.Boolean,
+  /** The status that the ticket gets. Empty: do not move it. */
+  moveTo: Schema.String,
+  autopilot: Schema.Boolean,
+  /** `started`: the agent works, but the board does not have the thread yet. */
+  state: Schema.Literals(["waits", "starts", "started", "failed"]),
+  error: Schema.String,
+});
+export type Start = typeof Start.Type;
+
+/** An Autopilot run that the board must start when the thread has its worktree. */
+const Pending = Schema.Struct({
+  id: Schema.String,
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  worktree: Schema.Boolean,
+  /** The text of a written task. Empty: the run reads the ticket. */
+  task: Schema.String,
+  error: Schema.String,
+});
+export type Pending = typeof Pending.Type;
+
+const stored = <T, E>(name: string, schema: Schema.Codec<T, E>, first: T) => ({
+  // The React compiler sees a hook only by this kind of name.
+  useValue: () => useLocalStorage(`prompt-factory:${name}`, first, schema),
+  read: () => readLocalStorageValue(`prompt-factory:${name}`, first, schema),
+  write: (value: T | ((now: T) => T)) =>
+    writeLocalStorageValue(`prompt-factory:${name}`, value, first, schema),
+});
+
+export const settingsStore = stored("settings", Settings, FIRST_SETTINGS);
+export const viewStore = stored("view", View, FIRST_VIEW);
+export const filterStore = stored("filter", Filter, NO_FILTER);
+export const startsStore = stored("starts", Schema.Array(Start), []);
+export const pendingStore = stored("autopilot", Schema.Array(Pending), []);
+
+export const changeStart = (threadId: string, change: Partial<Start> | null) =>
+  startsStore.write((all) =>
+    change === null
+      ? all.filter((each) => each.threadId !== threadId)
+      : all.map((each) => (each.threadId === threadId ? { ...each, ...change } : each)),
+  );
+export const changePending = (id: string, change: Partial<Pending> | null) =>
+  pendingStore.write((all) =>
+    change === null
+      ? all.filter((each) => each.id !== id)
+      : all.map((each) => (each.id === id ? { ...each, ...change } : each)),
+  );

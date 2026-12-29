@@ -1,0 +1,177 @@
+// The rules of the board. Run: node --test tests/
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  branchName,
+  duration,
+  firstMessage,
+  firstSentence,
+  freeName,
+  keysIn,
+  laneOf,
+  mergeRequests,
+  NO_FILTER,
+  questionDetail,
+  render,
+  setStatus,
+  showsStatus,
+  stepText,
+  withoutKey,
+} from "../frontend/src/components/board/logic.ts";
+
+const thread = (values: object = {}) =>
+  ({
+    settledAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    latestRun: { status: "completed" },
+    runtime: { status: "idle" },
+    pullRequests: [],
+    ...values,
+  }) as unknown as Parameters<typeof laneOf>[0];
+const auto = (status: string, values: object = {}, question?: object) =>
+  ({ run: { status, result: null, ...values }, question }) as unknown as Parameters<
+    typeof laneOf
+  >[1];
+const pullRequest = (snapshot: object | null, url = "https://github.com/acme/shop/pull/7") => ({
+  url,
+  source: "linked",
+  snapshot: snapshot && {
+    state: "open",
+    isDraft: false,
+    checksState: null,
+    reviewDecision: null,
+    mergeability: "mergeable",
+    ...snapshot,
+  },
+});
+
+test("a lane is the state of the thread", () => {
+  assert.equal(laneOf(thread()), "check");
+  assert.equal(laneOf(thread({ runtime: { status: "running" } })), "working");
+  assert.equal(laneOf(thread({ runningSubagentCount: 1 })), "working");
+  assert.equal(laneOf(thread({ remoteWorking: true })), "working");
+  assert.equal(laneOf(thread({ hasPendingUserInput: true, runtime: { status: "running" } })), "needs");
+  assert.equal(laneOf(thread({ hasPendingApprovals: true })), "needs");
+  assert.equal(laneOf(thread({ latestRun: { status: "failed" } })), "needs");
+  assert.equal(laneOf(thread({ pullRequests: [pullRequest(null)] })), "mr");
+  assert.equal(laneOf(thread({ settledAt: "2026-12-29T10:00:00Z", hasPendingApprovals: true })), "done");
+});
+
+test("Autopilot holds a thread in Working until it needs the user or ends", () => {
+  assert.equal(laneOf(thread(), auto("running")), "working");
+  assert.equal(laneOf(thread(), auto("waiting")), "working");
+  assert.equal(laneOf(thread(), auto("waiting", {}, {})), "needs");
+  assert.equal(laneOf(thread(), auto("paused")), "needs");
+  assert.equal(laneOf(thread(), auto("completed")), "check");
+  assert.equal(
+    laneOf(thread(), auto("completed", { result: "Merge request: https://git.acme.test/a/b/-/merge_requests/88" })),
+    "mr",
+  );
+  assert.equal(laneOf(thread(), auto("completed", { result: "No merge request. Nothing changed." })), "check");
+});
+
+test("a merge request says its checks, its review and its conflicts", () => {
+  const first = (snapshot: object | null) =>
+    mergeRequests(thread({ pullRequests: [pullRequest(snapshot)] }) as never)[0]!;
+  assert.deepEqual(first(null), {
+    name: "#7",
+    url: "https://github.com/acme/shop/pull/7",
+    text: "",
+    tone: "plain",
+  });
+  assert.equal(first({ checksState: "passing", reviewDecision: "approved" }).text, "Checks passed · Approved");
+  assert.equal(first({ checksState: "passing" }).tone, "good");
+  assert.equal(first({ checksState: "passing", mergeability: "conflicting" }).tone, "bad");
+  assert.equal(first({ state: "merged" }).text, "Merged");
+  assert.equal(first({}).text, "Open");
+  const gitlab = pullRequest(null, "https://git.acme.test/a/b/-/merge_requests/88");
+  assert.equal(mergeRequests(thread({ pullRequests: [gitlab] }) as never)[0]!.name, "!88");
+});
+
+test("the search finds keys and links, else it searches the words", () => {
+  assert.deepEqual(keysIn("pay-1, SHOP-22"), ["PAY-1", "SHOP-22"]);
+  assert.deepEqual(keysIn("https://acme.atlassian.net/browse/PAY-7 PAY-7"), ["PAY-7"]);
+  assert.deepEqual(keysIn("https://acme.atlassian.net/jira/software/projects/PAY/boards/3?selectedIssue=PAY-9"), ["PAY-9"]);
+  assert.equal(keysIn("PAY-1 currency"), null);
+  assert.equal(keysIn("https://acme.atlassian.net/wiki"), null);
+  assert.equal(keysIn("  "), null);
+});
+
+test("a status is shown alone, hidden, or neither", () => {
+  const only = setStatus(NO_FILTER, "To Do", "only");
+  assert.equal(showsStatus(only, "To Do"), true);
+  assert.equal(showsStatus(only, "Ready To Test"), false);
+  const hide = setStatus(only, "To Do", "hide");
+  assert.deepEqual([hide.only, hide.hide], [[], ["To Do"]]);
+  assert.equal(showsStatus(hide, "Ready To Test"), true);
+  assert.deepEqual(setStatus(hide, "To Do", "all"), NO_FILTER);
+});
+
+const ticket = {
+  displayKey: "PAY-12",
+  title: "Wrong currency",
+  url: "https://acme.atlassian.net/browse/PAY-12",
+  state: { name: "To Do" },
+  labels: [{ name: "refunds" }],
+  body: "The email shows {{key}}.",
+  comments: [],
+} as unknown as NonNullable<Parameters<typeof firstMessage>[0]["ticket"]>;
+
+test("the prompt gets the ticket one time, and always gets it", () => {
+  const message = (prompt: string) => firstMessage({ prompt, ticket, worktree: true, autopilot: false });
+  // A placeholder in the text of a ticket stays as it is.
+  assert.match(message("Do this.\n\n{{ticket}}"), /The email shows \{\{key\}\}\./);
+  assert.equal(message("{{ticket}}").split("Ticket: PAY-12").length, 2);
+  assert.match(message("Fix {{key}} quickly."), /^Fix PAY-12 quickly\.\n\nTicket: PAY-12 - Wrong currency/);
+  assert.match(message("{{unknown}} {{ticket}}"), /^\{\{unknown\}\}/);
+  assert.match(message("x"), /Start the commit message with "PAY-12: "/);
+});
+
+test("a thread with Autopilot asks in its message, not with a tool", () => {
+  const rules = (autopilot: boolean) =>
+    firstMessage({ prompt: "Do it", ticket: null, worktree: false, autopilot });
+  assert.match(rules(true), /Do not use a question tool/);
+  assert.match(rules(false), /ask with your question tool/);
+  assert.match(rules(false), /Work in the project folder/);
+});
+
+test("render leaves no gap for an empty value", () => {
+  assert.equal(render("A\n\n{{labels}}\n\nB", { labels: "" }), "A\n\nB");
+});
+
+test("a branch name is one that git accepts", () => {
+  assert.equal(branchName("t3/", "PAY-12", "Refund: wrong currency!"), "t3/pay-12-refund-wrong-currency");
+  assert.equal(branchName("", "", "¿?"), "task");
+  assert.equal(branchName("/my team/", "PAY-1", "x"), "my-team/pay-1-x");
+});
+
+test("a second thread of a ticket gets its own branch", () => {
+  assert.equal(freeName("t3/pay-12-x", ["main", "t3/pay-12-xy"]), "t3/pay-12-x");
+  assert.equal(freeName("t3/pay-12-x", ["t3/pay-12-x"]), "t3/pay-12-x-2");
+  assert.equal(freeName("t3/pay-12-x", ["origin/t3/pay-12-x", "t3/pay-12-x-2"]), "t3/pay-12-x-3");
+});
+
+test("the card shows short texts", () => {
+  assert.equal(withoutKey("PAY-12: Wrong currency", "PAY-12"), "Wrong currency");
+  assert.equal(withoutKey("PAY-12", "PAY-12"), "PAY-12");
+  assert.equal(firstSentence("## Done\nMore"), "Done");
+  assert.equal(firstSentence("**Fixed** v1.2 of `pay`. Then more."), "Fixed v1.2 of pay.");
+  assert.equal(firstSentence("x".repeat(300)).length, 180);
+  const from = "2026-12-29T10:00:00Z";
+  assert.equal(duration(from, "2026-12-29T10:00:40Z", 0), "");
+  assert.equal(duration(from, "2026-12-29T10:09:40Z", 0), "9 min");
+  assert.equal(duration(from, null, Date.parse("2026-12-29T12:30:00Z")), "2 h");
+});
+
+test("the steps of the workflow have a text", () => {
+  assert.deepEqual(stepText("qa-2"), { text: "QA checks it", round: 2 });
+  assert.deepEqual(stepText("answer-1", { sure: true, answer: "EUR" }), { text: "Answered: EUR" });
+  assert.deepEqual(stepText("merge-request-failed-1"), { text: "The merge request failed" });
+  assert.equal(stepText("@pool:x"), null);
+  assert.equal(
+    questionDetail({ request: { data: { summary: "Half done.", why: "Two prices." } } } as never),
+    "Half done.\n\nAutopilot was not sure: Two prices.",
+  );
+});

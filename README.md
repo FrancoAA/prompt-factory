@@ -1,106 +1,122 @@
 # Prompt Factory 2
 
-<img src="icons/icon.png" alt="The Prompt Factory logo: a tired cat in a tie next to a factory that says >..." width="112">
+<img src="docs/logo.png" alt="The Prompt Factory logo: a tired cat in a tie next to a factory that says >..." width="112">
 
-Your T3 Code threads as a board, with your Jira tickets next to it. A desktop app (Rust and Tauri 2).
+A board page for [T3 Code](https://t3.codes). It shows your threads as cards, and your Jira tickets in the sidebar. You drag a ticket to the board, and an agent starts to work on it.
 
-This is the branch `v2`: a new app, not the next version of the app on `master`. Both can be on one computer and run at the same time. See [Two apps in one repository](#two-apps-in-one-repository).
+![The board in T3 Code: the Jira tickets are in the sidebar, and the threads are cards in five lanes](docs/board.png)
 
-## The idea
+It is not a separate program. It is a [custom frontend](https://t3.codes/docs/custom-frontends): the window of T3 Code, built from its source with one more page. Your threads, settings and theme stay the same.
 
-- **A card is a thread in T3 Code.** The board shows all your threads, also the ones that you start in T3 Code itself.
-- **A lane is a fact.** It is the state of the thread. The app never stores a lane.
-- **A drag is an order.** You drop a card on a lane, and the agent or T3 Code gets the order. The card moves when T3 Code says that the state changed.
-- **No chat in the app.** The arrow on a card opens the thread in T3 Code.
-
-| Lane | The thread | What a drop does |
-|---|---|---|
-| **Working** | An agent works, or the start waits for a free agent | A ticket starts a thread. A card gets a message. |
-| **Needs you** | It asks a question, needs an approval, or failed | Nothing. T3 Code decides. |
-| **Ready to check** | The agent finished | Nothing. T3 Code decides. |
-| **Merge request** | It has an open merge request | A card from Ready to check: the agent opens the merge request. |
-| **Done** | It is settled (the last 7 days) | The thread settles, and the ticket moves in Jira. |
-
-The right mouse button on a card (or `Enter`) shows the same orders as a menu.
-
-## Jira
-
-The list on the left has your Jira tickets. Search with words, ticket keys or links, or use the ten filters. A filter can also exclude values. A ticket that has a card is not in the list.
-
-1. Check the tickets that you want.
-2. Drag them to **Working**, or click **Start…**.
-3. In the dialog, choose the project of each ticket, the agent, the branch and the prompt. **Agent finds it** means that the agent looks for the repository itself.
-
-Each ticket gets its own thread, its own git worktree and its own card. When you start more threads than **Agents at the same time** (Settings), the others wait in Working.
-
-The app can move a ticket in Jira when its thread starts, when you drop its card on Done, and when its merge request is merged. You choose the status one time for each Jira project. The app does not know status names; it reads them from Jira.
-
-Drag the edge of the list to change its width. `Ctrl+B` hides it.
-
-## The prompt
-
-The pencil on the Working lane opens the default prompt. Each ticket that you start gets this text, with the placeholders filled: `{{ticket}}`, `{{key}}`, `{{summary}}`, `{{url}}`, `{{type}}`, `{{priority}}`, `{{project}}`, `{{labels}}`, `{{components}}`, `{{description}}` and `{{comments}}`. You can change the prompt for one start in the dialog. A prompt with no ticket placeholder still gets the ticket at its end.
-
-The app adds the rules for the branch, the commits and the questions after your text, so your text cannot break them.
-
-## T3 Code
-
-T3 Code must run on the same computer. The app was tested with T3 Code 0.1.18.
-
-- **Reading:** the app reads the threads from T3 Code's MCP endpoint every 3 seconds, with a session that can only read. It ends the session when it closes.
-- **Writing:** the app starts, messages and settles threads with the `t3` command.
-- The app cannot stop an agent, because `t3` has no command for that. Stop it in T3 Code.
-- The app wears the theme and the fonts of T3 Code.
-
-## GitLab
-
-Optional (Settings). With a token that has `read_api`, a card in Merge request shows the pipeline, the approvals, the comments and the conflicts. The app only reads GitLab.
+> Prompt Factory is not an official T3 Code product. T3 Tools, Inc. does not make it and does not support it.
 
 ## Install
 
-Linux: `scripts/install.sh` builds the app and installs it as `prompt-factory-2` for your user. `scripts/install.sh --uninstall` removes it. You need Rust and [the packages that Tauri needs](https://v2.tauri.app/start/prerequisites/).
+You need the T3 Code desktop app on Linux or macOS, Git and Node.js 26 (the version that T3 Code uses).
 
-The first start asks for your Jira login. When Prompt Factory 1 is on this computer, one button copies its login. The app only reads the files of Prompt Factory 1.
+1. In T3 Code, turn on **Settings → Labs → Workflows**. Autopilot needs it.
+2. Run `scripts/install.sh`. The first time takes about two minutes and uses 2.5 GB in `/var/tmp`.
+3. In T3 Code, choose **View → Use Custom Frontend…**, paste the folder that the script shows, and choose **Trust and Use**. On Linux, the `Alt` key shows the menu.
+4. Open **Board** in the sidebar.
 
-## Files
+**After each update of T3 Code, run `scripts/install.sh` again.** The page must have the same version as T3 Code. The window loads the new page by itself. If the board does not fit the new version, the script says it and changes nothing. Then choose **View → Restore Bundled Frontend** until the board has an update.
 
-| What | Where (Linux) |
+To remove it, choose **View → Restore Bundled Frontend** and run `scripts/install.sh --uninstall`.
+
+## The tickets
+
+On the board page, the sidebar shows your tickets instead of your threads.
+
+**Connect Jira** in T3 Code: **Settings → Source control & issues → Issue trackers → Jira**. Then choose the Jira projects of each T3 Code project. One T3 Code project can have more than one Jira project. The sidebar shows the tickets of all of them. It also shows the issues of the other trackers that T3 Code has, for example Linear, but only Jira is tested.
+
+| To | Do this |
 |---|---|
-| Settings | `~/.config/prompt-factory-2/config.json` |
-| Which thread belongs to which ticket, and the queue | `~/.local/share/prompt-factory-2/data.json` |
-| Tokens | The system keyring. With no keyring: files in the settings folder that only you can read |
+| Search | Type words. They are searched in Jira. |
+| Find exact tickets | Paste keys or links. You can paste many at the same time: `PAY-12 PAY-15`. |
+| Filter by status | **Status**: show only a status, or hide it. The statuses come from your tickets. |
+| Filter by person | **Everyone**: assigned to you, created by you, or watched by you. |
+| Filter more | The third button: open or closed, project, labels, and the order. |
+| Read a ticket | Click it. The description and the comments open over the board. |
+| Start one or more | Drag it to **Working**. Or check many and click **Start…**. |
+
+An icon marks the tickets that are on the board. T3 Code does not give the type, the priority, the sprint and the version of a ticket, so there are no filters for them.
+
+Drag the edge of the sidebar to change its width. `Ctrl+B` hides it.
+
+## The board
+
+A card is a thread. A lane is the state of that thread: the board does not store it, so it is always correct.
+
+| Lane | The thread | What a drop does |
+|---|---|---|
+| **Working** | The agent works, or the start waits for a free agent | A ticket starts a thread. A card gets a message. |
+| **Needs you** | The agent asks, needs an approval, or failed | — |
+| **Ready to check** | The agent finished | — |
+| **Merge request** | It has a merge request | — |
+| **Done** | It is settled (the last 7 days) | The thread settles, and the ticket moves in Jira. |
+
+- Click a card to open its thread over the board. `Esc` closes it.
+- The start dialog has the project, the agent, the branch, the prompt, Autopilot, and the Jira status that the ticket gets.
+- Each ticket gets its own thread, git worktree and card.
+- **New thread** starts a task that has no ticket.
+- The board asks one time for each Jira project which status **Done** gives. The status names come from Jira.
+
+## The prompt
+
+The pencil on the Working lane opens the default prompt. Each ticket fills the placeholders: `{{ticket}}`, `{{key}}`, `{{title}}`, `{{url}}`, `{{status}}`, `{{labels}}`, `{{description}}` and `{{comments}}`. You can change the prompt for one start in the start dialog. A prompt with no ticket in it gets the ticket at its end. The board adds the rules for the branch, the commits and the questions.
+
+## Autopilot
+
+Autopilot is a [T3 Code workflow](https://t3.codes/docs/workflows). For one thread it does this:
+
+1. The agent writes the code.
+2. A QA agent checks it and sends the problems back. This repeats until QA finds no problem, or for the number of rounds that you set. Then it asks you.
+3. The agent opens the merge request.
+
+When the agent has a question, the card goes to **Needs you** and you answer on the card. With **Answer the agent's questions**, a second agent answers when it is sure. The question waits for you when it is not sure, and the card says why.
+
+The **Autopilot** button has all the settings: QA rounds, the merge request, how many agents work at the same time, and the texts of the prompt, of QA and of the second agent. You can start and stop Autopilot for each card in its menu.
+
+Autopilot works for the projects on the computer that runs T3 Code. For the projects of a linked environment, the board works without it.
+
+## Limits
+
+- T3 Code allows a custom frontend only in its desktop app, not on a phone or on `app.t3.codes`.
+- The settings of the board are on this computer, in the T3 Code window.
+- T3 Code must be open to start threads that wait. Autopilot continues when the window is closed, while the server runs.
+- Do not give the folder `dist/` to other people. T3 Code is open source, but its [name and logo](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md) are not. Each person builds it with the script.
 
 ## Development
 
+| Path | What it is |
+|---|---|
+| `frontend/src/` | The new files of the web app. The board is in `components/board/`. |
+| `patches/t3code.patch` | The changes in the files of T3 Code. Keep it small: each line can fail in the next version. |
+| `workflows/prompt-factory.ts` | Autopilot |
+| `T3_VERSION` | The version of T3 Code that the board was tested with |
+| `scripts/build.sh` | Gets the source of T3 Code, adds the board, and builds `dist/` |
+| `tests/` | The tests of the rules in `logic.ts` |
+
 ```sh
-cargo test --features bridge
-cargo clippy --all-targets --features bridge
-cargo run            # the window
-prompt-factory-2 --debug   # writes ~/.local/share/prompt-factory-2/logs/app.log
+npm test                      # the rules
+scripts/build.sh --check      # the types and the build
 ```
 
-With the feature `bridge`, `PF2_BRIDGE=8770 cargo run --features bridge` shows no window: it serves the page to a browser on this computer, for tests. A release does not have this feature.
+To see each edit at once, run `node_modules/.bin/vp dev` in `/var/tmp/prompt-factory-2-<user id>/t3code/apps/web` after a build. Paste its address in **View → Use Custom Frontend…**. Copy your edits back to `frontend/src/` and `patches/`: the next build deletes them there.
 
-| File | What it does |
-|---|---|
-| `src/board.rs` | Reads T3 Code, and makes the cards and the lanes |
-| `src/starts.rs` | The queue of starts |
-| `src/orders.rs` | What a drop does |
-| `src/prompts.rs` | The texts that the agents get |
-| `src/t3.rs`, `src/jira.rs`, `src/gitlab.rs` | The three services |
-| `src/search.rs` | The Jira search and its filters |
-| `src/app.rs`, `src/api.rs` | The state, and the commands of the page |
-| `ui/` | The page: plain HTML, CSS and JavaScript, no build step |
+Change `version` in the workflow when you change its steps, and keep the old version while it has runs that are not finished.
+
+**A new version of T3 Code:** run `scripts/build.sh v<version> --check`, repair what it reports, test the board, and write the version in `T3_VERSION`.
 
 ## Two apps in one repository
 
 | | Prompt Factory 1 | Prompt Factory 2 |
 |---|---|---|
 | Branch | `master` | `v2` |
-| Program | `prompt-factory` | `prompt-factory-2` |
-| Folders and keyring | `handoff` | `prompt-factory-2` |
-| Tags | `v0.*` | `v2.*` |
-| GitHub release | normal | always a **pre-release** |
+| What it is | A desktop app with its own boards | A page in T3 Code |
 
-- Do not merge `v2` into `master`, or `master` into `v2`. To take one fix to the other branch, use `git cherry-pick`.
-- A release of version 2 must be a pre-release. Version 1 reads the "latest" release of this repository to tell its users about an update, and GitHub does not count pre-releases.
+Both can be on one computer. Do not merge one branch into the other. To take one fix to the other branch, use `git cherry-pick`.
+
+## License of T3 Code
+
+The build contains the web app of T3 Code: MIT License, Copyright (c) 2026 T3 Tools Inc. `dist/third-party-licenses.json` lists its other licenses.
