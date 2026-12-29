@@ -15,9 +15,9 @@ A desktop app (Rust + Tauri 2) that shows your assigned Jira tickets as a kanban
 - **Merge requests.** The ticket panel has a **Merge request** tab when the ticket has one. Prompt Factory takes the merge request from T3 Code: T3 Code links each merge request that an agent opens to the agent's thread. When the thread has no merge request (for example, the agent, a skill or you opened it in a way that T3 Code does not see), Prompt Factory asks GitLab for the merge requests of the run's branch, and then searches for the ticket key in merge request titles and descriptions. A merge request of the run's branch becomes the run's merge request. With GitLab connected (Settings → Connections → GitLab), the tab shows the pipeline, the approvals, how far the branch is behind its target, conflicts, the merge train, and why GitLab cannot merge yet. From the tab you can **Merge** (or **Merge when the pipeline passes**), **Add to merge train** (projects with merge trains), **Rebase**, **Mark as ready** and **Cancel auto-merge**. When the agent's work is complete, **Fix the pipeline** (after a failed pipeline) and **Fix the conflicts** send one message to the developer agent. For a pipeline, the message has the failed jobs and the end of their logs. The agent fixes the branch and pushes; the run then goes back to its last state, and QA does not run again. **Retry the pipeline** runs the failed jobs again, with no agent. Merge, merge train and rebase ask you first. Prompt Factory does not rebase while an agent works on the branch. Without GitLab, the tab shows only the link.
 - **Review comments.** When a run has an open merge request in GitLab, Prompt Factory reads its comments every minute. The **Merge request** tab lists the threads that are not resolved and the comments that are not on a line, each with its file, line and replies. The card shows how many threads wait. New comments of other people give a toast, a desktop notification and a line in the timeline. The threads are ticked at the start; tick what you want, write a note if you want, then click **Send to the agent**. The developer agent fixes each comment or says why not, and pushes; QA does not run again. Its answer to each comment shows in the list, with a copy button. Prompt Factory writes nothing in GitLab: you answer the reviewer and resolve the thread. When a reviewer writes again after that, the comment waits for the agent again. A sent comment can go again: tick it.
 - **The state card is one row**: what the agent does, short facts (time, model, repository, branch or the error) and the buttons. Put the pointer on the title or on a button to read more. **The state card folds.** When the card has a list (QA findings, triage questions, error details), a click on its row hides or shows the list. A folded card keeps its row, with a one-line summary and its buttons, so the tabs below keep their room. The card starts folded on a phone, in a low window, or when the open card would leave the tabs less than 240 px. Prompt Factory keeps your choice for the ticket until the state changes.
-- **Read, steer and stop the agent in the app.** The **Thread** tab of the ticket panel shows the agent thread of the card's lane: the agent's messages, and each step (a command, a file it read or changed) as one line. While the agent works, the tab reads the thread again every few seconds.
-  - **Message box**: while the agent works, your message steers it (it reads the message at its next step). When it waits for you, your message is the answer; the options of its question also show as buttons. When it stopped or finished, your message makes it continue on its branch.
-  - **Stop**: on the state card while the implementation or QA agent works, and in the Thread tab while a stage or an action works. Prompt Factory asks first. The agent stops in T3 Code, its work stays on the branch, and the card shows **Stopped** under **Needs you**. Nothing more happens (no QA, no move) until you click **Continue** (send a message) or **Start over**. Autopilot does not start a stopped card again by itself.
+- **Read the agent and write to it in the app.** The **Thread** tab of the ticket panel shows the agent thread of the card's lane: the agent's messages, and each step (a command, a file it read or changed) as one line. While the agent works, the tab reads the thread again every few seconds.
+  - **Message box**: while the agent works, your message waits in T3 Code (the tab says "1 message waits for the agent"), and the agent reads it as its next turn. Prompt Factory takes the agent's result only after that turn, so QA and the lane outcome include your message. To make the agent read it at once, click **Send now** on the message in T3 Code. When it waits for you, your message is the answer; the options of its question also show as buttons. When it stopped or finished, your message makes it continue on its branch.
+  - **Stop in T3 Code**: on the state card while an agent works. It opens the agent's thread; stop the agent there. (T3 Code does not let another program stop an agent with full access.) The work stays on the branch, and the card shows **Stopped** under **Needs you**. Nothing more happens (no QA, no move) until you click **Continue** (send a message) or **Start over**, or send the agent a message in T3 Code. Autopilot does not start a stopped card again by itself.
   - **Which thread**: the thread that waits for you, works or was stopped; else the thread of the agent step of the card's lane (the implementation agent in its lane, QA in the QA lane, a stage or an action that ran in the lane); else the implementation agent. The threads of earlier lanes are in the Activity tab (**Open the agent thread**).
 - **Open the agent thread in T3 Code.** The same thread has a direct link to T3 Code:
   - **On the board**: the thread button at the top right of the card. It always shows while an agent works or waits for you (amber). For a thread with no agent at work, it shows when the pointer or the focus is on the card.
@@ -241,7 +241,7 @@ There is no question first. The message has **Undo** for 10 seconds: it puts the
 | Merge request card | It leaves the board, and a source does not add it again while it finds the merge request. **Add merge requests** adds it again |
 | A card with an agent run | The run goes too. **Stats** keeps it, and the T3 Code thread, the branch and the [worktree](#worktrees) stay |
 
-You cannot remove a card while an agent works on it: stop the agent first.
+You cannot remove a card while an agent works on it: stop the agent in T3 Code first.
 
 ## Without Jira: local tasks
 
@@ -564,7 +564,7 @@ The top of the panel shows one card with the current state and the next step:
 | State | Card | Action |
 |---|---|---|
 | Not started | — | Start agent |
-| Agent or QA works | Harness and repository | Stop |
+| Agent or QA works | Harness and repository | Stop in T3 Code |
 | Question from the agent | The full question | Answer in the box at the bottom of the Thread tab |
 | Approval needed | — | Open in T3 Code |
 | No code change needed | The agent's evidence (for example, the commit that already fixed it) | Mark as done, or answer to ask for a change |
@@ -632,17 +632,21 @@ Start Prompt Factory with `prompt-factory --debug` (or set `HANDOFF_DEBUG=1`) to
 
 ## How it talks to T3 Code
 
-T3 Code's MCP endpoint accepts only MCP client sessions. So this app uses the `t3` CLI, which talks to the same running server, and, for settle only, an MCP session that the CLI issues:
+This app uses the `t3` CLI, which talks to the running server. Only to read a thread, it uses an MCP session that the CLI issues, because the CLI does not give the agent's steps:
 
 | Need | Command |
 |---|---|
 | Start an agent | `t3 thread start --provider --model --option [--worktree <base> --branch <new>] --output-schema <file> --wait --json <project> -` |
 | Answer, send findings | `t3 thread send --output-schema <file> --wait --json <thread> -` |
+| Send a message while the agent works (its next turn) | `t3 thread send --json <thread> -` |
 | Thread state | `t3 thread show --json` |
 | Find a new thread's link | `t3 thread list --project <id> --json` |
-| Settle a thread | `t3 auth session issue --subject mcp-client --scope orchestration:read --scope orchestration:operate --ttl 5m --label "Prompt Factory" --json`, then the MCP tool `t3_thread_organize` (`action: settle`) on the server's `/mcp`, then `t3 auth session revoke <id>` |
+| Settle a thread | `t3 thread settle --json <thread>` |
+| Read a thread's messages and steps | `t3 auth session issue --subject mcp-client --scope orchestration:read --ttl 5m --label "Prompt Factory" --json`, then the MCP tool `t3_thread_read` on the server's `/mcp`, then `t3 auth session revoke <id>` |
 
-The CLI has no settle command. `/mcp` takes only MCP client sessions (subject `mcp-client`), which the CLI can issue, as it does for its own `thread` commands. The token stays in memory; it is not logged or saved.
+The session can only read, and its token stays in memory: it is not logged or saved. Since T3 Code 0.1.18, the MCP endpoint refuses to send to, stop or settle a thread with full access, and the CLI has no stop command. So you stop an agent in T3 Code. Prompt Factory sees the status `interrupted` of the turn and shows **Stopped**.
+
+A message that waits is a newer run of the thread: `latestRunId` is not the `runId` of the turn that ended. Then Prompt Factory waits for that run and asks the agent for its result again.
 
 Every agent turn must return JSON that matches a schema (`src/prompts.rs`):
 
@@ -654,7 +658,7 @@ The CLI has no `project list`, so the app reads projects from T3 Code's state da
 
 ## Restarts
 
-Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an agent works, the agent continues in T3 Code. When the app starts again, it checks each thread. When a thread is done, the app asks that agent for its result in the required format and continues the workflow. If you answer an agent inside T3 Code, the app sees the new run and follows it.
+Runs are saved in `~/.local/share/handoff/runs.json`. If the app stops while an agent works, the agent continues in T3 Code. When the app starts again, it checks each thread. When a thread is done, the app asks that agent for its result in the required format and continues the workflow. If you answer or continue an agent inside T3 Code, the app sees the new run and follows it.
 
 When a saved file (settings, runs, tasks or a log) has an error, for example after a hand edit, Prompt Factory does not overwrite it. It moves the file to `<name>.bad-<date-time>` in the same folder, starts without it, and shows the path in a red banner. Correct the file and put it back while the app is closed.
 
@@ -693,8 +697,8 @@ When a saved file (settings, runs, tasks or a log) has an error, for example aft
 
 ## Limits
 
-- The Thread tab, the message box and Stop use T3 Code's MCP endpoint, so T3 Code must run. The tab shows the thread's newest steps; earlier steps are in T3 Code.
-- Prompt Factory cannot stop a short step of its own (the push for a merge request, the finding review). Try again when it ends.
+- The Thread tab and the message box need a running T3 Code. The tab shows the thread's newest steps; earlier steps are in T3 Code.
+- Prompt Factory cannot stop an agent. Stop it in T3 Code.
 - An effect that sends to GitLab or Jira and loses the answer (the comment or issue was made, but the network failed) shows as failed. A send again can make that item twice. Check the merge request or the Jira project first.
 - An approval request from an agent (not a question) must be answered in T3 Code. The card shows "Waiting for approval".
 - QA checks the committed branch, so the implementation agent must commit its work. The instructions tell it to.

@@ -88,7 +88,7 @@ pub fn remove(sh: &S, board: &str, keys: &[String]) -> Result<Removed> {
     }
     if gone.is_empty() {
         match stay.first() {
-            Some(key) => bail!("An agent is at work on {key}. Stop it first."),
+            Some(key) => bail!("An agent is at work on {key}. Stop it in T3 Code first."),
             None => bail!("The card is not on the board."),
         }
     }

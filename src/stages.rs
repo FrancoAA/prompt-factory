@@ -279,7 +279,7 @@ pub async fn run(sh: &S, board: &str, key: &str, stage_id: &str, mv: &Moving) {
         state = "waits";
     }
     actions::finish(sh, &id, state, detail, link);
-    if state == "failed" || state == "input" {
+    if state != "ok" && state != "waits" {
         return;
     }
     // The board was deleted while the agent worked: keep the result, but send

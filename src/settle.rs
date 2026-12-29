@@ -28,15 +28,11 @@ pub async fn settle_ticket(sh: &S, key: &str) -> Result<String> {
     }
     let mut settled = 0;
     let mut errors = Vec::new();
-    if !todo.is_empty() {
-        let mut mcp = sh.t3.mcp().await.context("Could not open an MCP session with T3 Code")?;
-        for (id, title) in todo {
-            match mcp.settle(&id).await {
-                Ok(()) => settled += 1,
-                Err(e) => errors.push(format!("{title}: {e}")),
-            }
+    for (id, title) in todo {
+        match sh.t3.settle(&id).await {
+            Ok(()) => settled += 1,
+            Err(e) => errors.push(format!("{title}: {e}")),
         }
-        mcp.close().await;
     }
     crate::debug::log("settle", &format!("{key}: settled {settled} thread(s), {busy} busy, {} failed", errors.len()));
     if settled == 0 && !errors.is_empty() {

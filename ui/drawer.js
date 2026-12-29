@@ -188,7 +188,7 @@ function talkThread(r) {
 
 /**
  * The Thread tab's message box. It shows in full when the agent works (the
- * message steers it), waits for an answer, or stopped. In the other states
+ * message is its next turn), waits for an answer, or stopped. In the other states
  * one row ("Message the agent…") opens it.
  */
 function renderComposer(t, r) {
@@ -205,14 +205,14 @@ function renderComposer(t, r) {
   const box = $("#composer-text");
   const who = th.kind === "qa" ? "the QA agent" : th.kind === "step" ? th.label : "the agent";
   if (!box.dataset.sending) {
-    const ph = answer ? "Answer the agent…" : th.state === "running" ? "Steer the agent…" : th.state === "stopped" ? "Tell the agent how to continue…" : `Message ${who}…`;
+    const ph = answer ? "Answer the agent…" : th.state === "running" ? "Write the next message…" : th.state === "stopped" ? "Tell the agent how to continue…" : `Message ${who}…`;
     box.placeholder = ph;
     box.setAttribute("aria-label", ph.replace("…", ""));
   }
   const qaAfter = !r || !boardHasQa(r) ? "" : r.qaEnabled ? "Then QA checks the work again." : "QA does not start by itself.";
   let hint = "";
   if (answer) hint = "Enter sends. Shift+Enter adds a line.";
-  else if (th.state === "running") hint = "It reads your message at its next step.";
+  else if (th.state === "running") hint = "The agent reads it after this turn.";
   else if (th.kind !== "impl") hint = th.state === "stopped" && th.kind === "qa" ? "The QA agent continues." : "It starts a new turn in T3 Code.";
   else if (r?.phase === "stopped") hint = `The agent continues on its branch. ${qaAfter}`;
   else if (r?.phase === "passed") hint = `The agent continues on its branch. ${qaAfter}${r.mr ? " The merge request changes only when the agent pushes again." : ""}`;
@@ -235,6 +235,9 @@ $("#composer-chips").addEventListener("click", (e) => {
   $("#composer-send").disabled = false;
   box.focus();
 });
+
+/** The status card's button while an agent works: only T3 Code can stop it. */
+const stopLink = (url) => (url ? [{ url, label: "Stop in T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread, and stop it there. Its work stays." }] : []);
 
 /** What is happening now, and the next step, for the panel's status card. */
 /** A phone or a low window: the status card starts closed. */
@@ -332,18 +335,12 @@ function stateCard(t, r) {
     case "implementing":
     case "qa": {
       const qa = r.phase === "qa";
-      const href = workLink(qa);
-      const th = qa ? r.qaThread : r.implThread;
       return {
         tone: qa ? "qa" : "run",
         icon: spin,
         title: runLine(r),
         meta: [ago(r.phaseSince), harnessLabel(qa ? r.qa : r.implement), repo].filter(Boolean).join(" · "),
-        actions: th?.id
-          ? [{ act: "stop", label: "Stop", icon: "stop", kind: "danger-outline", tip: "Stop the agent. Its work stays." }]
-          : href
-            ? [{ url: href, label: "T3 Code", icon: "external", kind: "outline", tip: "Open the agent's thread in T3 Code" }]
-            : [],
+        actions: stopLink(workLink(qa)),
       };
     }
     case "stopped": {
@@ -352,7 +349,7 @@ function stateCard(t, r) {
         tone: "wait",
         icon: st("stop"),
         title: runLine(r),
-        meta: `By you, ${ago(r.phaseSince)} ago`,
+        meta: `In T3 Code, ${ago(r.phaseSince)} ago`,
         actions: [
           { act: "continue", label: "Continue", icon: "play", tip: "Send the agent a message. It continues in the same thread." },
           qa ? { act: "qa", label: "Run QA again", icon: "shield", kind: "ghost" } : { act: "dispatch", label: "Start over", icon: "rotate", kind: "ghost" },
@@ -480,7 +477,7 @@ function stateCard(t, r) {
 /** Rare or destructive actions, kept out of the way in the ⋯ menu. */
 function menuItems(t, r) {
   const items = [];
-  // While an agent works, the run has no menu items: the agent thread link steers or stops it.
+  // While an agent works, the run has no menu items: the user stops it in T3 Code.
   if (r && !isBusy(r)) {
     if ((r.phase === "passed" || r.phase === "needsYou") && r.implThread?.id) items.push({ act: "qa", icon: "shield", label: "Run QA again", hint: "A new QA agent checks the branch." });
     if (r.phase !== "passed" && r.phase !== "needsYou" && r.implThread?.id)

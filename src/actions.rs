@@ -256,15 +256,12 @@ fn set_verdict(sh: &S, id: &str, ready: bool, already_done: bool, missing: Vec<S
 pub(crate) fn finish(sh: &S, id: &str, state: &str, detail: String, link: String) {
     if let Some(r) = sh.action_runs.lock().unwrap().iter().find(|r| r.id == id) {
         let line = format!("{}: action {:?} {state}{}", r.key, r.name, if detail.trim().is_empty() { String::new() } else { format!("\n{}", crate::debug::head(&detail, 12)) });
-        if state == "ok" || state == "waits" { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
+        if matches!(state, "ok" | "waits" | "stopped") { crate::debug::log("action", &line) } else { crate::debug::error("action", &line) }
     }
     if let Some(r) = sh.action_runs.lock().unwrap().iter_mut().find(|r| r.id == id) {
         r.finished = now();
-        // The user stopped it: the end of the turn does not change that.
-        if r.state != "stopped" {
-            r.state = state.into();
-            r.detail = detail.trim().to_string();
-        }
+        r.state = state.into();
+        r.detail = detail.trim().to_string();
         if !link.is_empty() {
             r.link = link;
         }
@@ -827,7 +824,7 @@ pub(crate) async fn logged_turn(sh: &S, log_id: &str, target: &TurnTarget, proje
             }
         })
     });
-    let res = crate::threads::stoppable(&crate::threads::log_handle(log_id), sh.t3.run_turn(target, message, schema)).await;
+    let res = sh.t3.run_turn(target, message, schema).await;
     if let Some(f) = finder {
         f.abort();
     }
@@ -837,10 +834,11 @@ pub(crate) async fn logged_turn(sh: &S, log_id: &str, target: &TurnTarget, proje
     res
 }
 
-/// The log state for the turn's exit code ("ok", "input" or "failed") and its text.
+/// The log state for the turn's end ("ok", "input", "stopped" or "failed") and its text.
 pub(crate) fn turn_state(res: TurnResult, out: &Value) -> (&'static str, String) {
     let summary = out["summary"].as_str().map(str::to_string).unwrap_or_else(|| res.reply.trim().to_string());
     match res.exit_code {
+        _ if res.is_stopped() => ("stopped", String::new()),
         0 => ("ok", summary),
         2 => ("input", if summary.is_empty() { "The agent waits for your answer.".into() } else { summary }),
         _ => ("failed", if res.error.is_empty() { summary } else { res.error }),

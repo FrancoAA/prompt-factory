@@ -162,7 +162,7 @@ const startPicked = () => !ui.pickWork && startMany(pickedKeys().map(ticket));
 async function removePicked() {
   const keys = pickedKeys();
   if (ui.pickWork) return;
-  if (keys.every((k) => cardWorks(ticket(k)))) return toast("An agent is at work on these cards", "Stop it first.", "warn");
+  if (keys.every((k) => cardWorks(ticket(k)))) return toast("An agent is at work on these cards", "Stop it in T3 Code first.", "warn");
   await removeCards(keys, (n) => `${plural(n, "card")} removed from the board`);
   clearPicked();
 }

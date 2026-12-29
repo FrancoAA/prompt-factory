@@ -1,6 +1,6 @@
-//! T3 Code client. The T3 MCP endpoint accepts only credentials that T3
-//! issues to its own agents, so this app drives T3 Code through its `t3` CLI,
-//! which talks to the same running server.
+//! T3 Code client. This app drives T3 Code through its `t3` CLI, which talks
+//! to the running server. It only reads threads through the MCP endpoint (see
+//! `Mcp`): T3 Code refuses a change to a thread with full access there.
 
 use crate::config::{Harness, provider_display_name};
 use crate::store::json_list;
@@ -125,7 +125,15 @@ impl ThreadState {
         let s = self.status.to_ascii_lowercase();
         s.contains("fail") || s.contains("error")
     }
+    /// The user stopped the last turn. T3 Code has another status ("cancelled")
+    /// for a turn that ended because T3 Code closed.
+    pub fn is_stopped(&self) -> bool {
+        self.status == STOPPED
+    }
 }
+
+/// T3 Code's status of a turn that the user stopped.
+const STOPPED: &str = "interrupted";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,13 +209,21 @@ impl TurnTarget {
 pub struct TurnResult {
     /// 0 = finished, 1 = the run failed, 2 = the agent waits for an answer.
     pub exit_code: i32,
+    /// T3 Code's status of the turn: completed | waiting | failed | interrupted | …
+    pub status: String,
     pub thread_id: String,
+    pub run_id: String,
     pub reply: String,
     pub error: String,
     pub output: Option<Value>,
 }
 
 impl TurnResult {
+    /// The user stopped the agent in T3 Code.
+    pub fn is_stopped(&self) -> bool {
+        self.status == STOPPED
+    }
+
     /// Why the turn gave no result: its error, else its reply, else `fallback`.
     pub fn why(&self, fallback: &str) -> String {
         [self.error.trim(), self.reply.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback).to_string()
@@ -613,9 +629,56 @@ impl T3 {
         Ok(())
     }
 
+    /// Settles the thread, like Settle in T3 Code's sidebar.
+    pub async fn settle(&self, thread_id: &str) -> Result<()> {
+        self.run(&["thread", "settle", "--json", thread_id]).await.map(|_| ())
+    }
+
     /// Runs one agent turn and waits until it ends. The agent must return
     /// data that matches `schema`; it comes back in `TurnResult::output`.
-    pub async fn run_turn(
+    ///
+    /// A message that the user sends while the agent works is the agent's next
+    /// turn. The result must include it, so this waits for that turn too, then
+    /// asks for the result.
+    pub async fn run_turn(&self, target: &TurnTarget, message: &str, schema: &Value) -> Result<TurnResult> {
+        let mut res = self.one_turn(target, message, schema).await?;
+        while res.exit_code != 2
+            && let Some(end) = self.later_turns(&res).await?
+        {
+            let done = end.status == "completed";
+            res = TurnResult {
+                exit_code: if end.pending_requests > 0 { 2 } else { 1 },
+                error: if end.is_failed() { "The agent failed on your message. T3 Code shows why.".into() } else { String::new() },
+                status: end.status,
+                thread_id: end.id,
+                run_id: end.latest_run_id,
+                reply: end.last_assistant,
+                output: None,
+            };
+            if !done {
+                break;
+            }
+            let thread_id = res.thread_id.clone();
+            res = self.one_turn(&TurnTarget::Send { thread_id }, crate::prompts::RESULT_NOW, schema).await?;
+        }
+        Ok(res)
+    }
+
+    /// Waits for the turns that came after this one, and gives the thread's
+    /// state when they ended or when the agent waits for the user. None: no turn came after it.
+    async fn later_turns(&self, res: &TurnResult) -> Result<Option<ThreadState>> {
+        let Ok(mut s) = self.thread_show(&res.thread_id).await else { return Ok(None) };
+        if res.run_id.is_empty() || s.latest_run_id.is_empty() || s.latest_run_id == res.run_id {
+            return Ok(None);
+        }
+        while s.is_busy() && s.pending_requests == 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            s = self.thread_show(&res.thread_id).await?;
+        }
+        Ok(Some(s))
+    }
+
+    async fn one_turn(
         &self,
         target: &TurnTarget,
         message: &str,
@@ -707,7 +770,9 @@ impl T3 {
         };
         Ok(TurnResult {
             exit_code: code,
+            status: str_of(&v["status"]),
             thread_id: str_of(&v["threadId"]),
+            run_id: str_of(&v["runId"]),
             reply: str_of(&v["reply"]),
             error: match &v["error"] {
                 Value::Null => String::new(),
@@ -721,11 +786,11 @@ impl T3 {
 
 // ---------- MCP ----------
 
-/// A short session with T3 Code's MCP endpoint, for the tools that the CLI
-/// does not have: settle, and read, steer or stop a thread (threads.rs). The endpoint takes only MCP client sessions, so the CLI
-/// issues one (`t3 auth session issue --subject mcp-client`, 5 minutes, the
-/// orchestration scopes). The token stays in memory and is never logged;
-/// `close` revokes it.
+/// A short session with T3 Code's MCP endpoint, to read a thread's messages and
+/// steps (threads.rs): the CLI gives only the messages. The endpoint takes only
+/// MCP client sessions, so the CLI issues one (`t3 auth session issue --subject
+/// mcp-client`, 5 minutes, read only). The token stays in memory and is never
+/// logged; `close` revokes it.
 pub struct Mcp {
     t3: T3,
     http: reqwest::Client,
@@ -755,8 +820,7 @@ impl T3 {
         let url = format!("{}/mcp", self.origin()?.trim_end_matches('/'));
         let out = self
             .run(&[
-                "auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m",
-                "--label", "Prompt Factory", "--json",
+                "auth", "session", "issue", "--subject", "mcp-client", "--scope", "orchestration:read", "--ttl", "5m", "--label", "Prompt Factory", "--json",
             ])
             .await?;
         let v: Value = serde_json::from_str(out.trim()).map_err(|_| anyhow!("t3 auth session issue did not return JSON"))?;
@@ -829,11 +893,6 @@ impl Mcp {
         }
         let text = json_list(&r["content"]).find_map(|c| c["text"].as_str()).unwrap_or_default();
         Ok(serde_json::from_str(text).unwrap_or(Value::Null))
-    }
-
-    /// Settles the thread, like Settle in T3 Code's sidebar.
-    pub async fn settle(&mut self, thread_id: &str) -> Result<()> {
-        self.tool("t3_thread_organize", serde_json::json!({ "threadId": thread_id, "action": "settle" })).await.map(|_| ())
     }
 
     /// Ends the MCP session and revokes the token. Failures are only logged:

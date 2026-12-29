@@ -355,14 +355,9 @@ commands! {
         threads::read(&sh, &key, &thread).await.map_err(|e| err(format!("{e:#}")))
     }
 
-    /// The Thread tab's message box: answers, continues or steers the agent.
+    /// The Thread tab's message box: answers the agent, or gives it its next message.
     async fn thread_send(&sh, key: String, thread: String, text: String) -> Snapshot {
         snap(&sh, threads::send(&sh, &key, &thread, &text).await.map_err(|e| format!("{e:#}")))
-    }
-
-    /// Stops the agent of the thread. Its work stays.
-    async fn thread_stop(&sh, key: String, thread: String) -> Snapshot {
-        snap(&sh, threads::stop(&sh, &key, &thread).await.map_err(|e| format!("{e:#}")))
     }
 
     async fn ticket_details(&sh, key: String) -> jira::Details {
