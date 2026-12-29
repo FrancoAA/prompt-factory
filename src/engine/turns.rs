@@ -38,11 +38,9 @@ pub(super) fn spawn_turn(sh: S, key: String, agent: Agent, target: TurnTarget, m
         let (sh2, key2, project_id, title) =
             (sh.clone(), key.clone(), project_id.clone(), title.clone());
         tauri::async_runtime::spawn(async move {
-            let known = || {
-                let run = sh2.get_run(&key2);
-                run.and_then(|r| r.thread(agent).map(|t| !t.id.is_empty())).unwrap_or(true) || !sh2.is_live(&key2)
-            };
-            let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 60, known).await else { return };
+            // The turn ended, the run is gone, or it has the thread.
+            let over = || !sh2.is_live(&key2) || sh2.get_run(&key2).is_none_or(|r| r.thread(agent).is_some_and(|t| !t.id.is_empty()));
+            let Some(t) = sh2.t3.find_new_thread(&project_id, &title, 60, over).await else { return };
             let state = sh2.t3.thread_show(&t.id).await.ok();
             sh2.update(&key2, |r| {
                 let slot = r.thread_mut(agent);
