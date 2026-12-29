@@ -468,13 +468,10 @@ impl Shared {
 
     /// The board ticket: a Jira ticket, or a local task.
     pub fn ticket(self: &Arc<Self>, key: &str) -> Option<Ticket> {
-        self.tickets
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|t| t.key == key)
-            .cloned()
-            .or_else(|| crate::tasks::ticket(self, key))
+        // Not one expression: that would hold this lock while it waits for the
+        // lock of the tasks, and `tasks::create_by` takes them the other way round.
+        let jira = self.tickets.lock().unwrap().iter().find(|t| t.key == key).cloned();
+        jira.or_else(|| crate::tasks::ticket(self, key))
     }
 
     /// True when the board has a Jira ticket with this key.
