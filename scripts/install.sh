@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the board and puts it on this computer, for your user only:
 #   ~/.local/share/prompt-factory-2/frontend    the page that T3 Code shows
-#   ~/.t3/workflows/prompt-factory.ts           Autopilot, a T3 Code workflow
+#   ~/.t3/workflows/prompt-factory.mts          Autopilot, a T3 Code workflow
 # Run it again after each update of T3 Code. `scripts/install.sh --uninstall` removes them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,17 +9,20 @@ cd "$(dirname "$0")/.."
 # macOS does not always have the t3 command in the PATH.
 export PATH="$PATH:${T3CODE_HOME:-$HOME/.t3}/bin"
 page=${XDG_DATA_HOME:-$HOME/.local/share}/prompt-factory-2/frontend
-workflow=${T3CODE_WORKFLOWS:-${T3CODE_HOME:-$HOME/.t3}/workflows}/prompt-factory.ts
+workflow=${T3CODE_WORKFLOWS:-${T3CODE_HOME:-$HOME/.t3}/workflows}/prompt-factory.mts
 
 if [ "${1:-}" = --uninstall ]; then
-  rm -rf "$page" "$workflow" "/var/tmp/prompt-factory-2-$(id -u)"
+  rm -rf "$page" "$workflow" "${workflow%.mts}.ts" "/var/tmp/prompt-factory-2-$(id -u)"
   echo "Removed. In T3 Code, choose View → Restore Bundled Frontend."
   exit 0
 fi
 
 scripts/build.sh "$@"
 
+# Not .ts: for a .ts file, Node reads the nearest package.json. A broken one in the
+# home folder then stops T3 Code from loading the workflow.
 mkdir -p "$(dirname "$workflow")"
+rm -f "${workflow%.mts}.ts"
 cmp -s workflows/prompt-factory.ts "$workflow" || cp workflows/prompt-factory.ts "$workflow"
 
 # The board starts Autopilot at a secret address, which only the t3 command can read.
