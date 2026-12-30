@@ -2,12 +2,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { request } from "@t3tools/client-runtime/rpc";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { createEnvironmentQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import {
+  createEnvironmentQueryAtomFamily,
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { useEffect, useState } from "react";
 
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { useVisibleThreadShells } from "~/state/entities";
@@ -18,6 +23,38 @@ import { firstSentence, laneOf, ticketId, type Auto, type Lane } from "./logic";
 import { startsStore } from "./state";
 
 export const WORKFLOW = "prompt-factory";
+
+export const words = (error: unknown) =>
+  error instanceof Error && error.message ? error.message : String(error);
+
+/** Fails with the error of the command, so that one `try` handles all calls. */
+export async function done<A, E>(result: Promise<AtomCommandResult<A, E>>): Promise<A> {
+  const value = await result;
+  if (value._tag === "Failure") throw squashAtomCommandFailure(value);
+  return value.value;
+}
+
+/** The path of a webhook that `scripts/install.sh` found: `hook` is Autopilot, `jira` is the search of
+ * Jira. Undefined: not read yet. Null: not installed. */
+export function useWebhook(name: "hook" | "jira") {
+  const [path, setPath] = useState<string | null>();
+  useEffect(() => {
+    let current = true;
+    fetch("/prompt-factory.json", { cache: "no-store" })
+      .then((answer) => (answer.ok ? answer.json() : null))
+      .then((file) =>
+        typeof file?.[name] === "string" && file[name].startsWith("/api/hooks/")
+          ? file[name]
+          : null,
+      )
+      .catch(() => null)
+      .then((found: string | null) => current && setPath(found));
+    return () => {
+      current = false;
+    };
+  }, [name]);
+  return path;
+}
 
 export interface Card {
   readonly thread: EnvironmentThreadShell;

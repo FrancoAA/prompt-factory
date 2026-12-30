@@ -156,44 +156,125 @@ export const ticketId = (
   ticket: Pick<Ticket, "environmentId" | "tracker" | "host" | "scope" | "key">,
 ) => [ticket.environmentId, ticket.tracker, ticket.host, ticket.scope, ticket.key].join("\n");
 
+/** The filters with values. Each value is a name, as the user sees it in Jira. */
+export const FIELDS = {
+  status: "Status",
+  type: "Type",
+  priority: "Priority",
+  assignee: "Assignee",
+  label: "Label",
+  component: "Component",
+  project: "Project",
+} as const;
+export type Field = keyof typeof FIELDS;
+/** T3 Code does not read these from Jira. The board reads them with the Jira token of the user. */
+export const JIRA_FIELDS: ReadonlyArray<Field> = ["type", "priority", "component"];
+
+export const ME = "@me";
+export const NOBODY = "@nobody";
+export const valueName = (value: string) =>
+  value === ME ? "Me" : value === NOBODY ? "Unassigned" : value;
+
+/** Show only the tickets with one of these values, and never the tickets with one of those. */
+export interface Choice {
+  readonly only: ReadonlyArray<string>;
+  readonly hide: ReadonlyArray<string>;
+}
+const NO_CHOICE: Choice = { only: [], hide: [] };
+
 export interface TicketFilter {
   readonly state: "open" | "closed" | "all";
   readonly who: "all" | "assigned" | "authored" | "mentioned";
   readonly sort: "updated" | "created";
-  readonly labels: ReadonlyArray<string>;
-  /** T3 project ids; empty for all. */
-  readonly projects: ReadonlyArray<string>;
-  /** Show only these statuses; empty for all. */
-  readonly only: ReadonlyArray<string>;
-  /** Never show these statuses. */
-  readonly hide: ReadonlyArray<string>;
+  /** Only the tickets that changed, or that are new, in the last days. 0: all. */
+  readonly updated: number;
+  readonly created: number;
+  /** Only the tickets in an open sprint. */
+  readonly sprint: boolean;
+  readonly fields: { readonly [name: string]: Choice };
 }
 
 export const NO_FILTER: TicketFilter = {
   state: "open",
   who: "all",
   sort: "updated",
-  labels: [],
-  projects: [],
-  only: [],
-  hide: [],
+  updated: 0,
+  created: 0,
+  sprint: false,
+  fields: {},
 };
 
-export const showsStatus = (filter: Pick<TicketFilter, "only" | "hide">, status: string) =>
-  !filter.hide.includes(status) && (filter.only.length === 0 || filter.only.includes(status));
+export const choiceOf = (filter: TicketFilter, field: Field) => filter.fields[field] ?? NO_CHOICE;
 
-/** The next choice of a status: all, only this one, never this one. */
-export function setStatus(
+/** The next choice of a value: all, only this one, never this one. */
+export function setValue(
   filter: TicketFilter,
-  status: string,
+  field: Field,
+  value: string,
   to: "all" | "only" | "hide",
 ): TicketFilter {
-  const without = (names: ReadonlyArray<string>) => names.filter((name) => name !== status);
+  const now = choiceOf(filter, field);
+  const without = (values: ReadonlyArray<string>) => values.filter((each) => each !== value);
+  const only = to === "only" ? [...without(now.only), value] : without(now.only);
+  const hide = to === "hide" ? [...without(now.hide), value] : without(now.hide);
+  const { [field]: _, ...others } = filter.fields;
   return {
     ...filter,
-    only: to === "only" ? [...without(filter.only), status] : without(filter.only),
-    hide: to === "hide" ? [...without(filter.hide), status] : without(filter.hide),
+    fields: only.length + hide.length === 0 ? others : { ...others, [field]: { only, hide } },
   };
+}
+
+/** The choice in a few words: "Bug", "2 selected, not Epic". Empty when there is none. */
+export function choiceText({ only, hide }: Choice) {
+  return [
+    ...(only.length > 1 ? [`${only.length} selected`] : only.map(valueName)),
+    ...(hide.length > 1 ? [`not ${hide.length}`] : hide.map((value) => `not ${valueName(value)}`)),
+  ].join(", ");
+}
+
+/** The filters that T3 Code cannot do. Without the Jira token they are off. */
+export function withoutJiraFields(filter: TicketFilter): TicketFilter {
+  const fields = Object.fromEntries(
+    Object.entries(filter.fields).filter(([field]) => !JIRA_FIELDS.includes(field as Field)),
+  );
+  return { ...filter, sprint: false, fields };
+}
+
+/** T3 Code asks Jira only for the state, the person, the words and the order. */
+export const asksMore = (filter: TicketFilter) =>
+  filter.sprint ||
+  filter.updated > 0 ||
+  filter.created > 0 ||
+  Object.keys(filter.fields).length > 0;
+
+/** Does the ticket pass the filters? A ticket without a value stays when a value is hidden.
+ * `me` is the name of the user in Jira, `now` the time. */
+export function shows(filter: TicketFilter, ticket: Ticket, me: string | null, now: number) {
+  const recent = (days: number, time: string) =>
+    days === 0 || Date.parse(time) >= now - days * 86_400_000;
+  const passes = (field: Field, values: ReadonlyArray<string>) => {
+    const { only, hide } = choiceOf(filter, field);
+    return (
+      (only.length === 0 || only.some((value) => values.includes(value))) &&
+      !hide.some((value) => values.includes(value))
+    );
+  };
+  const people = ticket.assignees.map((each) => each.login);
+  return (
+    recent(filter.updated, ticket.updatedAt) &&
+    recent(filter.created, ticket.createdAt) &&
+    passes("status", [ticket.state.name]) &&
+    passes("project", [ticket.scope.toUpperCase()]) &&
+    passes(
+      "label",
+      ticket.labels.map((label) => label.name),
+    ) &&
+    passes("assignee", [
+      ...people,
+      ...(people.length === 0 ? [NOBODY] : []),
+      ...(me !== null && people.includes(me) ? [ME] : []),
+    ])
+  );
 }
 
 const KEY = /^[A-Z][A-Z0-9_]*-\d+$/i;

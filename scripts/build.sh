@@ -51,16 +51,20 @@ echo "Build"
 cd apps/web
 unset VITE_HTTP_URL VITE_WS_URL
 export T3CODE_WEB_SOURCEMAP=0
-node_modules/.bin/vp build >"$build/build.log" 2>&1 ||
-  { tail -30 "$build/build.log" >&2; fail "The build failed. All lines: $build/build.log"; }
+node_modules/.bin/vp build >"$build/build.log" 2>&1 &
+built=$!
 
 # A new version of T3 Code can change what the board uses, and the build does not see that.
+errors=
 if [ -n "$check" ] || [ "$version" != "$tested" ]; then
   echo "Check the types"
+  # The build first writes the list of the pages. The check needs the board in it.
+  until grep -q _chat.board src/routeTree.gen.ts || ! kill -0 "$built" 2>/dev/null; do sleep 0.2; done
   files=$( (cd "$root/frontend/src" && find . -type f; sed -n 's|^+++ b/apps/web/src/|./|p' "$root/patches/t3code.patch") | sed 's|^\./|src/|')
   errors=$(../../node_modules/.bin/effect-tsgo tsc --noEmit -p tsconfig.json 2>&1 | grep -F "$files" || true)
-  [ -z "$errors" ] || { echo "$errors" >&2; fail "The board does not fit T3 Code $version. It works with $tested."; }
 fi
+wait "$built" || { tail -30 "$build/build.log" >&2; fail "The build failed. All lines: $build/build.log"; }
+[ -z "$errors" ] || { echo "$errors" >&2; fail "The board does not fit T3 Code $version. It works with $tested."; }
 
 rm -rf "$root/dist"
 cp -R dist "$root/dist"

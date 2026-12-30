@@ -14,9 +14,8 @@ import {
 } from "~/components/ui/dialog";
 import { Textarea } from "~/components/ui/textarea";
 
-import { words } from "./BoardWorker";
 import { Check, Field, StatusSelect } from "./StartDialog";
-import type { Card } from "./useBoard";
+import { words, type Card } from "./useBoard";
 
 /** A dialog with one text. It stays open and shows the error when the work fails. */
 export function TextDialog(props: {

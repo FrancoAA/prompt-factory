@@ -31,7 +31,6 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import WorkflowThreadPane from "../workflows/WorkflowThreadPane";
 import { AutopilotPanel, type TextName } from "./AutopilotPanel";
 import { BoardCard, StartCard } from "./BoardCard";
-import { done, useAutopilotPath, words } from "./BoardWorker";
 import { DoneDialog, TextDialog } from "./dialogs";
 import {
   ANSWER_RULES,
@@ -55,7 +54,15 @@ import {
   useBoardStore,
   viewStore,
 } from "./state";
-import { threadKey, useCards, useWaitingStarts, type Card } from "./useBoard";
+import {
+  done,
+  threadKey,
+  useCards,
+  useWaitingStarts,
+  useWebhook,
+  words,
+  type Card,
+} from "./useBoard";
 
 type Open =
   | { readonly kind: "message" | "write" | "done"; readonly card: Card }
@@ -96,7 +103,7 @@ export function BoardPage() {
   const cards = useCards();
   const projects = useProjects();
   const primary = usePrimaryEnvironmentId();
-  const ready = typeof useAutopilotPath() === "string";
+  const ready = typeof useWebhook("hook") === "string";
   const [view, setView] = viewStore.useValue();
   const [settings, setSettings] = settingsStore.useValue();
   const [pending] = pendingStore.useValue();

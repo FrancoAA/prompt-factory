@@ -1,10 +1,6 @@
 // Starts the waiting threads and their Autopilot runs. It has no screen. The layout of
 // T3 Code holds it, so it works on all pages. With two windows, only one of them does the work.
-import {
-  executeAtomQuery,
-  squashAtomCommandFailure,
-  type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -38,17 +34,7 @@ import {
   type Pending,
   type Start,
 } from "./state";
-import { useCards, threadKey } from "./useBoard";
-
-export const words = (error: unknown) =>
-  error instanceof Error && error.message ? error.message : String(error);
-
-/** Fails with the error of the command, so that one `try` handles all calls. */
-export async function done<A, E>(result: Promise<AtomCommandResult<A, E>>): Promise<A> {
-  const value = await result;
-  if (value._tag === "Failure") throw squashAtomCommandFailure(value);
-  return value.value;
-}
+import { done, threadKey, useCards, useWebhook, words } from "./useBoard";
 
 const readTicket = (environmentId: EnvironmentId, input: IssueRef) =>
   done(executeAtomQuery(appAtomRegistry, issueEnvironment.detail({ environmentId, input })));
@@ -85,25 +71,6 @@ function useOnlyWorker() {
   return works;
 }
 
-/** The path of the workflow's webhook. Undefined: not read yet. Null: Autopilot is not installed. */
-export function useAutopilotPath() {
-  const [path, setPath] = useState<string | null>();
-  useEffect(() => {
-    let current = true;
-    fetch("/prompt-factory.json", { cache: "no-store" })
-      .then((answer) => (answer.ok ? answer.json() : null))
-      .then((file) =>
-        typeof file?.hook === "string" && file.hook.startsWith("/api/hooks/") ? file.hook : null,
-      )
-      .catch(() => null)
-      .then((found: string | null) => current && setPath(found));
-    return () => {
-      current = false;
-    };
-  }, []);
-  return path;
-}
-
 /** T3 Code looks the same with the board in it. So the first time, the board opens by itself. */
 function useFirstVisit() {
   const navigate = useNavigate();
@@ -121,7 +88,7 @@ export function BoardWorker() {
   const [starts] = startsStore.useValue();
   const [pending] = pendingStore.useValue();
   const [settings] = settingsStore.useValue();
-  const path = useAutopilotPath();
+  const path = useWebhook("hook");
   const primary = usePrimaryEnvironmentId();
   const server = useEnvironmentHttpBaseUrl(primary);
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });

@@ -22,8 +22,6 @@ export const useBoardStore = create<{
   readonly start: ReadonlyArray<Ticket> | null;
 }>(() => ({ picked: new Map(), ticket: null, start: null }));
 
-const Names = Schema.Array(Schema.String);
-
 const Settings = Schema.Struct({
   prompt: Schema.String,
   /** The agent of the last start. Null: the default of the project. */
@@ -64,14 +62,25 @@ const View = Schema.Struct({
 });
 const FIRST_VIEW: typeof View.Type = { side: 620, project: "" };
 
+const Names = Schema.Array(Schema.String);
 const Filter = Schema.Struct({
   state: Schema.Literals(["open", "closed", "all"]),
   who: Schema.Literals(["all", "assigned", "authored", "mentioned"]),
   sort: Schema.Literals(["updated", "created"]),
-  labels: Names,
-  projects: Names,
-  only: Names,
-  hide: Names,
+  updated: Schema.Number,
+  created: Schema.Number,
+  sprint: Schema.Boolean,
+  fields: Schema.Record(Schema.String, Schema.Struct({ only: Names, hide: Names })),
+});
+
+/** The values of the filters that only Jira has, for the Jira projects of `projects`. */
+const Values = Schema.Struct({
+  projects: Schema.String,
+  at: Schema.Number,
+  status: Names,
+  type: Names,
+  priority: Names,
+  component: Names,
 });
 
 /** A thread that the board must start. It is a card in Working until the thread exists. */
@@ -128,7 +137,15 @@ export const settingsStore = stored("settings", Settings, FIRST_SETTINGS);
 export const viewStore = stored("view", View, FIRST_VIEW);
 /** The board opened by itself once. */
 export const openedStore = stored("opened", Schema.Boolean, false);
-export const filterStore = stored("filter", Filter, NO_FILTER);
+export const filterStore = stored("filters", Filter, NO_FILTER);
+export const valuesStore = stored("values", Values, {
+  projects: "",
+  at: 0,
+  status: [],
+  type: [],
+  priority: [],
+  component: [],
+});
 export const startsStore = stored("starts", Schema.Array(Start), []);
 export const pendingStore = stored("autopilot", Schema.Array(Pending), []);
 

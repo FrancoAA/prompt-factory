@@ -33,13 +33,31 @@ On the board page, the sidebar shows your tickets instead of your threads.
 |---|---|
 | Search | Type words. They are searched in Jira. |
 | Find exact tickets | Paste keys or links. You can paste many at the same time: `PAY-12 PAY-15`. |
-| Filter by status | **Status**: show only a status, or hide it. The statuses come from your tickets. |
+| Filter by status | **Status**: open, closed or all tickets, and **Only** or **Hide** for each status. |
 | Filter by person | **Everyone**: assigned to you, created by you, or watched by you. |
-| Filter more | The third button: open or closed, project, labels, and the order. |
+| Filter more | The third button has the other filters. Each filter that you set gets its own button. |
 | Read a ticket | Click it. The description and the comments open over the board. |
 | Start one or more | Drag it to **Working**. Or check many and click **Start…**. |
 
-An icon marks the tickets that are on the board. T3 Code does not give the type, the priority, the sprint and the version of a ticket, so there are no filters for them.
+An icon marks the tickets that are on the board.
+
+### The filters
+
+| Filter | What it does |
+|---|---|
+| **Status**, **Assignee**, **Label**, **Project** | **Only** shows the tickets with this value. **Hide** leaves them out. **Assignee** has **Me** and **Unassigned** too. Type some letters to find a person or a label. |
+| **Type**, **Priority**, **Component** | The same. They need your Jira token. |
+| **Open sprints** | Only the tickets in an open sprint. It needs your Jira token. |
+| **Updated**, **Created** | Only the tickets of the last 7, 30, 90 or 180 days. |
+
+A ticket must pass all filters. In one filter, one of the **Only** values is enough. **Hide** keeps the tickets that have no value: **Hide** for one label also shows the tickets with no label. The board keeps your filters. They do not apply when you search for keys or links.
+
+**The Jira token.** T3 Code does not read the type, the priority, the component and the sprint of a ticket, and it does not give its own Jira login to other programs. To get these filters, [make a token](https://id.atlassian.com/manage-profile/security/api-tokens) and run `scripts/install.sh --jira` while T3 Code runs. The script asks for the address of your Jira, your e-mail address and the token.
+
+- The token stays in `~/.config/prompt-factory-2/jira.json` on this computer. Only your user can read the file. `scripts/install.sh --uninstall` deletes it.
+- The page never gets the token. A T3 Code workflow, `prompt-factory-jira`, reads the tickets. It changes nothing in Jira.
+- With the token, Jira does all filters in one search, so the result is always complete. Without it, the board filters the tickets that T3 Code reads. It reads up to 10 more pages itself, and **Show more** continues.
+- T3 Code keeps the runs of this workflow out of its lists, and deletes the old ones. `t3 workflow list --status skipped` shows them.
 
 Drag the edge of the sidebar to change its width. `Ctrl+B` hides it.
 
@@ -94,9 +112,10 @@ Autopilot works for the projects on the computer that runs T3 Code. For the proj
 | `frontend/src/` | The new files of the web app. The board is in `components/board/`. |
 | `patches/t3code.patch` | The changes in the files of T3 Code. Keep it small: each line can fail in the next version. |
 | `workflows/prompt-factory.ts` | Autopilot |
+| `workflows/jira.ts` | The Jira search of the filters |
 | `T3_VERSION` | The version of T3 Code that the board was tested with |
 | `scripts/build.sh` | Gets the source of T3 Code, adds the board, and builds `dist/` |
-| `tests/` | The tests of the rules in `logic.ts` |
+| `tests/` | The tests of the rules in `logic.ts` and of the Jira search |
 
 ```sh
 npm test                      # the rules

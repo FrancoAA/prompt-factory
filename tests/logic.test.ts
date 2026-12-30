@@ -3,22 +3,30 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  asksMore,
   branchName,
+  choiceOf,
+  choiceText,
   duration,
   firstMessage,
   firstSentence,
   freeName,
   keysIn,
   laneOf,
+  ME,
   mergeRequests,
   mergeRequestsOnCard,
   NO_FILTER,
+  NOBODY,
   questionDetail,
   render,
-  setStatus,
-  showsStatus,
+  setValue,
+  shows,
   stepText,
+  withoutJiraFields,
   withoutKey,
+  type Field,
+  type TicketFilter,
 } from "../frontend/src/components/board/logic.ts";
 
 const thread = (values: object = {}) =>
@@ -123,14 +131,64 @@ test("the search finds keys and links, else it searches the words", () => {
   assert.equal(keysIn("  "), null);
 });
 
-test("a status is shown alone, hidden, or neither", () => {
-  const only = setStatus(NO_FILTER, "To Do", "only");
-  assert.equal(showsStatus(only, "To Do"), true);
-  assert.equal(showsStatus(only, "Ready To Test"), false);
-  const hide = setStatus(only, "To Do", "hide");
-  assert.deepEqual([hide.only, hide.hide], [[], ["To Do"]]);
-  assert.equal(showsStatus(hide, "Ready To Test"), true);
-  assert.deepEqual(setStatus(hide, "To Do", "all"), NO_FILTER);
+test("a value is shown alone, hidden, or neither", () => {
+  const only = setValue(NO_FILTER, "status", "To Do", "only");
+  assert.deepEqual(choiceOf(only, "status"), { only: ["To Do"], hide: [] });
+  const hide = setValue(only, "status", "To Do", "hide");
+  assert.deepEqual(choiceOf(hide, "status"), { only: [], hide: ["To Do"] });
+  // The last value takes its filter away, so the filter is the same as at the start.
+  assert.deepEqual(setValue(hide, "status", "To Do", "all"), NO_FILTER);
+});
+
+const choose = (...all: Array<[Field, string, "only" | "hide"]>) =>
+  all.reduce((filter, [field, value, to]) => setValue(filter, field, value, to), NO_FILTER);
+
+test("the button of a filter says its choice", () => {
+  const text = (...all: Array<[string, "only" | "hide"]>) =>
+    choiceText(choiceOf(choose(...all.map(([value, to]) => ["type", value, to] as [Field, string, "only" | "hide"])), "type"));
+  assert.equal(text(), "");
+  assert.equal(text(["Bug", "only"], ["Epic", "hide"]), "Bug, not Epic");
+  assert.equal(text(["Bug", "only"], ["Task", "only"], ["Epic", "hide"], ["Story", "hide"]), "2 selected, not 2");
+  assert.equal(choiceText({ only: [NOBODY], hide: [ME] }), "Unassigned, not Me");
+});
+
+test("the filters of the tickets that T3 Code gives", () => {
+  const now = Date.parse("2026-12-30T12:00:00.000Z");
+  const all = [
+    { key: "PAY-1", scope: "PAY", state: "To Do", who: "Ana Ruiz", labels: ["bug", "refunds"], updated: "2026-12-29", created: "2026-11-01" },
+    { key: "PAY-2", scope: "PAY", state: "Ready To Test", who: "Leo Sosa", labels: ["bug"], updated: "2026-12-20", created: "2026-12-19" },
+    { key: "SHOP-3", scope: "SHOP", state: "To Do", who: null, labels: [], updated: "2026-10-01", created: "2026-10-01" },
+  ].map((each) => ({
+    displayKey: each.key,
+    scope: each.scope,
+    state: { name: each.state },
+    assignees: each.who === null ? [] : [{ login: each.who }],
+    labels: each.labels.map((name) => ({ name })),
+    updatedAt: `${each.updated}T10:00:00.000Z`,
+    createdAt: `${each.created}T10:00:00.000Z`,
+  }));
+  const found = (filter: TicketFilter) =>
+    all.filter((each) => shows(filter, each as never, "Leo Sosa", now)).map((each) => each.displayKey).join(" ");
+  assert.equal(found(NO_FILTER), "PAY-1 PAY-2 SHOP-3");
+  assert.equal(found(choose(["status", "Ready To Test", "hide"])), "PAY-1 SHOP-3");
+  assert.equal(found(choose(["project", "PAY", "only"], ["status", "To Do", "only"])), "PAY-1");
+  // One filter: any of the values. Two filters: both.
+  assert.equal(found(choose(["label", "refunds", "only"], ["label", "bug", "only"])), "PAY-1 PAY-2");
+  assert.equal(found(choose(["label", "bug", "only"], ["label", "refunds", "hide"])), "PAY-2");
+  // A ticket without a label stays when a label is hidden.
+  assert.equal(found(choose(["label", "bug", "hide"])), "SHOP-3");
+  assert.equal(found(choose(["assignee", ME, "only"], ["assignee", NOBODY, "only"])), "PAY-2 SHOP-3");
+  assert.equal(found(choose(["assignee", ME, "hide"])), "PAY-1 SHOP-3");
+  assert.equal(found(choose(["assignee", NOBODY, "hide"], ["assignee", "Ana Ruiz", "hide"])), "PAY-2");
+  assert.equal(found({ ...NO_FILTER, updated: 7 }), "PAY-1");
+  assert.equal(found({ ...NO_FILTER, created: 30 }), "PAY-2");
+});
+
+test("without the Jira token, the filters of Jira are off", () => {
+  const filter = { ...choose(["type", "Bug", "only"], ["label", "bug", "only"]), sprint: true };
+  assert.deepEqual(withoutJiraFields(filter), choose(["label", "bug", "only"]));
+  assert.equal(asksMore(filter), true);
+  assert.equal(asksMore({ ...NO_FILTER, state: "all", who: "assigned", sort: "created" }), false);
 });
 
 const ticket = {
