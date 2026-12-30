@@ -215,8 +215,9 @@ function More(props: FilterProps) {
 
   return (
     <Popover onOpenChange={(open) => open && setPage(null)}>
-      <PopoverTrigger className={chip(filter.sort !== "updated")} aria-label="More filters">
+      <PopoverTrigger className={chip(filter.sort !== "updated")}>
         <ListFilterIcon className="size-3 shrink-0" />
+        More filters
       </PopoverTrigger>
       <PopoverPopup align="start" padding="none" className="w-72">
         <div className="p-1.5" data-more>

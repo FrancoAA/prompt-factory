@@ -13,14 +13,16 @@ import {
 
 import { ANSWER_RULES, DEFAULT_PROMPT, NO_FILTER, QA_RULES, type Ticket } from "./logic";
 
-/** What the ticket list in the sidebar and the lanes share. It ends with the window. */
+/** What the Jira dialog and the board share. It ends with the window. */
 export const useBoardStore = create<{
+  /** The Jira dialog is open. */
+  readonly jira: boolean;
   readonly picked: ReadonlyMap<string, Ticket>;
-  /** The ticket that shows at the right. */
+  /** The ticket that shows in the Jira dialog. */
   readonly ticket: Ticket | null;
   /** The tickets of the open start dialog. Empty for a written task. */
   readonly start: ReadonlyArray<Ticket> | null;
-}>(() => ({ picked: new Map(), ticket: null, start: null }));
+}>(() => ({ jira: false, picked: new Map(), ticket: null, start: null }));
 
 const Settings = Schema.Struct({
   prompt: Schema.String,

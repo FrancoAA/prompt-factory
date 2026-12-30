@@ -11,6 +11,7 @@ import {
   PauseIcon,
   RotateCcwIcon,
   SquareIcon,
+  WrenchIcon,
   XIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -27,6 +28,7 @@ import {
   autoIsActive,
   duration,
   firstSentence,
+  fixPipelineLabel,
   isBusy,
   mergeRequests,
   mergeRequestsOnCard,
@@ -41,6 +43,9 @@ import type { Pending, Start } from "./state";
 import { lastSentence, type Card } from "./useBoard";
 
 const box = "flex flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-sm shadow-xs/5";
+
+/** A small button with a long text gets more lines. T3 Code has a second height for `sm`. */
+const wraps = "h-auto min-h-6 max-w-full py-0.5 text-left whitespace-normal sm:h-auto";
 
 const useNow = () => Date.parse(`${useNowMinute()}:00Z`);
 
@@ -246,11 +251,37 @@ function MergeRequests({ first, more }: ReturnType<typeof mergeRequestsOnCard>) 
   );
 }
 
+/** Its agent gets the work, so the card goes to Working and this button goes away. */
+function FixPipeline(props: {
+  readonly label: string;
+  readonly onFix: () => Promise<unknown>;
+}) {
+  const [sent, setSent] = useState(false);
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      disabled={sent}
+      className={cn(wraps, "self-start")}
+      data-fix-pipeline
+      title="The agent reads the logs, fixes the cause and pushes."
+      onClick={() => {
+        setSent(true);
+        props.onFix().catch(() => setSent(false));
+      }}
+    >
+      <WrenchIcon />
+      {props.label}
+    </Button>
+  );
+}
+
 export interface CardActions {
   readonly open: () => void;
   readonly answer: (choice: string) => Promise<unknown>;
   readonly write: () => void;
   readonly message: () => void;
+  readonly fixPipeline: (failed: ReadonlyArray<MergeRequest>) => Promise<unknown>;
   readonly retry: () => void;
   readonly resume: () => void;
   readonly stop: () => void;
@@ -276,6 +307,13 @@ export function BoardCard(props: {
   const active = autoIsActive(auto) || auto?.run.status === "paused";
   const question = auto?.question === undefined ? null : readWorkflowQuestion(auto.question);
   const failed = lane === "needs" && question === null && thread.latestRun?.status === "failed";
+  const all = mergeRequests(thread, auto);
+  const onCard = mergeRequestsOnCard(all);
+  // The agent must be free. In the other lanes it works, asks or failed.
+  const toFix =
+    (lane === "mr" || lane === "done") && pending === undefined
+      ? all.filter((each) => each.fix !== undefined)
+      : [];
 
   return (
     <article
@@ -379,7 +417,7 @@ export function BoardCard(props: {
                 size="xs"
                 variant={index === 0 ? "default" : "outline"}
                 disabled={sent === question.title}
-                className="h-auto max-w-full py-0.5 text-left whitespace-normal"
+                className={wraps}
                 onClick={() => {
                   if (value === "Write an answer") return act.write();
                   setSent(question.title);
@@ -431,7 +469,13 @@ export function BoardCard(props: {
       {active && auto !== undefined ? <Steps card={card} auto={auto} /> : null}
 
       {!active && lane === "check" ? <Result card={card} /> : null}
-      <MergeRequests {...mergeRequestsOnCard(mergeRequests(thread, auto))} />
+      <MergeRequests {...onCard} />
+      {toFix.length === 0 ? null : (
+        <FixPipeline
+          label={fixPipelineLabel(toFix, onCard.first)}
+          onFix={() => act.fixPipeline(toFix)}
+        />
+      )}
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         {/* With Autopilot, the steps say the state. "Completed" would be only the last message. */}
         {active ? null : <ThreadRowLeadingStatus thread={thread} />}

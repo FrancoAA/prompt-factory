@@ -10,6 +10,8 @@ import {
   duration,
   firstMessage,
   firstSentence,
+  fixPipelineLabel,
+  fixPipelineMessage,
   freeName,
   keysIn,
   laneOf,
@@ -52,6 +54,7 @@ const pullRequest = (snapshot: object | null, url = "https://github.com/acme/sho
     state: "open",
     isDraft: false,
     checksState: null,
+    headBranch: "fix/cart",
     reviewDecision: null,
     mergeability: "mergeable",
     ...snapshot,
@@ -83,7 +86,7 @@ test("Autopilot holds a thread in Working until it needs the user or ends", () =
   assert.equal(laneOf(thread(), auto("completed", { result: "No merge request. Nothing changed." })), "check");
 });
 
-test("a merge request says its checks, its review and its conflicts", () => {
+test("a merge request says its pipeline, its review and its conflicts", () => {
   const first = (snapshot: object | null) =>
     mergeRequests(thread({ pullRequests: [pullRequest(snapshot)] }) as never)[0]!;
   assert.deepEqual(first(null), {
@@ -93,7 +96,7 @@ test("a merge request says its checks, its review and its conflicts", () => {
     tone: "plain",
     open: true,
   });
-  assert.equal(first({ checksState: "passing", reviewDecision: "approved" }).text, "Checks passed · Approved");
+  assert.equal(first({ checksState: "passing", reviewDecision: "approved" }).text, "Pipeline passed · Approved");
   assert.equal(first({ checksState: "passing" }).tone, "good");
   assert.equal(first({ checksState: "passing", mergeability: "conflicting" }).tone, "bad");
   assert.equal(first({ state: "merged" }).text, "Merged");
@@ -120,6 +123,39 @@ test("a card shows the newest open merge request and counts the other open ones"
   const early = pullRequest({}, "https://github.com/acme/shop/pull/90");
   const late = { ...pullRequest({}, "https://github.com/acme/app/pull/4"), linkedAt: "2026-12-30T10:00:00.000Z" };
   assert.equal(mergeRequests(thread({ pullRequests: [early, late] }) as never)[0]!.name, "#4");
+});
+
+test("the agent fixes only the failed pipelines of open merge requests", () => {
+  const all = (...snapshots: ReadonlyArray<object>) =>
+    mergeRequests(
+      thread({
+        pullRequests: snapshots.map((snapshot, index) =>
+          pullRequest(snapshot, `https://git.acme.test/a/b/-/merge_requests/${index + 1}`),
+        ),
+      }) as never,
+    );
+  const failed = (list: ReturnType<typeof all>) => list.filter((each) => each.fix !== undefined);
+  const label = (list: ReturnType<typeof all>) =>
+    fixPipelineLabel(failed(list), mergeRequestsOnCard(list).first);
+  const fails = { checksState: "failing" };
+
+  assert.equal(all(fails)[0]!.text, "Pipeline failed");
+  assert.equal(all(fails)[0]!.fix, "fix/cart");
+  assert.deepEqual(
+    failed(all({ checksState: "passing" }, { checksState: "pending" }, {}, { ...fails, state: "merged" })),
+    [],
+  );
+  assert.equal(label(all(fails)), "Fix the pipeline");
+  // The card shows !2, the newest one.
+  assert.equal(label(all(fails, { checksState: "passing" })), "Fix the pipeline of !1");
+  assert.equal(label(all(fails, fails)), "Fix 2 pipelines");
+
+  const one = fixPipelineMessage(failed(all(fails)));
+  assert.match(one, /^The pipeline of this merge request failed\. Fix it\.\n\n- https:\/\/git\.acme\.test\/a\/b\/-\/merge_requests\/1 \(branch `fix\/cart`\)\n\n1\. /);
+  const two = fixPipelineMessage(failed(all(fails, fails)));
+  assert.match(two, /^The pipelines of these merge requests failed\..*\n\n- .*\/2 .*\n- .*\/1 /);
+  const github = mergeRequests(thread({ pullRequests: [pullRequest(fails)] }) as never);
+  assert.match(fixPipelineMessage(github), /^The pipeline of this pull request failed\./);
 });
 
 test("the search finds keys and links, else it searches the words", () => {

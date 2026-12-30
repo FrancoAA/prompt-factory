@@ -1,15 +1,30 @@
-// The tickets of Jira. On the board page they are in the sidebar, in place of the threads. Pick some,
-// then start them. T3 Code also has the issues of GitHub, GitLab and Linear, but the board does not read them.
+// The dialog with the tickets of Jira. Pick some, then start them. T3 Code also has the issues of
+// GitHub, GitLab and Linear, but the board does not read them.
 import { useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { IssueListCursors, IssueListEntry, IssueListInput } from "@t3tools/contracts/issue";
 import { Link } from "@tanstack/react-router";
-import { ExternalLinkIcon, KanbanIcon, PlayIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import {
+  ExternalLinkIcon,
+  KanbanIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
+import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
@@ -20,6 +35,8 @@ import { environmentSummaries } from "~/state/presentation";
 import { useDebouncedValue } from "~/state/queries";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import { IssueDetailPanel } from "../issue/IssueDetailPanel";
+import { RelativeTime } from "../RelativeTime";
 import { Filters } from "./Filters";
 import { useJiraSearch } from "./jira";
 import {
@@ -34,7 +51,7 @@ import {
   type Ticket,
   type TicketFilter,
 } from "./logic";
-import { TICKETS } from "./parts";
+import { refOf } from "./StartDialog";
 import { filterStore, useBoardStore, valuesStore } from "./state";
 import { useTicketsOnBoard, useWebhook } from "./useBoard";
 
@@ -268,7 +285,10 @@ interface Pages {
   readonly wanted: number;
 }
 
-export function TicketPanel() {
+export function JiraDialog(props: {
+  /** The start dialog. It opens on top of this one, so that Cancel comes back to the same list. */
+  readonly children: ReactNode;
+}) {
   const { picked, ticket: open } = useBoardStore();
   const onBoard = useTicketsOnBoard();
   const [filter, setFilter] = filterStore.useValue();
@@ -279,6 +299,7 @@ export function TicketPanel() {
   const { shown } = found;
   const hidden = found.tickets.length - shown.length;
   const all = shown.length > 0 && shown.every((ticket) => picked.has(ticketId(ticket)));
+  const noJira = !found.connected && !found.loads && found.errors.length === 0;
 
   const pick = (tickets: ReadonlyArray<Ticket>, on: boolean) => {
     const next = new Map(picked);
@@ -287,147 +308,197 @@ export function TicketPanel() {
       else next.delete(ticketId(ticket));
     useBoardStore.setState({ picked: next });
   };
+  const show = (ticket: Ticket | null) => useBoardStore.setState({ ticket });
+  const start = (tickets: ReadonlyArray<Ticket>) => useBoardStore.setState({ start: tickets });
 
   return (
-    <section
-      aria-label="Jira"
-      className="flex min-h-0 flex-1 flex-col text-sidebar-foreground"
-      data-tickets
+    <Dialog
+      open
+      onOpenChange={(on, { reason }) => {
+        if (on) return;
+        // Esc first closes the ticket, then the dialog.
+        if (reason === "escape-key" && open !== null) show(null);
+        else useBoardStore.setState({ jira: false, ticket: null });
+      }}
     >
-      <div className="flex items-center gap-1 px-3 pt-1 pb-2">
-        <h2 className="min-w-0 flex-1 truncate text-sm font-medium">Jira</h2>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Read the tickets again"
-          onClick={found.refresh}
+      <DialogPopup className="h-[min(52rem,calc(100dvh-4rem))] max-w-6xl" data-tickets>
+        <DialogHeader className="gap-1 pb-3">
+          <div className="flex items-center gap-1.5">
+            <DialogTitle>Jira tickets</DialogTitle>
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              className={cn(noJira && "hidden")}
+              aria-label="Read the tickets again"
+              title="Read the tickets again"
+              onClick={found.refresh}
+            >
+              <RefreshCwIcon
+                className={cn(found.refreshes && "animate-spin motion-reduce:animate-none")}
+              />
+            </Button>
+          </div>
+          <DialogDescription>Each ticket that you start gets its own thread.</DialogDescription>
+        </DialogHeader>
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-2 border-b px-6 pb-3",
+            noJira && "invisible",
+          )}
         >
-          <RefreshCwIcon
-            className={cn(found.refreshes && "animate-spin motion-reduce:animate-none")}
-          />
-        </Button>
-      </div>
-      <div className="flex flex-col gap-2 border-b border-sidebar-border px-3 pb-2.5">
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            size="sm"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder="Words, keys or links"
-            aria-label="Search tickets"
-            className="[&_input]:pl-7"
+          <div className="relative w-full sm:w-80">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              size="sm"
+              autoFocus
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Words, keys or links"
+              aria-label="Search tickets"
+              className="[&_input]:pl-7"
+            />
+          </div>
+          <Filters
+            filter={filter}
+            onFilter={setFilter}
+            tickets={found.tickets}
+            scopes={found.scopes}
+            token={found.token}
+            off={found.exact}
           />
         </div>
-        <Filters
-          filter={filter}
-          onFilter={setFilter}
-          tickets={found.tickets}
-          scopes={found.scopes}
-          token={found.token}
-          off={found.exact}
-        />
-      </div>
 
-      {!found.connected && !found.loads && found.errors.length === 0 ? (
-        <Connect onShow={found.refresh} />
-      ) : (
-        <>
-          <div className="flex h-8 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
-            <Checkbox
-              checked={all}
-              indeterminate={!all && shown.some((ticket) => picked.has(ticketId(ticket)))}
-              disabled={shown.length === 0}
-              onCheckedChange={(on) => pick(shown, on === true)}
-              aria-label="Select all"
-            />
-            <span className="truncate">
-              {found.loads
-                ? "Reads the tickets…"
-                : `${shown.length}${found.hasMore ? "+" : ""} ${shown.length === 1 && !found.hasMore ? "ticket" : "tickets"}`}
-              {hidden > 0 && !found.exact ? ` · ${hidden} hidden` : ""}
-            </span>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-y-auto pb-2">
-            {found.errors.map((error) => (
-              <li
-                key={error}
-                className="mx-3 mb-2 text-xs wrap-anywhere text-destructive-foreground"
-              >
-                {error}
-              </li>
-            ))}
-            {shown.map((ticket) => {
-              const id = ticketId(ticket);
-              return (
-                <Row
-                  key={id}
-                  ticket={ticket}
-                  open={open !== null && ticketId(open) === id}
-                  picked={picked.has(id)}
-                  onBoard={onBoard.has(id)}
-                  onPick={(on) => pick([ticket], on)}
-                  onOpen={() => useBoardStore.setState({ ticket })}
-                  onDrag={(data) => {
-                    // A drag of a ticket that is not in the selection is only for that ticket.
-                    if (!picked.has(id))
-                      useBoardStore.setState({ picked: new Map([[id, ticket]]) });
-                    data.setData(TICKETS, id);
-                    data.effectAllowed = "copy";
-                  }}
+        {noJira ? (
+          <Connect onShow={found.refresh} />
+        ) : (
+          <div className="flex min-h-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <div className="flex h-9 shrink-0 items-center gap-3 px-6 text-xs text-muted-foreground">
+                <Checkbox
+                  checked={all}
+                  indeterminate={!all && shown.some((ticket) => picked.has(ticketId(ticket)))}
+                  disabled={shown.length === 0}
+                  onCheckedChange={(on) => pick(shown, on === true)}
+                  aria-label="Select all"
                 />
-              );
-            })}
-            {!found.loads &&
-            !found.loadsMore &&
-            shown.length === 0 &&
-            found.errors.length === 0 ? (
-              <li className="px-3 py-6 text-center text-xs text-muted-foreground">
-                {hidden > 0 ? "The filters hide all tickets." : "No ticket matches."}
-              </li>
-            ) : null}
-            {found.hasMore ? (
-              <li className="px-3 pt-2">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  className="w-full"
-                  disabled={found.loadsMore}
-                  onClick={() => void found.loadMore()}
-                >
-                  {found.loadsMore ? "Reads more…" : "Show more"}
-                </Button>
-                {found.moreError ? (
-                  <p className="pt-1 text-xs text-destructive-foreground">{found.moreError}</p>
+                <span className="truncate" data-count>
+                  {found.loads
+                    ? "Reads the tickets…"
+                    : `${shown.length}${found.hasMore ? "+" : ""} ${shown.length === 1 && !found.hasMore ? "ticket" : "tickets"}`}
+                  {hidden > 0 && !found.exact ? ` · ${hidden} hidden` : ""}
+                </span>
+              </div>
+              <ul className="@container min-h-0 flex-1 overflow-y-auto pb-2">
+                {found.errors.map((error) => (
+                  <li
+                    key={error}
+                    className="mx-6 mb-2 text-xs wrap-anywhere text-destructive-foreground"
+                  >
+                    {error}
+                  </li>
+                ))}
+                {shown.map((ticket) => {
+                  const id = ticketId(ticket);
+                  return (
+                    <Row
+                      key={id}
+                      ticket={ticket}
+                      open={open !== null && ticketId(open) === id}
+                      picked={picked.has(id)}
+                      onBoard={onBoard.has(id)}
+                      onPick={(on) => pick([ticket], on)}
+                      onOpen={() => show(ticket)}
+                    />
+                  );
+                })}
+                {!found.loads &&
+                !found.loadsMore &&
+                shown.length === 0 &&
+                found.errors.length === 0 ? (
+                  <li className="px-6 py-10 text-center text-sm text-muted-foreground">
+                    {hidden > 0 ? "The filters hide all tickets." : "No ticket matches."}
+                  </li>
                 ) : null}
-              </li>
-            ) : null}
-          </ul>
-        </>
-      )}
-      {picked.size > 0 ? (
-        <div className="flex shrink-0 items-center gap-2 border-t border-sidebar-border px-3 py-2 text-xs">
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            {picked.size} selected
+                {found.hasMore ? (
+                  <li className="px-6 pt-2">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="w-full"
+                      disabled={found.loadsMore}
+                      onClick={() => void found.loadMore()}
+                    >
+                      {found.loadsMore ? "Reads more…" : "Show more"}
+                    </Button>
+                    {found.moreError ? (
+                      <p className="pt-1 text-xs text-destructive-foreground">{found.moreError}</p>
+                    ) : null}
+                  </li>
+                ) : null}
+              </ul>
+            </div>
+            {open === null ? null : (
+              <aside
+                aria-label={open.displayKey}
+                className="flex w-1/2 shrink-0 flex-col border-l"
+                data-ticket-open
+              >
+                <div className="flex shrink-0 items-center gap-1 px-4 py-1.5">
+                  <Button size="xs" variant="outline" onClick={() => start([open])}>
+                    <PlayIcon />
+                    Start {open.displayKey}…
+                  </Button>
+                  <span className="flex-1" />
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Close the ticket"
+                    title="Close the ticket (Esc)"
+                    onClick={() => show(null)}
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <IssueDetailPanel
+                    key={ticketId(open)}
+                    environmentId={open.environmentId}
+                    reference={refOf(open)}
+                    url={open.url}
+                    listEntry={open}
+                  />
+                </div>
+              </aside>
+            )}
+          </div>
+        )}
+        <DialogFooter className={cn("items-center py-3", noJira && "invisible")}>
+          <span className="text-sm text-muted-foreground">
+            {picked.size === 0 ? "Select one or more tickets." : `${picked.size} selected`}
           </span>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => useBoardStore.setState({ picked: new Map() })}
-          >
-            Clear
-          </Button>
-          <Button size="xs" onClick={() => useBoardStore.setState({ start: [...picked.values()] })}>
+          {picked.size > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => useBoardStore.setState({ picked: new Map() })}
+            >
+              Clear
+            </Button>
+          ) : null}
+          <span className="flex-1" />
+          <Button size="sm" disabled={picked.size === 0} onClick={() => start([...picked.values()])}>
             <PlayIcon />
             Start…
           </Button>
-        </div>
-      ) : null}
-    </section>
+        </DialogFooter>
+      </DialogPopup>
+      {props.children}
+    </Dialog>
   );
 }
 
+/** One line in a wide list. Two lines when a ticket is open next to the list. */
 function Row(props: {
   readonly ticket: Ticket;
   readonly open: boolean;
@@ -435,34 +506,31 @@ function Row(props: {
   readonly onBoard: boolean;
   readonly onPick: (on: boolean) => void;
   readonly onOpen: () => void;
-  readonly onDrag: (data: DataTransfer) => void;
 }) {
   const { ticket } = props;
   const who = ticket.assignees[0];
   return (
     <li
-      draggable
       data-ticket={ticket.displayKey}
-      onDragStart={(event) => props.onDrag(event.dataTransfer)}
       className={cn(
-        "group flex cursor-grab items-start gap-2 px-3 py-2 hover:bg-sidebar-row-hover active:cursor-grabbing",
-        (props.picked || props.open) && "bg-sidebar-row-selected",
+        "group flex items-start gap-3 px-6 py-2 hover:bg-accent/50 @4xl:items-center",
+        (props.picked || props.open) && "bg-accent",
+        props.open && "shadow-[inset_3px_0_0_var(--primary)]",
       )}
     >
       <Checkbox
         checked={props.picked}
         onCheckedChange={(on) => props.onPick(on === true)}
         aria-label={`Select ${ticket.displayKey}`}
-        className="mt-0.5"
+        className="mt-0.5 @4xl:mt-0"
       />
       <button
         type="button"
         onClick={props.onOpen}
-        className="min-w-0 flex-1 text-left outline-none focus-visible:underline"
+        className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 text-left text-xs text-muted-foreground outline-none focus-visible:underline @4xl:grid-cols-[6.5rem_minmax(0,1fr)_9rem_7rem_4.5rem] @4xl:gap-x-3"
       >
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="shrink-0 font-medium text-foreground/80">{ticket.displayKey}</span>
-          <span className="truncate rounded-sm bg-muted px-1">{ticket.state.name}</span>
+        <span className="flex items-center gap-1.5 font-medium text-foreground/80">
+          {ticket.displayKey}
           {props.onBoard ? (
             <KanbanIcon
               role="img"
@@ -470,20 +538,37 @@ function Row(props: {
               className="size-3.5 shrink-0 text-info"
             />
           ) : null}
-          {who === undefined ? null : (
-            <span className="ml-auto max-w-20 truncate group-focus-within:hidden group-hover:hidden">
-              {(who.name ?? who.login).split(" ")[0]}
-            </span>
-          )}
         </span>
-        <span className="line-clamp-2 text-sm leading-snug">{ticket.title}</span>
+        <span className="order-last col-span-full flex min-w-0 items-center gap-2 @4xl:order-none @4xl:col-span-1">
+          <span className="line-clamp-2 min-w-0 text-sm leading-snug text-foreground @4xl:block @4xl:truncate">
+            {ticket.title}
+          </span>
+          {ticket.labels.slice(0, 2).map((label) => (
+            <span
+              key={label.name}
+              className="hidden max-w-32 shrink-0 truncate rounded-sm border px-1 @4xl:block"
+            >
+              {label.name}
+            </span>
+          ))}
+        </span>
+        <span className="min-w-0">
+          <span className="block w-fit max-w-full truncate rounded-sm bg-muted px-1">
+            {ticket.state.name}
+          </span>
+        </span>
+        <span className="max-w-28 truncate">{who === undefined ? "" : (who.name ?? who.login)}</span>
+        <span className="hidden text-right tabular-nums @4xl:block">
+          <RelativeTime timestamp={ticket.updatedAt} />
+        </span>
       </button>
       <a
         href={ticket.url}
         target="_blank"
         rel="noreferrer"
         aria-label={`Open ${ticket.displayKey} in the browser`}
-        className="hidden shrink-0 text-muted-foreground group-focus-within:block group-hover:block hover:text-foreground"
+        title="Open in the browser"
+        className="shrink-0 text-muted-foreground opacity-0 outline-none group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
       >
         <ExternalLinkIcon className="size-3.5" />
       </a>
@@ -496,9 +581,9 @@ function Connect(props: { readonly onShow: () => void }) {
   const read = useEffectEvent(props.onShow);
   useEffect(() => read(), []);
   return (
-    <div className="flex flex-col items-start gap-3 p-4 text-sm">
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm">
       <p>No Jira project is connected.</p>
-      <p className="text-xs text-muted-foreground">
+      <p className="max-w-md text-muted-foreground">
         Connect it in the settings of T3 Code. Then choose the Jira project of each T3 Code project.
       </p>
       <Button size="sm" variant="outline" render={<Link to="/settings/source-control" />}>

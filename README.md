@@ -2,9 +2,9 @@
 
 <img src="docs/logo.png" alt="The Prompt Factory logo: a tired cat in a tie next to a factory that says >..." width="112">
 
-A board page for [T3 Code](https://t3.codes). It shows your threads as cards, and your Jira tickets in the sidebar. You drag a ticket to the board, and an agent starts to work on it.
+A board page for [T3 Code](https://t3.codes). It shows your threads as cards. You pick Jira tickets in a dialog, and an agent starts to work on each one.
 
-![The board in T3 Code: the Jira tickets are in the sidebar, and the threads are cards in five lanes](docs/board.png)
+![The board in T3 Code: the threads are cards in five lanes](docs/board.png)
 
 It is not a separate program. It is a [custom frontend](https://t3.codes/docs/custom-frontends): the window of T3 Code, built from its source with one more page. Your threads, settings and theme stay the same.
 
@@ -17,7 +17,7 @@ You need the T3 Code desktop app on Linux or macOS, Git and Node.js 26 (the vers
 1. In T3 Code, turn on **Settings → Labs → Workflows**. Autopilot needs it.
 2. Run `scripts/install.sh`. The first time takes about two minutes and uses 2.5 GB in `/var/tmp`.
 3. In T3 Code, choose **View → Use Custom Frontend…**, paste the folder that the script shows, and choose **Trust and Use**. On Linux, the `Alt` key shows the menu.
-4. The window loads again and shows the board. Later, open it with the **Board** icon at the bottom of the sidebar, next to the gear. **Back** shows your threads again.
+4. The window loads again and shows the board. Later, open it with the **Board** icon at the bottom of the sidebar, next to the gear. **Back to T3 Code**, at the top left, shows your threads again.
 
 **After each update of T3 Code, run `scripts/install.sh` again.** The page must have the same version as T3 Code. The window loads the new page by itself. If the board does not fit the new version, the script says it and changes nothing. Then choose **View → Restore Bundled Frontend** until the board has an update.
 
@@ -25,9 +25,11 @@ To remove it, choose **View → Restore Bundled Frontend** and run `scripts/inst
 
 ## The tickets
 
-On the board page, the sidebar shows your tickets instead of your threads.
+**Jira tickets**, at the top right, opens the dialog with your tickets.
 
-**Connect Jira** in T3 Code: **Settings → Source control & issues → Issue trackers → Jira**. Then choose the Jira projects of each T3 Code project. One T3 Code project can have more than one Jira project. The sidebar shows the tickets of all of them. The issues of GitHub, GitLab and Linear do not show here. T3 Code has its own **Issues** page for them.
+![The Jira dialog, with one ticket open next to the list](docs/jira.png)
+
+**Connect Jira** in T3 Code: **Settings → Source control & issues → Issue trackers → Jira**. Then choose the Jira projects of each T3 Code project. One T3 Code project can have more than one Jira project. The dialog shows the tickets of all of them. The issues of GitHub, GitLab and Linear do not show here. T3 Code has its own **Issues** page for them.
 
 | To | Do this |
 |---|---|
@@ -35,11 +37,11 @@ On the board page, the sidebar shows your tickets instead of your threads.
 | Find exact tickets | Paste keys or links. You can paste many at the same time: `PAY-12 PAY-15`. |
 | Filter by status | **Status**: open, closed or all tickets, and **Only** or **Hide** for each status. |
 | Filter by person | **Everyone**: assigned to you, created by you, or watched by you. |
-| Filter more | The third button has the other filters. Each filter that you set gets its own button. |
-| Read a ticket | Click it. The description and the comments open over the board. |
-| Start one or more | Drag it to **Working**. Or check many and click **Start…**. |
+| Filter more | **More filters** has the other filters. Each filter that you set gets its own button. |
+| Read a ticket | Click it. The description and the comments open next to the list. `Esc` closes them. |
+| Start one or more | Check them and click **Start…**. The dialog closes, and each ticket is a card in **Working**. |
 
-An icon marks the tickets that are on the board.
+An icon marks the tickets that are on the board. Your selection stays when you close the dialog, and the **Jira tickets** button shows its number.
 
 ### The filters
 
@@ -59,15 +61,13 @@ A ticket must pass all filters. In one filter, one of the **Only** values is eno
 - With the token, Jira does all filters in one search, so the result is always complete. Without it, the board filters the tickets that T3 Code reads. It reads up to 10 more pages itself, and **Show more** continues.
 - T3 Code keeps the runs of this workflow out of its lists, and deletes the old ones. `t3 workflow list --status skipped` shows them.
 
-Drag the edge of the sidebar to change its width. `Ctrl+B` hides it.
-
 ## The board
 
 A card is a thread. A lane is the state of that thread: the board does not store it, so it is always correct.
 
 | Lane | The thread | What a drop does |
 |---|---|---|
-| **Working** | The agent works, or the start waits for a free agent | A ticket starts a thread. A card gets a message. |
+| **Working** | The agent works, or the start waits for a free agent | The agent gets a message from you. |
 | **Needs you** | The agent asks, needs an approval, or failed | — |
 | **Ready to check** | The agent finished | — |
 | **Merge request** | It has a merge request | — |
@@ -75,6 +75,7 @@ A card is a thread. A lane is the state of that thread: the board does not store
 
 - Click a card to open its thread over the board. `Esc` closes it.
 - A card shows the newest open merge request of the thread. `+2` means that two more are open: click it to see them. When all are merged or closed, the card shows the newest one.
+- When its pipeline failed, the card has **Fix the pipeline**. The agent of the thread reads the logs, fixes the cause on the branch, and pushes. The card goes to **Working** until the agent finishes. The agent does not change the code when the runner or the network failed: it runs the job again. The button is not there while the agent or Autopilot works.
 - The start dialog has the project, the agent, the branch, the prompt, Autopilot, and the Jira status that the ticket gets.
 - Each ticket gets its own thread, git worktree and card.
 - **New thread** starts a task that has no ticket.

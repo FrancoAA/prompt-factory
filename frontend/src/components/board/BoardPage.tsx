@@ -1,9 +1,9 @@
-// The board: the lanes, and the open thread or ticket at the right. The tickets are in the sidebar.
+// The board: the lanes, and the open thread at the right. The page has no sidebar.
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadIssueLink } from "@t3tools/contracts/issue";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { MaximizeIcon, PencilIcon, PlusIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { ArrowLeftIcon, MaximizeIcon, PencilIcon, PlusIcon, XIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -26,16 +26,19 @@ import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
-import { IssueDetailPanel } from "../issue/IssueDetailPanel";
+import { JiraIcon } from "../Icons";
+import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import WorkflowThreadPane from "../workflows/WorkflowThreadPane";
 import { AutopilotPanel, type TextName } from "./AutopilotPanel";
 import { BoardCard, StartCard } from "./BoardCard";
 import { DoneDialog, TextDialog } from "./dialogs";
+import { JiraDialog } from "./JiraDialog";
 import {
   ANSWER_RULES,
   autoIsActive,
   DEFAULT_PROMPT,
+  fixPipelineMessage,
   isBusy,
   LANE_NAME,
   LANES,
@@ -44,8 +47,8 @@ import {
   ticketId,
   type Lane,
 } from "./logic";
-import { CARD, Divider, LANE_ICON, TICKETS, useCardMotion } from "./parts";
-import { refOf, StartDialog } from "./StartDialog";
+import { CARD, Divider, LANE_ICON, useCardMotion } from "./parts";
+import { StartDialog } from "./StartDialog";
 import {
   changePending,
   changeStart,
@@ -100,6 +103,7 @@ const linkRef = ({ projectId, tracker, host, scope, key }: ThreadIssueLink) => (
 export function BoardPage() {
   const search = useSearch({ from: "/_chat/board" });
   const navigate = useNavigate();
+  const leave = useNavigateToMainApp();
   const cards = useCards();
   const projects = useProjects();
   const primary = usePrimaryEnvironmentId();
@@ -107,7 +111,7 @@ export function BoardPage() {
   const [view, setView] = viewStore.useValue();
   const [settings, setSettings] = settingsStore.useValue();
   const [pending] = pendingStore.useValue();
-  const { picked, ticket, start } = useBoardStore();
+  const { jira, picked, start } = useBoardStore();
   const [dialog, setDialog] = useState<Open | null>(null);
   const [over, setOver] = useState<Lane | null>(null);
   /** The lane of the card that the user drags. */
@@ -207,11 +211,6 @@ export function BoardPage() {
   const drop = (lane: Lane, data: DataTransfer) => {
     setOver(null);
     setDrags(null);
-    if (data.types.includes(TICKETS)) {
-      if (lane === "working" && picked.size > 0)
-        useBoardStore.setState({ start: [...picked.values()] });
-      return;
-    }
     const card = cards.find(({ thread }) => threadKey(thread) === data.getData(CARD));
     if (card === undefined || card.lane === lane) return;
     if (lane === "done") settle(card);
@@ -220,27 +219,21 @@ export function BoardPage() {
   };
   /** Working gives the agent a message, Done settles the thread. The other lanes only show a state. */
   const takes = (lane: Lane, types: ReadonlyArray<string>) =>
-    types.includes(TICKETS)
-      ? lane === "working"
-      : types.includes(CARD) &&
-        drags !== lane &&
-        (drags === "done" || lane === "working" || lane === "done");
+    types.includes(CARD) &&
+    drags !== lane &&
+    (drags === "done" || lane === "working" || lane === "done");
 
-  const open = (card: Card) => {
-    useBoardStore.setState({ ticket: null });
+  const open = (card: Card) =>
     void navigate({
       to: "/board",
       search: { env: card.thread.environmentId, thread: card.thread.id },
     });
-  };
-  const close = () => {
-    useBoardStore.setState({ ticket: null });
-    void navigate({ to: "/board", search: {} });
-  };
+  const close = () => void navigate({ to: "/board", search: {} });
+  const openJira = () => useBoardStore.setState({ jira: true });
 
   const closeByKey = useEffectEvent((event: KeyboardEvent) => {
     // A menu, a dialog and a text field use Esc for themselves.
-    if (event.key !== "Escape" || event.defaultPrevented || side === null) return;
+    if (event.key !== "Escape" || event.defaultPrevented || openCard === undefined) return;
     if ((event.target as Element).closest?.("input,textarea,[contenteditable=true]")) return;
     if (document.querySelector("[role=dialog],[role=menu],[role=listbox]") === null) close();
   });
@@ -274,6 +267,8 @@ export function BoardPage() {
             ),
           write: () => setDialog({ kind: "write", card }),
           message: () => setDialog({ kind: "message", card }),
+          fixPipeline: (failed) =>
+            run("The agent did not start", send(card, fixPipelineMessage(failed))),
           retry: () => quiet("The agent did not start", send(card, "Continue where you left off.")),
           resume: () =>
             quiet(
@@ -312,47 +307,44 @@ export function BoardPage() {
     (project) =>
       project.id === view.project || cards.some(({ thread }) => thread.projectId === project.id),
   );
-  const side: { label: string; body: ReactNode; full?: () => void } | null =
-    ticket !== null
-      ? {
-          label: ticket.displayKey,
-          body: (
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <IssueDetailPanel
-                key={ticketId(ticket)}
-                environmentId={ticket.environmentId}
-                reference={refOf(ticket)}
-                url={ticket.url}
-                listEntry={ticket}
-              />
-            </div>
-          ),
-        }
-      : openCard !== undefined
-        ? {
-            label: openCard.thread.title,
-            full: () =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: {
-                  environmentId: openCard.thread.environmentId,
-                  threadId: openCard.thread.id,
-                },
-              }),
-            body: (
-              <WorkflowThreadPane
-                key={openCard.thread.id}
-                viaEnvironmentId={openCard.thread.environmentId}
-                threadRef={scopeThreadRef(openCard.thread.environmentId, openCard.thread.id)}
-              />
-            ),
-          }
-        : null;
+  const startDialog =
+    start === null ? null : (
+      <StartDialog
+        tickets={start}
+        free={Math.max(0, settings.agents - working)}
+        autopilotReady={ready}
+        onClose={() => useBoardStore.setState({ start: null })}
+        onStarted={(tickets) => {
+          const next = new Map(picked);
+          for (const each of tickets) next.delete(ticketId(each));
+          // The new cards are on the board, so show it.
+          useBoardStore.setState({ picked: next, jira: false, ticket: null });
+        }}
+      />
+    );
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <WorkspacePageHeader electron={isElectron} className="border-b">
+        <WorkspacePageHeader
+          electron={isElectron}
+          // No sidebar is at the left, so the header starts at the edge. macOS has its window buttons there.
+          className="border-b pl-[max(var(--workspace-gutter-start),var(--workspace-controls-left))]!"
+        >
+          <Button
+            size="xs"
+            variant="ghost"
+            // The text of the button, not its edge, is in line with the lanes.
+            className="-ml-2 shrink-0 [-webkit-app-region:no-drag]"
+            title="Show the threads of T3 Code"
+            onClick={() => void leave()}
+          >
+            <ArrowLeftIcon />
+            <span>
+              Back<span className="max-lg:hidden"> to T3 Code</span>
+            </span>
+          </Button>
+          <span className="h-5 w-px shrink-0 bg-border" />
           <h1 className="text-sm font-medium">Board</h1>
           <Select
             value={view.project}
@@ -380,7 +372,7 @@ export function BoardPage() {
           <div className="flex items-center gap-2 [-webkit-app-region:no-drag]">
             {needs > 0 ? (
               <span
-                className="inline-flex h-6 items-center rounded-md bg-warning-surface px-2 text-xs text-warning-foreground"
+                className="inline-flex h-6 shrink-0 items-center rounded-md bg-warning-surface whitespace-nowrap px-2 text-xs text-warning-foreground"
                 data-needs
               >
                 {needs} {needs === 1 ? "needs" : "need"} you
@@ -402,6 +394,10 @@ export function BoardPage() {
               <PlusIcon />
               New thread
             </Button>
+            <Button size="xs" onClick={openJira}>
+              <JiraIcon />
+              {picked.size === 0 ? "Jira tickets" : `Jira tickets (${picked.size})`}
+            </Button>
           </div>
         </WorkspacePageHeader>
 
@@ -412,7 +408,7 @@ export function BoardPage() {
             data-board
             onClick={(event) => {
               // A click on an empty place closes the panel.
-              if (side !== null && !(event.target as Element).closest("[data-card],button,a"))
+              if (openCard !== undefined && !(event.target as Element).closest("[data-card],button,a"))
                 close();
             }}
           >
@@ -490,15 +486,15 @@ export function BoardPage() {
                     {lane === "working" ? (
                       <button
                         type="button"
-                        onClick={() => useBoardStore.setState({ start: [] })}
+                        onClick={openJira}
                         className="rounded-lg border border-dashed px-3 py-3 text-center text-xs text-muted-foreground hover:border-ring hover:text-foreground"
                       >
-                        Drop tickets, or write a task
+                        Add Jira tickets
                       </button>
                     ) : null}
                     {own.length > list.length ? (
                       <p className="px-1 text-center text-xs text-muted-foreground">
-                        {own.length - list.length} older threads are in the sidebar.
+                        {own.length - list.length} older threads are in T3 Code.
                       </p>
                     ) : null}
                   </div>
@@ -507,11 +503,10 @@ export function BoardPage() {
             })}
           </div>
 
-          {side === null ? null : (
+          {openCard === undefined ? null : (
             // On top of the lanes, so that they keep their width.
             <aside
-              key={ticket === null ? "thread" : "ticket"}
-              aria-label={side.label}
+              aria-label={openCard.thread.title}
               style={{ width: view.side }}
               className="absolute inset-y-0 right-0 z-30 flex max-w-full bg-background shadow-2xl transition duration-200 ease-out starting:translate-x-8 starting:opacity-0 motion-reduce:transition-none"
             >
@@ -524,18 +519,26 @@ export function BoardPage() {
               />
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div className="flex shrink-0 items-center gap-1 border-b px-3 py-1.5 text-sm">
-                  <span className="min-w-0 flex-1 truncate font-medium">{side.label}</span>
-                  {side.full === undefined ? null : (
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label="Open the full thread"
-                      title="Open the full thread"
-                      onClick={side.full}
-                    >
-                      <MaximizeIcon />
-                    </Button>
-                  )}
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {openCard.thread.title}
+                  </span>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Open the full thread"
+                    title="Open the full thread"
+                    onClick={() =>
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: {
+                          environmentId: openCard.thread.environmentId,
+                          threadId: openCard.thread.id,
+                        },
+                      })
+                    }
+                  >
+                    <MaximizeIcon />
+                  </Button>
                   <Button
                     size="icon-xs"
                     variant="ghost"
@@ -546,25 +549,21 @@ export function BoardPage() {
                     <XIcon />
                   </Button>
                 </div>
-                {side.body}
+                <WorkflowThreadPane
+                  key={openCard.thread.id}
+                  viaEnvironmentId={openCard.thread.environmentId}
+                  threadRef={scopeThreadRef(openCard.thread.environmentId, openCard.thread.id)}
+                />
               </div>
             </aside>
           )}
         </div>
       </div>
 
-      {start !== null ? (
-        <StartDialog
-          tickets={start}
-          free={Math.max(0, settings.agents - working)}
-          autopilotReady={ready}
-          onClose={() => useBoardStore.setState({ start: null })}
-          onStarted={(tickets) => {
-            const next = new Map(picked);
-            for (const each of tickets) next.delete(ticketId(each));
-            useBoardStore.setState({ picked: next });
-          }}
-        />
+      {jira ? (
+        <JiraDialog>{startDialog}</JiraDialog>
+      ) : startDialog !== null ? (
+        startDialog
       ) : dialog?.kind === "message" ? (
         <TextDialog
           title="Message to the agent"

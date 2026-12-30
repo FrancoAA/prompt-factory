@@ -20,8 +20,7 @@ export const LANE_ICON = {
   done: { Icon: CircleCheckIcon, tone: "text-muted-foreground" },
 } as const satisfies Record<Lane, unknown>;
 
-/** What a drag carries: the keys of the picked tickets, or the id of one card. */
-export const TICKETS = "application/x-board-tickets";
+/** What a drag carries: the id of one card. */
 export const CARD = "application/x-board-card";
 
 /** The line at the left of a panel. A drag or the arrow keys change the width of the panel. */
