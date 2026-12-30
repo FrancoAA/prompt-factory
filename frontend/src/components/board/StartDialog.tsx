@@ -471,7 +471,7 @@ export function StartDialog(props: {
                   ? "It is not installed. Run scripts/install.sh again."
                   : !local
                     ? "It works only for the projects on this computer."
-                    : `QA checks the work, the agent fixes it${settings.mergeRequest ? ", then it opens the merge request" : ""}.`
+                    : `QA checks the work, the agent fixes it${settings.mergeRequest ? `, then it opens the merge request${settings.fixPipeline ? " and fixes its pipeline" : ""}` : ""}.`
               }
             />
             {[...scopes.values()].map((ticket) => (

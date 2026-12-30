@@ -1,12 +1,17 @@
 // Prompt Factory Autopilot, a T3 Code workflow. The board starts one run for each thread.
 // The thread's own agent writes the code. This run then checks the work, sends problems back,
-// answers questions when the user allows it, and lets the agent open the merge request.
-const { workflow, agent, ask, stop, subject, title, webhook, WebhookRequest } = T3;
+// answers questions when the user allows it, and lets the agent open the merge request and
+// repair its pipeline.
+const { workflow, agent, ask, pullRequests, sleep, step, stop, subject, title, webhook, WebhookRequest } = T3;
 
 const WRITE = "Write an answer";
 const STOP = "Stop Autopilot";
 const AGAIN = "Fix them again";
+const REPAIR = "Fix it again";
+const LEAVE = "Leave it";
 const ACCEPT = "Accept the work";
+/** After these repairs of the pipeline, the run asks the user. */
+const REPAIRS = 2;
 
 const Job = Schema.Struct({
   // A new id is a new run. The same id is the same run.
@@ -32,6 +37,8 @@ const Job = Schema.Struct({
   qaRules: Schema.String,
   qaRounds: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10 })),
   mergeRequest: Schema.Boolean,
+  // What the agent does when the pipeline of the merge request fails. Empty: nothing.
+  fixPipeline: Schema.String,
 });
 
 const Work = Schema.Struct({
@@ -73,7 +80,7 @@ const numbered = (findings: ReadonlyArray<typeof Finding.Type>) =>
 workflow(
   "prompt-factory",
   {
-    version: 1,
+    version: 2,
     payload: WebhookRequest,
     returns: Schema.String,
     triggers: [webhook("start", { key: (request) => JSON.parse(request.body).id })],
@@ -159,6 +166,44 @@ Never invent facts.`,
       return turn.value;
     });
 
+    /** Waits for the pipeline, and lets the agent repair it. Gives the result of the run. */
+    const watchPipeline = Effect.fn(function* (url: string) {
+      const result = `Merge request: ${url}`;
+      const request = { project: job.project, url };
+      // A wait on something that T3 Code cannot read says nothing until its time is over.
+      const seen = yield* step.try(
+        "pipeline-read",
+        { returns: Schema.Void, retry: { times: 3, schedule: Schedule.exponential("5 seconds") } },
+        Effect.asVoid(pullRequests.read(request)),
+      );
+      // The reason is long. T3 Code shows it in the steps of the run.
+      if (seen.outcome === "failed")
+        return `${result}\nT3 Code cannot read this pipeline. Check Settings → Source control & issues.`;
+      let limit = REPAIRS;
+      let repair = "";
+      for (let round = 1; ; round += 1) {
+        // After a push, the host shows the old pipeline until the new one starts.
+        if (round > 1) yield* sleep(`pipeline-start-${round}`, "1 minute");
+        const found = yield* pullRequests.wait(`pipeline-wait-${round}`, request, { until: "checks", timeout: "1 day" });
+        if (Option.isNone(found)) return `${result}\nThe pipeline did not end in one day.`;
+        if (found.value.state !== "open" || found.value.checks !== "failing") return result;
+        if (round > limit) {
+          const reply = yield* ask(`pipeline-stuck-${round}`, {
+            title: `The pipeline still fails after ${round - 1} repairs.`,
+            choices: [REPAIR, LEAVE],
+            data: { summary: repair },
+          });
+          if (Option.isNone(reply) || reply.value.choice !== REPAIR) return result;
+          limit += 1;
+        }
+        const done = yield* lead(
+          `pipeline-fix-${round}`,
+          `The pipeline of your merge request failed: ${url}\n\n${job.fixPipeline}\n\nThen report. If you changed no code, report no_change.`,
+        );
+        repair = done.summary;
+      }
+    });
+
     let work = yield* lead("work", REPORT);
     if (work.result === "no_change") return `No change was necessary. ${work.summary}`;
 
@@ -225,10 +270,14 @@ Report pass when there is no blocker.`,
 - Link it to this thread with T3 Code's link_pull_request tool, when you have that tool.
 - If there is nothing to merge, do not open one. Report nothing, and say why in detail.`,
       });
-      if (opened.result !== "failed") return opened.result === "opened" ? `Merge request: ${opened.url}` : `No merge request. ${opened.detail}`;
+      if (opened.result === "nothing") return `No merge request. ${opened.detail}`;
+      if (opened.result === "opened") {
+        const url = opened.url.trim();
+        return job.fixPipeline ? yield* watchPipeline(url) : `Merge request: ${url}`;
+      }
       const reply = yield* ask(`merge-request-failed-${attempt}`, {
         title: opened.detail.trim() || "The merge request failed.",
-        choices: ["Try again", "Leave it"],
+        choices: ["Try again", LEAVE],
         data: { summary: work.summary },
       });
       if (Option.isNone(reply) || reply.value.choice !== "Try again") return "The merge request was not opened.";

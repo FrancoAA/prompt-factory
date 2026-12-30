@@ -92,10 +92,13 @@ Autopilot is a [T3 Code workflow](https://t3.codes/docs/workflows). For one thre
 1. The agent writes the code.
 2. A QA agent checks it and sends the problems back. This repeats until QA finds no problem, or for the number of rounds that you set. Then it asks you.
 3. The agent opens the merge request.
+4. It waits for the pipeline. When the pipeline fails, the agent reads the logs, fixes the cause and pushes. After two repairs that did not help, it asks you.
 
 When the agent has a question, the card goes to **Needs you** and you answer on the card. With **Answer the agent's questions**, a second agent answers when it is sure. The question waits for you when it is not sure, and the card says why.
 
-The **Autopilot** button has all the settings: QA rounds, the merge request, how many agents work at the same time, and the texts of the prompt, of QA and of the second agent. You can start and stop Autopilot for each card in its menu.
+While Autopilot waits for a pipeline, the card is in **Merge request** and does not take the place of an agent. It waits at most one day. It ends when the pipeline passes, when there is no pipeline, or when the merge request is merged or closed. T3 Code reads the pipeline with the login of `glab` (GitLab) or `gh` (GitHub) on this computer. When it cannot read it, the card says so.
+
+The **Autopilot** button has all the settings: QA rounds, the merge request, the repair of a failed pipeline, how many agents work at the same time, and the texts of the prompt, of QA and of the second agent. You can start and stop Autopilot for each card in its menu.
 
 Autopilot works for the projects on the computer that runs T3 Code. For the projects of a linked environment, the board works without it.
 

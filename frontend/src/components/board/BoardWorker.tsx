@@ -23,7 +23,7 @@ import { vcsEnvironment } from "~/state/vcs";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { branchName, firstMessage, freeName, ticketValues } from "./logic";
+import { branchName, FIX_PIPELINE, firstMessage, freeName, ticketValues } from "./logic";
 import {
   changePending,
   changeStart,
@@ -274,6 +274,7 @@ export function BoardWorker() {
           qaRules: settings.qaRules,
           qaRounds: settings.qaRounds,
           mergeRequest: settings.mergeRequest,
+          fixPipeline: settings.fixPipeline ? FIX_PIPELINE : "",
         }),
       });
       if (!answer.ok) throw new Error(`T3 Code did not start the workflow (${answer.status}).`);

@@ -130,6 +130,14 @@ export function AutopilotPanel(props: {
               onCheckedChange={(mergeRequest) => set({ mergeRequest })}
             />
           </Line>
+          <Line label="Fix a failed pipeline" hint="Two times. Then it asks you.">
+            <Switch
+              aria-label="Fix a failed pipeline"
+              checked={settings.fixPipeline && settings.mergeRequest}
+              disabled={!settings.mergeRequest}
+              onCheckedChange={(fixPipeline) => set({ fixPipeline })}
+            />
+          </Line>
           <div className="flex flex-col gap-3 border-t pt-3">
             <Line label="Agents at the same time" hint="The other tickets wait.">
               <Count

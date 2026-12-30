@@ -2,6 +2,7 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { IssueRef } from "@t3tools/contracts/issue";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 
@@ -37,6 +38,8 @@ const Settings = Schema.Struct({
   qaRules: Schema.String,
   qaRounds: Schema.Number,
   mergeRequest: Schema.Boolean,
+  /** The settings of an earlier version do not have it. Without a default, all settings would be lost. */
+  fixPipeline: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** The status that a ticket gets, by tracker project. Empty: do not move it. */
   startStatus: Schema.Record(Schema.String, Schema.String),
   doneStatus: Schema.Record(Schema.String, Schema.String),
@@ -53,6 +56,7 @@ const FIRST_SETTINGS: BoardSettings = {
   qaRules: QA_RULES,
   qaRounds: 2,
   mergeRequest: true,
+  fixPipeline: true,
   startStatus: {},
   doneStatus: {},
 };

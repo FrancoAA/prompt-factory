@@ -19,6 +19,7 @@ import {
   mergeRequests,
   mergeRequestsOnCard,
   NO_FILTER,
+  pipelineNote,
   NOBODY,
   questionDetail,
   render,
@@ -84,6 +85,28 @@ test("Autopilot holds a thread in Working until it needs the user or ends", () =
     "mr",
   );
   assert.equal(laneOf(thread(), auto("completed", { result: "No merge request. Nothing changed." })), "check");
+});
+
+test("a card waits for its pipeline in Merge request, and takes no place of an agent", () => {
+  const at = (name: string) => auto("waiting", { progress: { done: 3, failed: 0, step: { name } } });
+  assert.equal(laneOf(thread(), at("merge-request-1")), "working");
+  assert.equal(laneOf(thread(), at("pipeline-read")), "mr");
+  assert.equal(laneOf(thread(), at("pipeline-wait-1")), "mr");
+  assert.equal(laneOf(thread(), at("pipeline-fix-1")), "working");
+  assert.equal(laneOf(thread(), at("pipeline-start-2")), "mr");
+  // The user sent a message to the agent.
+  assert.equal(laneOf(thread({ runtime: { status: "running" } }), at("pipeline-wait-2")), "working");
+  assert.equal(laneOf(thread(), auto("waiting", { progress: { step: { name: "pipeline-stuck-3" } } }, {})), "needs");
+});
+
+test("the card says what Autopilot could not do with the pipeline", () => {
+  const url = "https://git.acme.test/a/b/-/merge_requests/88";
+  const ended = (more: string) => auto("completed", { result: `Merge request: ${url}${more}` });
+  assert.equal(pipelineNote(ended("")), "");
+  assert.equal(pipelineNote(ended("\nThe pipeline did not end in one day.")), "The pipeline did not end in one day.");
+  assert.equal(pipelineNote(auto("completed", { result: "No merge request.\nNothing changed." })), "");
+  assert.equal(mergeRequests(thread() as never, ended("\nNote."))[0]!.url, url);
+  assert.equal(laneOf(thread(), ended("\nNote.")), "mr");
 });
 
 test("a merge request says its pipeline, its review and its conflicts", () => {
@@ -287,6 +310,8 @@ test("the steps of the workflow have a text", () => {
   assert.deepEqual(stepText("qa-2"), { text: "QA checks it", round: 2 });
   assert.deepEqual(stepText("answer-1", { sure: true, answer: "EUR" }), { text: "Answered: EUR" });
   assert.deepEqual(stepText("merge-request-failed-1"), { text: "The merge request failed" });
+  assert.deepEqual(stepText("pipeline-fix-2"), { text: "Fix the pipeline", round: 2 });
+  assert.equal(stepText("pipeline-read"), null);
   assert.equal(stepText("@pool:x"), null);
   assert.equal(
     questionDetail({ request: { data: { summary: "Half done.", why: "Two prices." } } } as never),

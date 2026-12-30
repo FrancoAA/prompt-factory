@@ -32,6 +32,7 @@ import {
   isBusy,
   mergeRequests,
   mergeRequestsOnCard,
+  pipelineNote,
   questionDetail,
   stepText,
   withoutKey,
@@ -309,9 +310,9 @@ export function BoardCard(props: {
   const failed = lane === "needs" && question === null && thread.latestRun?.status === "failed";
   const all = mergeRequests(thread, auto);
   const onCard = mergeRequestsOnCard(all);
-  // The agent must be free. In the other lanes it works, asks or failed.
+  // The agent must be free. In the other lanes it works, asks or failed. Autopilot has its own repairs.
   const toFix =
-    (lane === "mr" || lane === "done") && pending === undefined
+    (lane === "mr" || lane === "done") && !active && pending === undefined
       ? all.filter((each) => each.fix !== undefined)
       : [];
 
@@ -470,6 +471,11 @@ export function BoardCard(props: {
 
       {!active && lane === "check" ? <Result card={card} /> : null}
       <MergeRequests {...onCard} />
+      {!active && lane === "mr" && pipelineNote(auto) ? (
+        <p className="line-clamp-3 text-xs wrap-anywhere text-muted-foreground" data-note>
+          {pipelineNote(auto)}
+        </p>
+      ) : null}
       {toFix.length === 0 ? null : (
         <FixPipeline
           label={fixPipelineLabel(toFix, onCard.first)}
