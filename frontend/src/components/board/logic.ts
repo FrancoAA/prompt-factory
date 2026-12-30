@@ -52,6 +52,8 @@ export interface MergeRequest {
   /** What T3 Code knows about it: "Checks passed · Approved". */
   readonly text: string;
   readonly tone: "good" | "bad" | "plain";
+  /** Not merged and not closed, as far as T3 Code knows. */
+  readonly open: boolean;
 }
 
 const mergeRequestName = (url: string) => {
@@ -63,7 +65,7 @@ const mergeRequestName = (url: string) => {
       : `#${number}`;
 };
 
-/** The merge requests of a thread: the linked ones, else the one that Autopilot reported. */
+/** The merge requests of a thread, newest first: the linked ones, else the one that Autopilot reported. */
 export function mergeRequests(
   thread: Pick<EnvironmentThreadShell, "pullRequests" | "linkedPullRequest" | "branchPullRequest">,
   auto?: Auto,
@@ -73,8 +75,11 @@ export function mergeRequests(
     url,
     text: "",
     tone: "plain",
+    open: true,
   });
-  const linked = thread.pullRequests.filter((each) => each.source !== "stack-dismissed");
+  const linked = thread.pullRequests
+    .filter((each) => each.source !== "stack-dismissed")
+    .sort((a, b) => b.linkedAt.localeCompare(a.linkedAt) || b.number - a.number);
   if (linked.length > 0)
     return linked.map(({ url, snapshot }) => {
       if (snapshot === null) return plain(url);
@@ -84,6 +89,7 @@ export function mergeRequests(
           ...plain(url),
           text: state === "merged" ? "Merged" : "Closed",
           tone: state === "merged" ? "good" : "plain",
+          open: false,
         };
       const texts = [
         isDraft ? "Draft" : "",
@@ -118,6 +124,13 @@ export function mergeRequests(
       ? /^Merge request: (https?:\/\/\S+)$/.exec(auto.run.result)
       : null;
   return reported === null ? [] : [plain(reported[1]!)];
+}
+
+/** A long thread has many merge requests. Its card shows only the newest open one, and counts the other
+ * open ones. When all are merged or closed, it shows the newest. */
+export function mergeRequestsOnCard(all: ReadonlyArray<MergeRequest>) {
+  const open = all.filter((each) => each.open);
+  return { first: open[0] ?? all[0], more: open.slice(1) };
 }
 
 /** A lane is the state of the thread and of its Autopilot. The board never stores it. */

@@ -29,10 +29,12 @@ import {
   firstSentence,
   isBusy,
   mergeRequests,
+  mergeRequestsOnCard,
   questionDetail,
   stepText,
   withoutKey,
   type Auto,
+  type MergeRequest,
 } from "./logic";
 import { CARD } from "./parts";
 import type { Pending, Start } from "./state";
@@ -182,6 +184,65 @@ function Steps(props: { readonly card: Card; readonly auto: Auto }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+function MergeRequestText({ name, text, tone }: MergeRequest) {
+  return (
+    <span
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 text-xs",
+        tone === "good"
+          ? "text-success-foreground"
+          : tone === "bad"
+            ? "text-destructive-foreground"
+            : "text-muted-foreground",
+      )}
+    >
+      <GitPullRequestArrowIcon className="size-3.5 shrink-0" />
+      <span className="truncate">
+        <span className="font-medium">{name}</span>
+        {text ? ` · ${text}` : ""}
+      </span>
+    </span>
+  );
+}
+
+/** The newest open merge request. "+2" opens the list of the other open ones. */
+function MergeRequests({ first, more }: ReturnType<typeof mergeRequestsOnCard>) {
+  if (first === undefined) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-1.5" data-merge-requests>
+      <a href={first.url} target="_blank" rel="noreferrer" className="min-w-0 hover:underline">
+        <MergeRequestText {...first} />
+      </a>
+      {more.length === 0 ? null : (
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-label={`${more.length} more open merge ${more.length === 1 ? "request" : "requests"}`}
+                className="-my-1 h-5 shrink-0 px-1 text-xs text-muted-foreground"
+              />
+            }
+          >
+            +{more.length}
+          </MenuTrigger>
+          <MenuPopup align="start">
+            {more.map((each) => (
+              <MenuItem
+                key={each.url}
+                render={<a href={each.url} target="_blank" rel="noreferrer" />}
+              >
+                <MergeRequestText {...each} />
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
+      )}
+    </div>
   );
 }
 
@@ -370,29 +431,7 @@ export function BoardCard(props: {
       {active && auto !== undefined ? <Steps card={card} auto={auto} /> : null}
 
       {!active && lane === "check" ? <Result card={card} /> : null}
-      {mergeRequests(thread, auto).map(({ name, url, text, tone }) => (
-        <a
-          key={url}
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          data-merge-request
-          className={cn(
-            "flex min-w-0 items-center gap-1.5 text-xs hover:underline",
-            tone === "good"
-              ? "text-success-foreground"
-              : tone === "bad"
-                ? "text-destructive-foreground"
-                : "text-muted-foreground",
-          )}
-        >
-          <GitPullRequestArrowIcon className="size-3.5 shrink-0" />
-          <span className="truncate">
-            <span className="font-medium">{name}</span>
-            {text ? ` · ${text}` : ""}
-          </span>
-        </a>
-      ))}
+      <MergeRequests {...mergeRequestsOnCard(mergeRequests(thread, auto))} />
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         {/* With Autopilot, the steps say the state. "Completed" would be only the last message. */}
         {active ? null : <ThreadRowLeadingStatus thread={thread} />}

@@ -1,5 +1,5 @@
-// The tickets of Jira and of the other trackers that T3 Code knows. On the board page they are in the
-// sidebar, in place of the threads. Pick some, then start them.
+// The tickets of Jira. On the board page they are in the sidebar, in place of the threads. Pick some,
+// then start them. T3 Code also has the issues of GitHub, GitLab and Linear, but the board does not read them.
 import { useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -17,7 +17,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -42,7 +42,6 @@ import { environmentSummaries } from "~/state/presentation";
 import { useDebouncedValue } from "~/state/queries";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { issueTrackerPresentation } from "../issue/issuePresentation";
 import {
   keysIn,
   NO_FILTER,
@@ -57,6 +56,8 @@ import { filterStore, useBoardStore } from "./state";
 import { useTicketsOnBoard } from "./useBoard";
 
 const LIMIT = 100;
+/** The name that T3 Code gives to Jira as a host, for each Jira site. With it, T3 Code reads only Jira. */
+const JIRA_HOST = "atlassian.net";
 
 /** The tickets that the search and the filters find, with the next pages that the user asked for. */
 function useTickets(filter: TicketFilter, text: string) {
@@ -65,6 +66,7 @@ function useTickets(filter: TicketFilter, text: string) {
   const connected = useAtomValue(environmentSummaries.connectedEnvironmentIdsAtom);
   const targets = useMemo(() => {
     const input: IssueListInput = {
+      host: JIRA_HOST,
       state: filter.state,
       involvement: filter.who,
       limit: LIMIT,
@@ -85,7 +87,7 @@ function useTickets(filter: TicketFilter, text: string) {
           : // Keys and links find their tickets, also when a filter hides them.
             keys.map((key) => ({
               environmentId,
-              input: { state: "all" as const, limit: 10, query: key },
+              input: { host: JIRA_HOST, state: "all" as const, limit: 10, query: key },
             })),
       );
   }, [environments, connected, filter, text]);
@@ -143,7 +145,10 @@ function useTickets(filter: TicketFilter, text: string) {
     tickets,
     /** The search is for exact keys, so the filters do not apply. */
     exact: keys !== null,
-    trackers: list.answers.flatMap(([, answer]) => answer.trackers),
+    // The answer names all trackers, also the ones that it did not read.
+    connected: list.answers.some(([, answer]) =>
+      answer.trackers.some((each) => each.tracker === "jira"),
+    ),
     scopes: list.answers.flatMap(([environmentId, answer]) =>
       (answer.scopes ?? []).map((input) => ({ environmentId, input })),
     ),
@@ -183,10 +188,6 @@ export function TicketPanel() {
   );
   const hidden = found.tickets.length - shown.length;
   const all = shown.length > 0 && shown.every((ticket) => picked.has(ticketId(ticket)));
-  const trackers = [
-    ...new Set(found.trackers.map((each) => issueTrackerPresentation(each.tracker).providerName)),
-  ];
-  const name = trackers.length === 1 ? trackers[0]! : "Tickets";
 
   const pick = (tickets: ReadonlyArray<Ticket>, on: boolean) => {
     const next = new Map(picked);
@@ -198,12 +199,12 @@ export function TicketPanel() {
 
   return (
     <section
-      aria-label={name}
+      aria-label="Jira"
       className="flex min-h-0 flex-1 flex-col text-sidebar-foreground"
       data-tickets
     >
       <div className="flex items-center gap-1 px-3 pt-1 pb-2">
-        <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{name}</h2>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium">Jira</h2>
         <Button
           size="icon-xs"
           variant="ghost"
@@ -237,8 +238,8 @@ export function TicketPanel() {
         />
       </div>
 
-      {found.trackers.length === 0 && !found.loads && found.errors.length === 0 ? (
-        <Connect />
+      {!found.connected && !found.loads && found.errors.length === 0 ? (
+        <Connect onShow={found.refresh} />
       ) : (
         <>
           <div className="flex h-8 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
@@ -613,10 +614,13 @@ function Filters(props: {
   );
 }
 
-function Connect() {
+function Connect(props: { readonly onShow: () => void }) {
+  // T3 Code keeps an answer for 30 seconds. The user can be back from the settings before that.
+  const read = useEffectEvent(props.onShow);
+  useEffect(() => read(), []);
   return (
     <div className="flex flex-col items-start gap-3 p-4 text-sm">
-      <p>No Jira is connected.</p>
+      <p>No Jira project is connected.</p>
       <p className="text-xs text-muted-foreground">
         Connect it in the settings of T3 Code. Then choose the Jira project of each T3 Code project.
       </p>

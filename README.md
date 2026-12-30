@@ -27,7 +27,7 @@ To remove it, choose **View → Restore Bundled Frontend** and run `scripts/inst
 
 On the board page, the sidebar shows your tickets instead of your threads.
 
-**Connect Jira** in T3 Code: **Settings → Source control & issues → Issue trackers → Jira**. Then choose the Jira projects of each T3 Code project. One T3 Code project can have more than one Jira project. The sidebar shows the tickets of all of them. It also shows the issues of the other trackers that T3 Code has, for example Linear, but only Jira is tested.
+**Connect Jira** in T3 Code: **Settings → Source control & issues → Issue trackers → Jira**. Then choose the Jira projects of each T3 Code project. One T3 Code project can have more than one Jira project. The sidebar shows the tickets of all of them. The issues of GitHub, GitLab and Linear do not show here. T3 Code has its own **Issues** page for them.
 
 | To | Do this |
 |---|---|
@@ -56,6 +56,7 @@ A card is a thread. A lane is the state of that thread: the board does not store
 | **Done** | It is settled (the last 7 days) | The thread settles, and the ticket moves in Jira. |
 
 - Click a card to open its thread over the board. `Esc` closes it.
+- A card shows the newest open merge request of the thread. `+2` means that two more are open: click it to see them. When all are merged or closed, the card shows the newest one.
 - The start dialog has the project, the agent, the branch, the prompt, Autopilot, and the Jira status that the ticket gets.
 - Each ticket gets its own thread, git worktree and card.
 - **New thread** starts a task that has no ticket.

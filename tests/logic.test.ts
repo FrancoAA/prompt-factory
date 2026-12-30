@@ -11,6 +11,7 @@ import {
   keysIn,
   laneOf,
   mergeRequests,
+  mergeRequestsOnCard,
   NO_FILTER,
   questionDetail,
   render,
@@ -36,6 +37,8 @@ const auto = (status: string, values: object = {}, question?: object) =>
   >[1];
 const pullRequest = (snapshot: object | null, url = "https://github.com/acme/shop/pull/7") => ({
   url,
+  number: Number(url.split("/").at(-1)),
+  linkedAt: "2026-12-29T10:00:00.000Z",
   source: "linked",
   snapshot: snapshot && {
     state: "open",
@@ -80,6 +83,7 @@ test("a merge request says its checks, its review and its conflicts", () => {
     url: "https://github.com/acme/shop/pull/7",
     text: "",
     tone: "plain",
+    open: true,
   });
   assert.equal(first({ checksState: "passing", reviewDecision: "approved" }).text, "Checks passed · Approved");
   assert.equal(first({ checksState: "passing" }).tone, "good");
@@ -88,6 +92,26 @@ test("a merge request says its checks, its review and its conflicts", () => {
   assert.equal(first({}).text, "Open");
   const gitlab = pullRequest(null, "https://git.acme.test/a/b/-/merge_requests/88");
   assert.equal(mergeRequests(thread({ pullRequests: [gitlab] }) as never)[0]!.name, "!88");
+});
+
+test("a card shows the newest open merge request and counts the other open ones", () => {
+  const onCard = (...states: ReadonlyArray<string | null>) => {
+    const pullRequests = states.map((state, index) =>
+      pullRequest(state === null ? null : { state }, `https://github.com/acme/shop/pull/${index + 1}`),
+    );
+    const { first, more } = mergeRequestsOnCard(mergeRequests(thread({ pullRequests }) as never));
+    return [first?.name, more.map((each) => each.name)];
+  };
+  assert.deepEqual(onCard(), [undefined, []]);
+  assert.deepEqual(onCard("merged", "open", "merged"), ["#2", []]);
+  assert.deepEqual(onCard("open", "merged", "open", "closed", "open"), ["#5", ["#3", "#1"]]);
+  assert.deepEqual(onCard("merged", "closed", "merged"), ["#3", []]);
+  // T3 Code did not read this one yet, so it can be open.
+  assert.deepEqual(onCard("merged", null), ["#2", []]);
+  // Newest is the time of the link: the numbers of two repositories do not compare.
+  const early = pullRequest({}, "https://github.com/acme/shop/pull/90");
+  const late = { ...pullRequest({}, "https://github.com/acme/app/pull/4"), linkedAt: "2026-12-30T10:00:00.000Z" };
+  assert.equal(mergeRequests(thread({ pullRequests: [early, late] }) as never)[0]!.name, "#4");
 });
 
 test("the search finds keys and links, else it searches the words", () => {
