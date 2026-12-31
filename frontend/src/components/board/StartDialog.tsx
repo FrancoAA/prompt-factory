@@ -8,7 +8,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { IssueRef } from "@t3tools/contracts/issue";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { PlayIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, PlayIcon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -42,6 +42,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
 
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { ticketId, type Ticket } from "./logic";
 import { settingsStore, startsStore, type Start } from "./state";
@@ -382,7 +383,9 @@ export function StartDialog(props: {
                     { keepHiddenSelection: true },
                   )}
                   isComposerOwned={false}
-                  triggerClassName="w-full max-w-none text-left sm:max-w-none"
+                  // Without these it looks like plain text: it is made for the composer.
+                  triggerClassName={`${SETTINGS_PICKER_TRIGGER_CLASSNAME} h-8 w-full px-[calc(--spacing(2.5)-1px)] text-left sm:h-7 sm:max-w-none`}
+                  triggerSuffix={<ChevronDownIcon className="-me-1! size-3.5 opacity-70" />}
                   onInstanceModelChange={(instanceId, name) =>
                     setModel(createModelSelection(instanceId, name))
                   }
