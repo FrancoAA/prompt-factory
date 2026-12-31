@@ -67,7 +67,7 @@ A card is a thread. A lane is the state of that thread: the board does not store
 
 | Lane | The thread | What a drop does |
 |---|---|---|
-| **Working** | The agent works, or the start waits for a free agent | The agent gets a message from you. |
+| **Working** | The agent works, waits for its background work, or the start waits for a free agent | The agent gets a message from you. |
 | **Needs you** | The agent asks, needs an approval, or failed | — |
 | **Ready to check** | The agent finished | — |
 | **Merge request** | It has a merge request | — |

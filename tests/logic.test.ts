@@ -67,11 +67,34 @@ test("a lane is the state of the thread", () => {
   assert.equal(laneOf(thread({ runtime: { status: "running" } })), "working");
   assert.equal(laneOf(thread({ runningSubagentCount: 1 })), "working");
   assert.equal(laneOf(thread({ remoteWorking: true })), "working");
+  assert.equal(
+    laneOf(thread({ latestRun: { status: "failed" }, runtime: { status: "running" } })),
+    "working",
+  );
   assert.equal(laneOf(thread({ hasPendingUserInput: true, runtime: { status: "running" } })), "needs");
   assert.equal(laneOf(thread({ hasPendingApprovals: true })), "needs");
   assert.equal(laneOf(thread({ latestRun: { status: "failed" } })), "needs");
   assert.equal(laneOf(thread({ pullRequests: [pullRequest(null)] })), "mr");
   assert.equal(laneOf(thread({ settledAt: "2026-12-29T10:00:00Z", hasPendingApprovals: true })), "done");
+});
+
+test("a thread that waits for its background work is not ready to check", () => {
+  const waits = (task: object, values: object = {}) =>
+    laneOf(thread({ pendingBackgroundTasks: [{ taskId: "t1", ...task }], ...values }));
+  assert.equal(waits({ kind: "background_task" }), "working");
+  assert.equal(waits({ kind: "subagent" }), "working");
+  assert.equal(waits({ kind: "command", awaited: true }), "working");
+  assert.equal(waits({ kind: "monitor", awaited: true }), "working");
+  // A merge request does not end the work, and the error or the question of the agent comes first.
+  assert.equal(waits({ kind: "background_task" }, { pullRequests: [pullRequest(null)] }), "working");
+  assert.equal(waits({ kind: "background_task" }, { latestRun: { status: "failed" } }), "needs");
+  assert.equal(waits({ kind: "background_task" }, { hasPendingUserInput: true }), "needs");
+  // Nobody waits for a dev server.
+  assert.equal(waits({ kind: "command" }), "check");
+  assert.equal(waits({ kind: "monitor" }), "check");
+  // The agent only watches its merge request.
+  const watch = { taskId: "pull-request-watch:git.acme.test/a/b#7", kind: "monitor", awaited: true };
+  assert.equal(waits(watch, { pullRequests: [pullRequest(null)] }), "mr");
 });
 
 test("Autopilot holds a thread in Working until it needs the user or ends", () => {

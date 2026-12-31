@@ -35,6 +35,7 @@ import {
   pipelineNote,
   questionDetail,
   stepText,
+  waitsForWork,
   withoutKey,
   type Auto,
   type MergeRequest,
@@ -469,7 +470,10 @@ export function BoardCard(props: {
       ) : null}
       {active && auto !== undefined ? <Steps card={card} auto={auto} /> : null}
 
-      {!active && lane === "check" ? <Result card={card} /> : null}
+      {/* The last words of an agent that waits say what it waits for. */}
+      {!active && (lane === "check" || (lane === "working" && waitsForWork(thread))) ? (
+        <Result card={card} />
+      ) : null}
       <MergeRequests {...onCard} />
       {!active && lane === "mr" && pipelineNote(auto) ? (
         <p className="line-clamp-3 text-xs wrap-anywhere text-muted-foreground" data-note>

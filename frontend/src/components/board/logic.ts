@@ -32,6 +32,7 @@ type LaneThread = Pick<
   | "linkedPullRequest"
   | "branchPullRequest"
   | "runningSubagentCount"
+  | "pendingBackgroundTasks"
   | "remoteWorking"
 >;
 
@@ -44,11 +45,24 @@ export const autoIsActive = (auto: Auto | undefined) =>
 const waitsForPipeline = (auto: Auto | undefined) =>
   /^pipeline-(?:read|start|wait)/.test(auto?.run.progress?.step?.name ?? "");
 
-/** The agent of the thread is at work. */
+/**
+ * The agent ended its turn, but it continues when its background work ends. This is the rule of T3
+ * Code (`backgroundWorkHoldsCompletion`): a command, such as a dev server, counts only when the agent
+ * waits for it. An agent that only watches a merge request stays in the lane of the merge request.
+ */
+export const waitsForWork = (thread: Pick<LaneThread, "pendingBackgroundTasks">) =>
+  (thread.pendingBackgroundTasks ?? []).some(
+    ({ taskId, kind, awaited }) =>
+      (awaited === true || (kind !== "command" && kind !== "monitor")) &&
+      !taskId.startsWith("pull-request-watch:"),
+  );
+
+const runs = (thread: LaneThread) =>
+  BUSY.has(thread.runtime?.status ?? "") || thread.remoteWorking === true;
+
+/** The agent of the thread is at work, or it waits for its helpers or its background work. */
 export const isBusy = (thread: LaneThread) =>
-  BUSY.has(thread.runtime?.status ?? "") ||
-  (thread.runningSubagentCount ?? 0) > 0 ||
-  thread.remoteWorking === true;
+  runs(thread) || (thread.runningSubagentCount ?? 0) > 0 || waitsForWork(thread);
 
 export interface MergeRequest {
   readonly name: string;
@@ -188,13 +202,14 @@ export function laneOf(thread: LaneThread, auto?: Auto): Lane {
     auto?.run.status === "paused" ||
     thread.hasPendingApprovals ||
     thread.hasPendingUserInput ||
-    (thread.pendingSubagentRequest ?? null) !== null
+    (thread.pendingSubagentRequest ?? null) !== null ||
+    // Also when a helper still works. Autopilot handles the errors of its agents itself.
+    (thread.latestRun?.status === "failed" && !runs(thread) && !autoIsActive(auto))
   )
     return "needs";
   if (isBusy(thread)) return "working";
   // A pipeline can run for hours. The card does not take the place of an agent for that time.
   if (autoIsActive(auto)) return waitsForPipeline(auto) ? "mr" : "working";
-  if (thread.latestRun?.status === "failed") return "needs";
   return mergeRequests(thread, auto).length > 0 ? "mr" : "check";
 }
 

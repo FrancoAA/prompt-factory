@@ -18,13 +18,15 @@ import { toastManager } from "~/components/ui/toast";
 import { isElectron } from "~/env";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn, newMessageId } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { serverEnvironment } from "~/state/server";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { waitForAtomValue } from "~/state/waitForAtomValue";
 
 import { JiraIcon } from "../Icons";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
@@ -186,8 +188,17 @@ export function BoardPage() {
   };
   const finish = async (card: Card, status: string) => {
     const { thread } = card;
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
     await stop(card);
-    await done(settleThread(scopeThreadRef(thread.environmentId, thread.id)) as never);
+    // T3 Code answers a stop before the agent stopped, and it does not settle a thread that works.
+    const stopped = await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: environmentThreadShells.threadShellAtom(ref),
+      predicate: (now) => now === null || !isBusy(now),
+      timeoutMs: 20_000,
+    });
+    if (!stopped) throw new Error("The agent did not stop in 20 seconds. Try again.");
+    await done(settleThread(ref) as never);
     const link = thread.issues?.[0];
     if (link === undefined || !status) return;
     await done(
